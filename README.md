@@ -2,7 +2,7 @@
 
 ![tactula brand wordmark](web/tactula-logo.svg)
 
-A customised fork of [TouchDeck](https://github.com/Keralots/TouchDeck), originally created by **Rafał Stolarek ([Keralots](https://github.com/Keralots))**, for the Guition JC3248W535 (3.5" 320x480 IPS, capacitive touch, ESP32-S3 with 16 MB flash and 8 MB PSRAM). Pages of tiles control and display Home Assistant entities, sensors, climate and media players. Everything is set up from a web portal on the device. No cloud or additional companion program is required: it talks to Home Assistant over its local WebSocket API.
+Tactula is a touchscreen dashboard for Home Assistant, based on [TouchDeck](https://github.com/Keralots/TouchDeck). It runs on the Guition JC3248W535 (3.5-inch ESP32-S3) and JC8012P4A1C (10.1-inch ESP32-P4). Configure pages, controls and sensors from the web portal on the device. Home Assistant control works directly over the local WebSocket API; the optional [Tactula Companion](docs/COMPANION.md) app manages photographs and galleries centrally.
 
 > **Project origin and credit:** tactula is a fork and continuation of **[TouchDeck by Rafał Stolarek (Keralots)](https://github.com/Keralots/TouchDeck)**, not an independently written replacement. The original firmware, hardware work, display engine, and much of the documentation and screenshots come from that project. tactula adds custom Home Assistant controls, a redesigned portal, Bambu support and other modifications. All original copyright and MIT licence notices remain in [LICENSE](LICENSE).
 >
@@ -18,6 +18,10 @@ A customised fork of [TouchDeck](https://github.com/Keralots/TouchDeck), origina
 
 **Full feature guide:** [GUIDE.md](GUIDE.md).
 
+**Home Assistant Companion:** [Installation and pairing](docs/COMPANION.md) | [Companion repository](https://github.com/MrSleeps/Tactula-Home-Assistant-Companion-App).
+
+**Screen settings:** [Photo frame](docs/PHOTO_FRAME.md) | [Security](docs/SECURITY.md) | [Firmware variants](FIRMWARE_VARIANTS.md).
+
 **Tiles & cards explained:** [Choose and configure every tile type](docs/TILES_AND_CARDS.md), including Weather Clock, climate, sensors, groups, media and Bambu widgets.
 
 **Brand:** tactula uses its own purple-to-blue panel mark, a navy/violet web portal inspired by the media downloader design, and unique `tactula-XXXX` Wi-Fi setup and DHCP hostnames. Internal NVS/MQTT compatibility identifiers remain intentionally unchanged.
@@ -31,6 +35,8 @@ A customised fork of [TouchDeck](https://github.com/Keralots/TouchDeck), origina
 | ![TouchDeck in the printed case, front](docs/images/case-front.jpg) | ![Printed case from the back with the USB-C cable](docs/images/case-back.jpg) |
 
 Optional: a single-colour status LED on a free GPIO ([wiring](GUIDE.md#wiring-the-led)), a [vibration motor](GUIDE.md#vibration-motor) for tile taps and a microSD card for wallpapers and brand icons.
+
+The larger [JC8012P4A1C](FIRMWARE_VARIANTS.md) uses a 1280 × 800 display. Read the P4 installation notes before flashing: its touch firmware storage must be preserved.
 
 ## Screenshots
 
@@ -65,7 +71,10 @@ These animation examples also originate from Keralots' TouchDeck documentation. 
 - **Home Assistant media controls:** choose a `media_player.*` entity and control playback and volume directly, without a separate PC app.
 - **HTTP buttons and sensors** for LAN devices without Home Assistant (Tasmota, Node-RED, your own projects). [Buttons](GUIDE.md#http-buttons), [sensors](GUIDE.md#http-sensors)
 - **Conditional tiles and pages:** shown only while a Home Assistant entity is in a chosen state. [More](GUIDE.md#conditional-tiles)
-- **Themes:** Midnight, Daylight and Glass over your own pictures or daily Windows Spotlight wallpapers, per-tile colours and icon styles. [Wallpapers](GUIDE.md#wallpapers-and-microsd)
+- **Themes:** Ocean, Ember, Amethyst, Forest and Graphite, with optional Glass mode and individual tile colours.
+- **Photo frame:** display photographs with an optional clock and weather when idle. [Setup](docs/PHOTO_FRAME.md)
+- **Companion:** manage images, crops, remote sources and separate wallpaper/photo frame galleries in Home Assistant. [Setup](docs/COMPANION.md)
+- **Security:** optional widget and firmware PINs and web portal authentication. [Setup](docs/SECURITY.md)
 - **Screen sleep** on Home Assistant presence, night schedules for the backlight and the status LED. [More](GUIDE.md#screen-sleep)
 - **MQTT discovery:** the deck shows up in Home Assistant with its screen, page, night mode and a message toast. [More](GUIDE.md#mqtt-home-assistant-discovery)
 - **Edit on the device:** long press an empty spot to move, resize, add or remove tiles. A quick panel from the top edge has brightness, night mode and link status.

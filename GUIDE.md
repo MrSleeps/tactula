@@ -3,7 +3,7 @@
 > **Upstream credit:** tactula is based on [TouchDeck](https://github.com/Keralots/TouchDeck), created by [Rafał Stolarek (Keralots)](https://github.com/Keralots). Original software, documentation and underlying display work belong to the upstream project; see [LICENSE](LICENSE) for the retained MIT copyright notice.
 
 
-Full reference for **Tactula**, the custom ESP32-S3 touchscreen firmware. For an overview and the origin of the Tactula name, see the [README](README.md). For installation, use Tactula's own [GitHub Releases](https://github.com/MrSleeps/tactula/releases) and the instructions below; the upstream TouchDeck firmware and flasher are not Tactula installers.
+Full reference for **Tactula**, the ESP32-S3 and ESP32-P4 touchscreen firmware. For an overview and the origin of the Tactula name, see the [README](README.md). For installation, use Tactula's own [GitHub Releases](https://github.com/MrSleeps/tactula/releases) and the instructions below; the upstream TouchDeck firmware and flasher are not Tactula installers.
 
 - [Pages and tiles](#pages-and-tiles)
 - [Tile and card types](docs/TILES_AND_CARDS.md)
@@ -12,6 +12,9 @@ Full reference for **Tactula**, the custom ESP32-S3 touchscreen firmware. For an
 - [Brand icons](#brand-icons)
 - [Conditional tiles](#conditional-tiles)
 - [Screen sleep](#screen-sleep)
+- [Photo frame settings](docs/PHOTO_FRAME.md)
+- [Tactula Companion](docs/COMPANION.md)
+- [Security and PINs](docs/SECURITY.md)
 - [Wallpapers and microSD](#wallpapers-and-microsd)
 - [MQTT (Home Assistant discovery)](#mqtt-home-assistant-discovery)
 - [HTTP buttons](#http-buttons)
@@ -66,7 +69,7 @@ Open the device IP (or `http://<hostname>.local`) in a browser:
 - **Overview:** live picture of the screen, Home Assistant link and device diagnostics.
 - **Home Assistant:** connection address and token, connection status, plus optional MQTT discovery and broker settings.
 - **Pages & tiles:** pages (Duplicate copies one as a plain page), tiles, entity and icon pickers (None leaves a tile without an icon; a name of just a space leaves it without a name, `"label": ""`), columns, and a grid editor: drag tiles to move them (dropped onto another tile, that tile jumps to the dragged one's old place if it fits there), resize from the corner (half-cell steps), separately for landscape and portrait.
-- **Display:** rotation, theme (Midnight, Daylight, or Glass: tinted glass tiles over a wallpaper), the Glass look and animations. In **Glass look**, **Wallpaper black overlay** (0–80%, 25% default on new installations) darkens both the sharp wallpaper and blurred glass beneath the tiles, leaving text/icons untouched. Its existing saved dimming setting is preserved during upgrades, so adjust the slider to taste. The overlay is pre-applied only when a wallpaper loads or its setting changes—no per-frame overlay or extra framebuffer.
+- **Display:** rotation, the Tactula palette (Ocean, Ember, Amethyst, Forest or Graphite), optional Glass mode and animations. In **Glass look**, **Wallpaper black overlay** (0–80%, 25% default on new installations) darkens both the sharp wallpaper and blurred glass beneath the tiles, leaving text/icons untouched. Its existing saved dimming setting is preserved during upgrades, so adjust the slider to taste. The overlay is pre-applied only when a wallpaper loads or its setting changes—no per-frame overlay or extra framebuffer.
 - **Icons:** install, update or remove the MDI and Brand Icons packs, and manage custom PNG icons on microSD. See [Tiles & Cards](docs/TILES_AND_CARDS.md).
 - **Wallpapers:** use your own uploads, daily Windows Spotlight downloads, both together, or a Tactula feed. See [Wallpapers and microSD](#wallpapers-and-microsd).
 - **Screen & light:** day brightness and the night schedule, screen sleep and presence, the status LED and its Home Assistant entity.
@@ -110,6 +113,8 @@ A page that goes away while it is shown always hands over to another page first;
 
 ## Screen sleep
 
+For photo frame mode, the inactivity timer follows touch activity rather than holding the timer while a presence sensor is on. A value of zero disables automatic entry. Manual night mode is saved across restarts. An open media card can optionally keep the screen awake; manual off and night screen-off settings still apply.
+
 On the **Screen & light** page, the Sleep card sets the time without touch and without presence after which the screen fades out or dims (the night level still applies when it is lower), and what counts as presence:
 
 - Up to four Home Assistant entities (motion, occupancy, a person); one counts as present while its state is `on` or `home`. Optionally any PC sending metrics. Presence starting wakes the screen, also after Off in the quick panel.
@@ -117,6 +122,8 @@ On the **Screen & light** page, the Sleep card sets the time without touch and w
 - **Night wake brightness** (off by default): during the night schedule, presence lights the screen at its own level, held for the sleep time after presence ends. Manual night from the quick panel is not affected. While it is lit this way, the quick panel's Screen slider sets the night wake level.
 
 ## Wallpapers and microSD
+
+From v2.0.0-beta.4, choose Tactula Companion as a picture source to synchronise galleries from Home Assistant. See [Companion setup](docs/COMPANION.md) for pairing and assignment. On microSD, a gallery can supply dashboard wallpapers, photo frame images or both. Internal flash retains its own storage limits. See [Photo frame](docs/PHOTO_FRAME.md) for the inactivity and clock settings.
 
 On the **Wallpapers** page, choose **My pictures** for your uploads, **Daily pictures** for Windows Spotlight, **Both** for uploads plus Spotlight, or **Tactula feed** for a hosted or self-hosted feed. See [Tactula wallpaper feeds](docs/CURATED_WALLPAPER_FEEDS.md) for setup and the server contract. Internal storage fits a few dozen pictures and replaces the downloaded set after a complete download.
 
@@ -244,7 +251,7 @@ The portal keeps `rows` when a tile is edited but has no editor for them yet; ad
 
 In **Pages & tiles**, use **+ Add media controls** and select the `media_player.*` entity to control. The tile shows the selected player's name, playback state and reported volume and offers previous, play/pause, next, volume down, stop and volume up. You can change the entity from the tile editor. Available actions depend on the selected integration.
 
-The older PC Companion application, PC stats, pairing and PC media controls have been retired. Saved legacy PC tiles are ignored when loading older deck configurations; Home Assistant and HTTP tiles are retained.
+The original TouchDeck PC companion and PC statistics have been retired. The optional Tactula Companion is a separate Home Assistant app for photographs and device management; it is not needed for media playback. Saved legacy PC tiles are ignored when loading older deck configurations; Home Assistant and HTTP tiles are retained.
 
 ## Status LED
 

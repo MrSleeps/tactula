@@ -5,7 +5,7 @@ show information, perform an action, or both. Some tiles open a **detail card**
 (a larger popup) when tapped or held; a detail card is **not** another tile type.
 You create and arrange tiles in **Deck → Pages & tiles** in the device web portal.
 
-This guide covers the v1.4 tile choices. For page stacking, layout details and
+This guide covers the v2.0 beta series. For page stacking, layout details and
 device setup, see [the full guide](../GUIDE.md).
 
 ## Which tile should I use?
@@ -102,7 +102,7 @@ Combines a weather icon and current temperature with the short weekday/date
 above a large clock. Select a `weather.*` source in More options. It follows
 the device's time zone and 12/24-hour setting. Background can be boxed or
 transparent. Icon choices include built-in MDI, optional Meteocons, and animated
-Skycons installed on microSD. A visible Clock or Weather Clock removes the
+Tactula Outline icons installed on microSD. A visible Clock or Weather Clock removes the
 duplicate time in that page's top bar.
 
 For icon-pack installation, day/night behaviour and limitations, see the
@@ -124,9 +124,7 @@ if you only want to **read** current room temperature and not control heating.
 
 ### Media controls
 
-Dedicated controls for a Home Assistant `media_player.*` entity. Use them
-for playback and volume, rather than making separate generic action buttons
-for each media command. See [Home Assistant media controls](../GUIDE.md#home-assistant-media-controls).
+Dedicated controls for a Home Assistant `media_player.*` entity, including Music Assistant players and TVs. Depending on the entity and tile size, the tile can show artwork, title, artist, playback progress and volume. Open its detail card for larger controls; available actions depend on the player. Under Screen, enable the option to keep the display awake while the media popup is open if you want a now-playing display. See [Home Assistant media controls](../GUIDE.md#home-assistant-media-controls).
 
 ### Navigation
 
@@ -184,6 +182,7 @@ Printer connection settings are under **Configuration → Bambu printer**.
 - **Visibility:** a tile can be shown only when a Home Assistant entity
   matches (or doesn't match) a selected state. Hidden conditional tiles
   free their position; see [Conditional tiles](../GUIDE.md#conditional-tiles).
+- **Require PIN:** protect supported interactive widgets with the widget PIN. See [Security](SECURITY.md). The PIN for firmware updates is separate.
 - **Detail cards:** popups show additional entity information or controls.
   The exact card depends on the tile and entity; not every tile has one.
 

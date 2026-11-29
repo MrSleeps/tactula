@@ -1,0 +1,27 @@
+# Photo frame
+
+Photo frame mode turns the idle touchscreen into a photograph display with an optional clock and weather. Touch the screen to return to the dashboard.
+
+## Setup
+
+Open Screen in the device web portal. Select Photo frame as the idle action and set an inactivity timeout greater than zero. Photo frame entry uses touch inactivity rather than the Home Assistant presence hold used for ordinary screen dimming. Set the photograph rotation interval separately from the normal dashboard wallpaper interval.
+
+The Screen page also contains options for:
+
+- Clock visibility and size.
+- Clock background.
+- Weather entity (or use the dashboard Weather Clock).
+- Temperature selection and weather icon visibility.
+- Animated transitions.
+
+Manual activation is available from the touchscreen's top pull-down panel. Night settings and manual screen-off can prevent automatic entry. If the media detail card is set to keep the display awake, close it before testing the inactivity timer.
+
+## Pictures
+
+The photo frame normally uses the wallpaper gallery. With a shared gallery it can begin with the current dashboard wallpaper. Local uploads and downloaded wallpapers can be used without Companion.
+
+With [Tactula Companion](COMPANION.md), assign a Photo frame only gallery to the device to use a separate collection. A gallery marked Both can be used in either mode. Separate gallery usage requires microSD and matching firmware. Leaving photo frame mode returns to the dashboard wallpaper.
+
+## If it does not start
+
+Check the inactivity timeout, night settings and gallery assignment. Allow sync to finish; the wallpaper portal should list pictures as Photo frame or Both. Try the manual photo frame button. From beta.4 the firmware retries unsuccessful automatic entry and rearms it when gallery membership changes. If the issue persists, include the firmware version, board and relevant diagnostics in a bug report.

@@ -6,6 +6,8 @@ weekday/date at the top right (e.g. SAT, 14 NOV), and a large time below.
 
 ## Editor
 
+The clock can be used without a boxed background. Select the weather entity and choose the available icon pack, date and temperature options in the editor. For a separate idle display, see [Photo frame](PHOTO_FRAME.md).
+
 In **Pages & tiles**, select **+ Weather clock**. A 3×2 standalone tile is
 created using the first Home Assistant weather entity the editor knows about,
 or `weather.forecast_home` as an editable default. Open the tile's **More
@@ -48,14 +50,6 @@ https://github.com/basmilius/meteocons and the license in
 `docs/licenses/METEOCONS_LICENSE.txt`. Preserve this notice when redistributing
 the downloaded and converted PNG assets.
 
-## Test before merging
-
-Build both firmware editions. Check 12/24-hour mode, date rollover, missing
-weather entities, weather-state and day/night changes, weather temperature,
-colour contrast in Glass and solid themes, portrait/landscape, grouped layouts,
-save/reload, and ordinary Clock/Weather tile regressions.
-
-The JavaScript syntax and regression code were updated for this feature, but
-the full firmware and browser regression suites have not yet been run.
+## Photo frame
 
 The photo gallery uses the same animated atlas as the weather clock when Outline is selected. One atlas and one 64px frame are cached, with MDI fallback if missing.

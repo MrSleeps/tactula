@@ -1,9 +1,7 @@
 # Tile groups
 
 Groups put several existing tiles inside one movable, resizable container.
-Pages without groups keep their existing layout and appearance. This adds the
-layout foundation for future Quiet Glass and Minimal Console styling; it does
-not introduce those themes yet.
+Pages without groups keep their existing layout and appearance. Groups work with the Tactula palettes and optional Glass mode.
 
 ## Using the editor
 
@@ -76,7 +74,7 @@ to a unique group ID on the same page. Children may precede their group in JSON.
 }
 ```
 
-## Validation
+## Developer validation
 
 The host checks exercise the real parser and layout functions with adapters,
 ArduinoJson 7.4.2 and LVGL 9.5.0. They are not a full firmware build.

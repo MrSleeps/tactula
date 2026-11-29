@@ -1,13 +1,16 @@
 # Tactula firmware editions
 
-Tactula is a touchscreen controller for the **Guition JC3248W535 ESP32-S3**, derived from [TouchDeck by Rafał Stolarek (Keralots)](https://github.com/Keralots/TouchDeck). The original MIT licence and copyright notices remain in [LICENSE](LICENSE).
+Tactula is a touchscreen controller for the **Guition JC3248W535 ESP32-S3 and JC8012P4A1C ESP32-P4**, derived from [TouchDeck by Rafał Stolarek (Keralots)](https://github.com/Keralots/TouchDeck). The original MIT licence and copyright notices remain in [LICENSE](LICENSE).
 
 ## Choose an edition
 
 | Edition | PlatformIO environment | Features |
 | --- | --- | --- |
 | **Standard** | `without_bambu` | Home Assistant, weather, media, pages and tiles; no Bambu printer backend |
-| **With Bambu** | `with_bambu` | All Standard features, plus optional Bambu printer and AMS controls |
+| **With Bambu (S3)** | `with_bambu` | All Standard features, plus optional Bambu printer and AMS controls |
+| **With Bambu (P4)** | `jc8012p4a1c_bambu` | 10.1-inch 1280 × 800 P4 display, Home Assistant and optional Bambu controls |
+
+Companion is optional on all three builds; independent gallery usage requires microSD and compatible firmware. P4 has received most of the Companion hardware testing so far.
 
 Both S3 editions work on the JC3248W535. The edition names are not restricted to particular rooms. A new installation begins with a basic Home page; the Bambu edition allows printer setup under **Configuration → Bambu printer**.
 

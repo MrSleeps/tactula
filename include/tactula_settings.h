@@ -86,6 +86,20 @@ struct PresenceSettings {
   bool frameClockBackground = true;
   bool frameAnim = true;
   bool mediaKeepAwake = false;
+  bool notifyEnabled = true;
+  bool notifyPersistent = false;
+  uint16_t notifySeconds = 6;
+  bool notifyWake = true;
+  bool notifyQuiet = true;
+  bool notifySound = false;
+  bool timerLocal = true;
+  bool timerRemote = false;
+  bool timerRepeat = false;
+  uint32_t timerDurationMs = 0;
+  bool timerQuiet = false; // explicit countdown alarms normally sound at night
+  String timerLocalFile;
+  String timerPlayer;
+  String timerMedia;
   bool nightWake = false;        // presence lifts the night schedule to nightWakeLevel
   uint8_t nightWakeLevel = 128;  // 0..255
   String entities[MAX_PRESENCE_ENTITIES];  // "" = unused slot

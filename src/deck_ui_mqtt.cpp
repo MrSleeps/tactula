@@ -2,6 +2,7 @@
 #include "deck_ui_int.h"
 #include "deck_mqtt.h"
 #include "psram_json.h"
+#include "debug_log.h"
 
 namespace {
 std::vector<String> pageNames() {
@@ -102,8 +103,37 @@ void mqttUiCommand(MqttObject object, const String& payload) {
     qpSyncValues();
     saveSettings();
   } else if (object == MQ_MESSAGE) {
-    deckPresenceWake();
-    deckToastShow(messageText(payload).c_str(), 6000);
+    debugSerial.printf("Notification: received %u bytes\n", (unsigned)payload.length());
+    if (!presenceSettings.notifyEnabled) {
+      debugSerial.println("Notification: disabled in settings"); return;
+    }
+    String raw = payload; raw.trim();
+    if (!raw.length()) return;
+    if (raw[0] == '{') {
+      JsonDocument doc(psramJson());
+      if (deserializeJson(doc, raw) || !doc.is<JsonObject>()) {
+        debugSerial.println("Notification: invalid JSON"); return;
+      }
+      const String id = doc["id"] | "";
+      if (id.length() > 48) return;
+      const String action = doc["action"] | "";
+      if (action == "dismiss") {
+        if (id.length()) notificationDismiss(id);
+        return;
+      }
+      if (action.length() && action != "show") return;
+      if (!doc["message"].is<const char*>()) return;
+      if (!doc["persistent"].isNull() && !doc["persistent"].is<bool>()) return;
+      String title = doc["title"] | "Notification";
+      title = messageText(title.substring(0, 64));
+      String message = messageText(doc["message"].as<String>());
+      if (!message.length()) return;
+      String severity = doc["severity"] | "info";
+      if (severity != "success" && severity != "warning" && severity != "error") severity = "info";
+      notificationReceive(id, title, message, severity, doc["persistent"] | presenceSettings.notifyPersistent);
+    } else {
+      notificationReceive("", "Notification", messageText(raw), "info", presenceSettings.notifyPersistent);
+    }
   } else if (object == MQ_SCREEN || object == MQ_LED) {
     JsonDocument doc(psramJson());
     if (deserializeJson(doc, payload) || !doc.is<JsonObject>()) return;

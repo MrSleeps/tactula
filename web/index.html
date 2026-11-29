@@ -121,7 +121,7 @@
               ><button type="button" class="nav-item" data-nav="light">Screen</button
               ><button type="button" class="nav-item hidden" data-nav="printer" id="navPrinter">Bambu printer</button
               ><button type="button" class="nav-item" data-nav="hardware">Hardware</button
-              ><button type="button" class="nav-item" data-nav="clock">Time</button>
+              ><button type="button" class="nav-item" data-nav="clock">Time</button><button type="button" class="nav-item" data-nav="notifications">Notifications</button>
             </div>
             <div class="nav-group">
               <div class="nav-label">Device</div>
@@ -256,6 +256,11 @@
                       <span class="connection-label">MQTT broker</span>
                       <span class="connection-value" id="factMqtt" role="status">Checking...</span>
                       <span class="connection-detail" id="factMqttDetail"></span>
+                    </div>
+                    <div class="connection-item">
+                      <span class="connection-label">Tactula Companion</span>
+                      <span class="connection-value" id="factCompanion" role="status">Checking...</span>
+                      <span class="connection-detail" id="factCompanionDetail"></span>
                     </div>
                     <div class="connection-item hidden" id="factBambuRow">
                       <span class="connection-label" id="factBambuLabel">Bambu printer</span>
@@ -1314,11 +1319,28 @@
               </form>
             </section>
 
+            <section class="page" data-page="notifications">
+              <div class="page-header"><h1 class="page-h1">Notifications</h1><p class="page-lede">Messages sent from Home Assistant to this touchscreen. Companion is optional.</p></div>
+              <form id="notificationForm" class="portal-form" data-endpoint="/save/notifications" data-save-label="Save notifications">
+                <div class="card"><h2 class="card-title">Display behaviour</h2>
+                  <label class="check-row standalone"><input type="checkbox" id="notifyEnabled" name="notifyEnabled" /><span class="check-box"></span><span class="check-text"><strong>Enable notifications</strong><span class="ct-hint">Receive messages through the existing Home Assistant Message entity.</span></span></label>
+                  <div class="field"><label class="field-label" for="notifyMode">Default behaviour</label><div class="select-wrap"><select id="notifyMode" name="notifyMode"><option value="auto">Auto-dismiss</option><option value="persistent">Persistent</option></select></div><p class="field-hint">A structured message can override this setting.</p></div>
+                  <div class="field"><label class="field-label" for="notifySeconds">Auto-dismiss duration (seconds)</label><input type="number" id="notifySeconds" name="notifySeconds" min="3" max="120" step="1" value="6" /></div>
+                  <label class="check-row standalone"><input type="checkbox" id="notifyWake" name="notifyWake" /><span class="check-box"></span><span class="check-text"><strong>Wake screen for notifications</strong><span class="ct-hint">Otherwise wait until the display is awake.</span></span></label>
+                  <label class="check-row standalone"><input type="checkbox" id="notifyQuiet" name="notifyQuiet" /><span class="check-box"></span><span class="check-text"><strong>Respect night mode</strong><span class="ct-hint">Do not wake the screen or play sound during night mode; show messages when the screen is awake.</span></span></label>
+                </div>
+                <div class="card"><h2 class="card-title">Notification sound</h2>
+                  <label class="check-row standalone"><input type="checkbox" id="notifySound" name="notifySound" /><span class="check-box"></span><span class="check-text"><strong>Play a notification sound</strong><span class="ct-hint">Use the alarm outputs configured under Time (local speaker and/or Home Assistant media player). Play once per newly displayed message; never repeat the alarm.</span></span></label>
+                <p class="field-hint">Remote playback may interrupt music. Notification history is available from Quick settings and is cleared on reboot.</p></div>
+                <div class="card"><h2 class="card-title">Sending notifications</h2><p>Use the existing Home Assistant Message notify entity. Plain text uses your defaults. Structured JSON accepts title, message, persistent, severity and id. Send an object with action set to dismiss and the same id to clear a pending notification.</p></div>
+              </form>
+            </section>
+
             <section class="page" data-page="clock">
               <div class="page-header">
                 <h1 class="page-h1">Time</h1>
                 <p class="page-lede">
-                  Clock format and the timezone for the top bar clock and the night schedule.
+                  Clock format, timezone and countdown timer alarms.
                 </p>
               </div>
               <form
@@ -1372,6 +1394,36 @@
                       Use a preset or enter a POSIX timezone rule. Leave empty for the firmware default.
                     </p>
                   </div>
+                </div>
+                <div class="card">
+                  <h2 class="card-title">Countdown timer alarm</h2>
+                  <input type="hidden" name="timerSettings" value="1" />
+                  <p class="field-hint">Tap a clock tile or hold a weather clock tile to open the timer. The visual alarm works without a speaker.</p>
+                  <label class="check-row standalone" id="timerLocalRow"><input type="checkbox" id="timerLocal" name="timerLocal" checked /><span class="check-box"></span><span class="check-text"><strong>Play alarm on local speaker (S3)</strong><span class="ct-hint">Requires the speaker enabled under Hardware. Repeats for up to one minute.</span></span></label>
+                  <div class="field hidden" id="timerLocalFileField"><label class="field-label" for="timerLocalFile">Local speaker sound</label>
+                    <div class="select-wrap"><select id="timerLocalFile" name="timerLocalFile"><option value="">Built-in chime</option></select></div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+                      <input type="file" id="timerLocalUpload" accept=".wav,audio/wav,audio/x-wav" hidden />
+                      <button type="button" class="btn" id="timerLocalPick">Upload WAV</button>
+                      <button type="button" class="btn" id="timerLocalTest">Test sound</button></div>
+                    <p class="field-hint">PCM WAV, 16-bit, up to 4 MB. Stored on the device; duration is detected automatically. Plays through the connected S3 speaker, not Home Assistant.</p></div>
+                  <label class="check-row standalone"><input type="checkbox" id="timerRemote" name="timerRemote" /><span class="check-box"></span><span class="check-text"><strong>Play alarm on a Home Assistant media player</strong><span class="ct-hint">Available on S3 and P4. May interrupt current playback.</span></span></label>
+                  <div class="field"><label class="field-label" for="timerPlayer">Media player</label>
+                    <input id="timerPlayer" name="timerPlayer" type="text" list="timerPlayerList" maxlength="80" placeholder="media_player.living_room" autocomplete="off" /><datalist id="timerPlayerList"></datalist></div>
+                  <div class="field hidden" id="timerCompanionField"><label class="field-label" for="timerSoundChoice">Companion sounds</label>
+                    <div class="select-wrap"><select id="timerSoundChoice"><option value="">Custom URL / current sound</option></select></div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+                      <button type="button" class="btn" id="timerSoundRefresh">Refresh sounds</button>
+                      <span class="field-hint" id="timerSoundStatus" role="status" style="margin:0"></span>
+                    </div></div>
+                  <div class="field"><label class="field-label" for="timerMedia">Alarm sound URL</label>
+                    <input id="timerMedia" name="timerMedia" type="text" maxlength="512" placeholder="media-source://media_source/local/timer.mp3" />
+                    <p class="field-hint">Enter a Home Assistant media or HTTP(S) audio URL. Uses the player's current volume.</p></div>
+                  <label class="check-row standalone"><input type="checkbox" id="timerRepeat" name="timerRepeat" /><span class="check-box"></span><span class="check-text"><strong>Repeat remote alarm until dismissed</strong><span class="ct-hint">Waits for the sound duration and, when identifiable, the end of playback. Dismiss prevents further requests; the current sound can finish.</span></span></label>
+                  <details><summary>Advanced sound settings</summary><div class="field"><label class="field-label" for="timerDurationMs">Sound duration override (milliseconds)</label>
+                    <input type="number" id="timerDurationMs" name="timerDurationMs" min="0" max="10800000" step="1" value="0" />
+                    <p class="field-hint">0 = automatically watch playback finish. Companion sounds include their duration. Only set this manually if your player does not report playback reliably.</p></div></details>
+                  <label class="check-row standalone"><input type="checkbox" id="timerQuiet" name="timerQuiet" /><span class="check-box"></span><span class="check-text"><strong>Mute timer alarms during night schedule</strong><span class="ct-hint">Applies to both local and remote alarms. Off by default.</span></span></label>
                 </div>
               </form>
             </section>

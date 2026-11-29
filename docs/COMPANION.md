@@ -44,6 +44,10 @@ Use Adjust crop in the Companion wallpaper library to reposition and zoom an ima
 
 On microSD, gallery changes, additions, removals and crop revisions automatically trigger synchronisation. Valid cached photographs remain available if Companion is offline. The portal labels cached images Wallpaper, Photo frame or Both. See [Photo frame](PHOTO_FRAME.md) for idle display settings.
 
+## Alarm sounds and connection status
+
+With Tactula v2.0.0-beta.5 and Companion v0.8.6, upload WAV or MP3 sounds under Sounds in Companion. Enable the existing authenticated wallpaper delivery option, then select a sound under Time on a paired device. The catalogue supplies measured duration for remote countdown alarm repeats. Sounds are stored in Home Assistant Media; playback is performed by your chosen Home Assistant media player, not the Companion app. The All connections panel reports authenticated Companion connectivity independently of the selected wallpaper source. See [Countdown timer](COUNTDOWN_TIMER.md) and [Notifications](NOTIFICATIONS.md).
+
 ## Network and storage
 
 Allow your devices to reach Home Assistant on TCP 9274 for image delivery. MQTT handles discovery, pairing and notifications. The delivery requests and responses are authenticated, but ordinary HTTP does not encrypt the photographs. Keep the API on your trusted LAN; do not forward it to the Internet. The optional legacy TLS listener on 9275 is not required.

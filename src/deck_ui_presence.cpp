@@ -47,6 +47,7 @@ void presenceTick() {
   // suspend the idle timer, not manual off or scheduled night brightness.
   if (p.mediaKeepAwake && mediaCardOpen() && !manualDisplayOff() && !nightScreenOff())
     s_activeMs = now;
+  if ((countdownAlarmOpen() || notificationHoldsFrame()) && !manualDisplayOff() && !nightScreenOff()) s_activeMs = now;
   const bool sleep = p.sleepMin && getScreenState() == SCREEN_DECK && now - s_activeMs >= p.sleepMin * 60000UL;
   if (!frameSleep(sleep)) setIdleSleep(sleep, (uint8_t)((p.dimPct * 255 + 50) / 100));
 }

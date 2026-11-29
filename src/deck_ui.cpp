@@ -680,6 +680,7 @@ static void openFirmwareConfirmation(lv_event_t*) {
   snprintf(s_confirmVersion,sizeof(s_confirmVersion),"%s",st.version);
   if (!st.allowTouchUpdates && !(st.staged && st.webConfirmationAuthorized)) return;
   if (!st.available && !st.staged && !st.downloading) return;
+  if (notificationOpen()) closeModal(); // give firmware confirmation priority
   const int w = logicalW(), h = logicalH();
   const bool large = std::min(w, h) >= 800;
   const int cw = std::min(w - (large ? 64 : 20), large ? 640 : 360);
@@ -2147,10 +2148,15 @@ void deckTick() {
     deckToastShow("microSD card not working, using internal storage", 6000);
   }
 
+  if (!renderOnly) countdownTick(!systemScreen && !s_firmwareConfirm && !s_ed.root &&
+      !touchIsDown() && !compOwnsScreen() && compMode() == COMP_NONE &&
+      !manualDisplayOff() && !nightScreenOff());
   if (compOwnsScreen()) return;  // LVGL stays frozen during a drag or slide
 
   p4Trace::run(p4Trace::Stage::Mqtt, [&] { mqttTick(); });
   if (compOwnsScreen()) return;
+  if (!renderOnly) notificationTick(!systemScreen && !s_firmwareConfirm && !s_ed.root &&
+      !touchIsDown() && compMode() == COMP_NONE && !sh.owned);
 
   if (frameActive()) {
     frameTick();

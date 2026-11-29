@@ -1,7 +1,10 @@
 // Deck UI: toast, detail card, confirm card and the PC pairing card.
+#include "debug_log.h"
 #include "deck_ui_int.h"
 #include "deck_daily.h"
 #include "deck_mqtt.h"
+#include "deck_countdown.h"
+#include <esp_timer.h>
 #include <src/misc/cache/instance/lv_image_cache.h>
 
 namespace deckui {
@@ -40,6 +43,45 @@ static void modalLightIcon(lv_obj_t* icon, const TileDef& d, const HaEntity* e) 
 lv_obj_t* s_toast = nullptr;
 lv_obj_t* s_modalScrim = nullptr;
 lv_obj_t* s_modalCard = nullptr;
+static Countdown s_countdown;
+struct DeckNotification {
+  String id, title, message, severity;
+  bool persistent = false, sounded = false, wakeTried = false;
+  uint32_t seq = 0;
+};
+static constexpr size_t NOTIFY_LIMIT = 8, NOTIFY_HISTORY_LIMIT = 8;
+static std::vector<DeckNotification> s_notifications, s_notificationHistory;
+static uint32_t s_notifySeq = 0, s_notifyVisibleSeq = 0, s_notifyOpened = 0;
+static bool s_notificationCard = false, s_notificationHistoryCard = false, s_notifyHistoryRequested = false;
+// Temporary interruption only; do not change the saved photo frame settings.
+enum class NotificationFrame : uint8_t { None, Automatic, Manual };
+static NotificationFrame s_notifyFrame = NotificationFrame::None;
+static lv_obj_t* s_notifyProgress = nullptr;
+static uint32_t s_notifyProgressValue = UINT32_MAX;
+static lv_obj_t* s_timerReadout = nullptr;
+static bool s_timerCard = false;
+static Countdown::State s_timerCardState = Countdown::Idle;
+static uint64_t s_alarmStarted = 0, s_lastDing = 0;
+static uint32_t s_localIntervalMs = 3000;
+static String s_localTimerFile;
+enum class TimerAudio : uint8_t { None, Muted, Local, Pending, Accepted, Failed };
+static TimerAudio s_timerAudio = TimerAudio::None;
+static uint32_t s_timerCall = 0;
+static uint64_t s_timerCallStarted = 0;
+static TimerReplay s_remoteReplay;
+static String s_timerTarget, s_timerSound;
+static uint32_t s_timerPlayerVersion = 0;
+static bool s_timerPlayerKnown = false;
+static lv_obj_t* s_timerStatus = nullptr;
+static const char* timerStatusText() {
+  switch (s_timerAudio) {
+    case TimerAudio::Muted: return "Alarm muted by night schedule";
+    case TimerAudio::Local: return "Local alarm";
+    case TimerAudio::Failed: return "Alarm sound unavailable";
+    default: return "Timer complete";
+  }
+}
+static uint32_t s_timerDisplayedSeconds = UINT32_MAX;
 lv_draw_buf_t* s_modalGlass = nullptr;  // Glass theme: the card's frosted background
 int s_modalTile = -1;
 lv_obj_t* s_modalState = nullptr;
@@ -675,6 +717,12 @@ void refreshWeatherCards(const HaEntity* e) {
 }
 
 void closeModal() {
+  s_notificationCard = s_notificationHistoryCard = false;
+  s_notifyProgress = nullptr;
+  s_notifyVisibleSeq = s_notifyOpened = 0;
+  s_timerCard = false;
+  s_timerReadout = nullptr;
+  s_timerStatus = nullptr;
   if (s_companionPrompt) {
     s_companionPrompt = false;
     mqttCompanionDecision("declined");
@@ -724,8 +772,248 @@ void closeModal() {
   setModalOpen(false);
 }
 
+
+bool notificationOpen() { return s_notificationCard; }
+bool notificationHoldsFrame() {
+  return s_notificationCard || s_notifyFrame != NotificationFrame::None;
+}
+void notificationRequestHistory() { s_notifyHistoryRequested = true; }
+
+static void archiveNotification(const DeckNotification& n) {
+  if (s_notificationHistory.size() >= NOTIFY_HISTORY_LIMIT)
+    s_notificationHistory.erase(s_notificationHistory.begin());
+  s_notificationHistory.push_back(n);
+}
+
+void notificationReceive(const String& id, const String& title, const String& message,
+                         const String& severity, bool persistent) {
+  DeckNotification n;
+  n.id = id; n.title = title; n.message = message; n.severity = severity;
+  n.persistent = persistent; n.seq = ++s_notifySeq;
+  if (!id.isEmpty()) {
+    for (auto& old : s_notifications) {
+      if (old.id != id) continue;
+      old = n; debugSerial.println("Notification: updated pending message"); return;
+    }
+  }
+  if (s_notifications.size() >= NOTIFY_LIMIT) {
+    // Preserve persistent messages; only replace the oldest waiting transient.
+    auto it = std::find_if(s_notifications.begin() + 1, s_notifications.end(),
+                           [](const DeckNotification& item) { return !item.persistent; });
+    if (it == s_notifications.end()) {
+      debugSerial.println("Notification: queue full; incoming message dropped"); return;
+    }
+    archiveNotification(*it);
+    s_notifications.erase(it);
+  }
+  s_notifications.push_back(n);
+  debugSerial.printf("Notification: queued (%u pending)\n", (unsigned)s_notifications.size());
+}
+
+void notificationDismiss(const String& id) {
+  if (id.isEmpty()) return;
+  for (auto it = s_notifications.begin(); it != s_notifications.end(); ++it) {
+    if (it->id != id) continue;
+    archiveNotification(*it); s_notifications.erase(it); return;
+  }
+}
+
+static void dismissNotification(lv_event_t*) {
+  if (!s_notifications.empty() && s_notifications.front().seq == s_notifyVisibleSeq) {
+    archiveNotification(s_notifications.front());
+    s_notifications.erase(s_notifications.begin());
+  }
+  closeModal();
+}
+
+static void notificationSound(DeckNotification& n) {
+  if (n.sounded) return;
+  n.sounded = true;
+  if (!presenceSettings.notifySound || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+#if !defined(BOARD_IS_JC8012P4A1C)
+  if (presenceSettings.timerLocal) audioTimerDing(presenceSettings.timerLocalFile);
+#endif
+  if (presenceSettings.timerRemote && presenceSettings.timerPlayer.length() && presenceSettings.timerMedia.length()) {
+    JsonDocument doc;
+    doc["media_content_id"] = presenceSettings.timerMedia;
+    doc["media_content_type"] = "music";
+    String data; serializeJson(doc, data);
+    if (!haCallService("media_player","play_media",presenceSettings.timerPlayer,data))
+      debugSerial.println("Notification: Home Assistant sound unavailable");
+  }
+}
+
+static uint32_t notificationColour(const String& severity) {
+  if (severity == "success") return 0x91D5A9;
+  if (severity == "warning") return 0xF5BE68;
+  if (severity == "error") return 0xFF9B9B;
+  return modernColour(0x89BFFF);
+}
+
+static void openNotificationCard(bool history) {
+  if (modalShown() || (!history && s_notifications.empty())) return;
+  const int w = logicalW(), h = logicalH();
+  const bool large = std::min(w,h) >= 800;
+  const int cw = std::min(w-12, large ? 760 : 480);
+  const int ch = std::min(h-8, history ? (large ? 580 : 320) : (large ? 380 : 250));
+  const int pad = large ? 24 : 12, bh = large ? 56 : 40;
+  const int radius = large ? 36 : 20;
+  const auto* titleFont = large ? &deck_font_28 : &deck_font_20;
+  const auto* bodyFont = large ? &deck_font_20 : &deck_font_14;
+  s_modalScrim = makeScrim(false);
+  auto* c = lv_obj_create(lv_layer_top());
+  s_modalCard = c; s_notificationCard = true; s_notificationHistoryCard = history;
+  lv_obj_remove_style_all(c);
+  lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(c, LV_OBJ_FLAG_FLOATING);
+  lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_size(c,cw,ch+radius);
+  lv_obj_set_pos(c,(w-cw)/2,h-ch);
+  lv_obj_set_style_bg_color(c,lv_color_hex(C_PANEL),0);
+  lv_obj_set_style_bg_opa(c,LV_OPA_COVER,0);
+  lv_obj_set_style_radius(c,radius,0);
+  if (themeUsesModernLayout(s_theme)) cinematicPopupSurface(c);
+  lv_obj_set_style_bg_opa(c,LV_OPA_COVER,0);
+  auto label = [&](lv_obj_t* parent, const char* value, int y, int width, const lv_font_t* font, uint32_t colour) {
+    auto* l = lv_label_create(parent);
+    lv_label_set_text(l,value); lv_label_set_long_mode(l,LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(l,font,0); lv_obj_set_style_text_color(l,lv_color_hex(colour),0);
+    lv_obj_set_width(l,width); lv_obj_set_pos(l,0,y); return l;
+  };
+  auto* header = label(c, history ? "Notifications" : "Home Assistant", pad, cw-2*pad, titleFont, C_TEXT);
+  lv_obj_set_x(header,pad);
+  const int contentY = pad+lineH(titleFont)+10;
+  const int buttonY = ch-pad-bh;
+  auto* content = lv_obj_create(c);
+  lv_obj_remove_style_all(content);
+  lv_obj_set_pos(content,pad,contentY);
+  lv_obj_set_size(content,cw-2*pad,std::max(30,buttonY-contentY-12));
+  lv_obj_set_scroll_dir(content,LV_DIR_VER);
+  lv_obj_add_flag(content,LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scrollbar_mode(content,LV_SCROLLBAR_MODE_AUTO);
+  const int innerW = cw-2*pad-6;
+  int y = 0;
+  auto entry = [&](const DeckNotification& n, const char* status) {
+    String title = n.title + (status[0] ? String(" · ") + status : "");
+    auto* t = label(content,title.c_str(),y,innerW,bodyFont,notificationColour(n.severity));
+    lv_obj_update_layout(t); y += lv_obj_get_height(t)+5;
+    auto* m = label(content,n.message.c_str(),y,innerW,bodyFont,C_TEXT);
+    lv_obj_update_layout(m); y += lv_obj_get_height(m)+14;
+  };
+  if (history) {
+    for (const auto& n : s_notifications) entry(n,"Pending");
+    for (auto it=s_notificationHistory.rbegin();it!=s_notificationHistory.rend();++it) entry(*it,"Recent");
+    if (s_notifications.empty() && s_notificationHistory.empty()) label(content,"No notifications yet",0,innerW,bodyFont,C_DIM);
+  } else {
+    auto& n = s_notifications.front();
+    s_notifyVisibleSeq = n.seq; s_notifyOpened = millis();
+    entry(n,n.persistent ? "Persistent" : "");
+    if (s_notifications.size()>1) {
+      const String waiting=String(s_notifications.size()-1)+" waiting";
+      label(content,waiting.c_str(),y,innerW,bodyFont,C_DIM);
+    }
+    if (!n.persistent) {
+      s_notifyProgress = lv_bar_create(c);
+      lv_obj_set_pos(s_notifyProgress,pad,buttonY-7);
+      lv_obj_set_size(s_notifyProgress,cw-2*pad,3);
+      lv_bar_set_range(s_notifyProgress,0,100);
+      lv_bar_set_value(s_notifyProgress,100,LV_ANIM_OFF);
+      s_notifyProgressValue=100;
+    }
+  }
+  auto* button = qpButton(c,pad,buttonY,cw-2*pad,history ? "Close" : "Dismiss",false);
+  lv_obj_set_height(button,bh);
+  lv_obj_set_style_text_font(lv_obj_get_child(button,0),bodyFont,0);
+  if (themeUsesModernLayout(s_theme)) cinematicMediaButtonGradient(button,C_OK);
+  lv_obj_add_event_cb(button,history ? +[](lv_event_t*) { closeModal(); } : dismissNotification,LV_EVENT_SHORT_CLICKED,nullptr);
+  setModalOpen(true);
+  if (!history) {
+    debugSerial.println("Notification: displayed");
+    notificationSound(s_notifications.front());
+  }
+}
+
+void notificationTick(bool canShow) {
+  if (!presenceSettings.notifyEnabled) {
+    s_notifications.clear(); s_notifyHistoryRequested = false;
+    if (s_notificationCard && canShow) closeModal();
+  }
+  if (!canShow) return;
+  // Never resume after an explicit off or night blackout.
+  if (manualDisplayOff() || nightScreenOff()) s_notifyFrame = NotificationFrame::None;
+  if (s_notificationCard && (!currentBacklightLevel() || manualDisplayOff() || nightScreenOff() || displaySleepingForTouch() || frameActive())) {
+    closeModal(); // keep pending items; restart visible timeout when shown again
+    return;
+  }
+  if (s_notificationCard && !s_notificationHistoryCard) {
+    if (s_notifications.empty() || s_notifications.front().seq != s_notifyVisibleSeq) {
+      closeModal();
+    } else {
+      auto& n = s_notifications.front();
+      if (!n.persistent) {
+        const uint32_t limit = uint32_t(presenceSettings.notifySeconds)*1000;
+        const uint32_t elapsed = millis()-s_notifyOpened;
+        if (elapsed >= limit) { dismissNotification(nullptr); return; }
+        const uint32_t value = 100-(elapsed*100)/limit;
+        if (s_notifyProgress && value != s_notifyProgressValue) {
+          s_notifyProgressValue=value; lv_bar_set_value(s_notifyProgress,value,LV_ANIM_OFF);
+        }
+      }
+      return;
+    }
+  }
+  if (modalShown() || s_qp.open) return;
+  if (s_notifyHistoryRequested) {
+    s_notifyHistoryRequested=false;
+    if (!frameActive() && currentBacklightLevel()) openNotificationCard(true);
+    return;
+  }
+  if (s_notifications.empty()) {
+    if (s_notifyFrame != NotificationFrame::None) {
+      const bool manual = s_notifyFrame == NotificationFrame::Manual;
+      s_notifyFrame = NotificationFrame::None; // release entry guard before resuming
+      if ((manual || presenceSettings.frame) && !manualDisplayOff() && !nightScreenOff()) {
+        if (frameResumeAfterNotification(manual))
+          debugSerial.println("Notification: photo frame resumed");
+        else
+          debugSerial.println("Notification: photo frame resume failed; normal idle schedule restored");
+      }
+    }
+    return;
+  }
+  auto& n = s_notifications.front();
+  const bool quiet = presenceSettings.notifyQuiet && nightBrightnessActive();
+  if (frameActive()) {
+    // A lit photo frame is already a visible screen, not a wake request.
+    if (manualDisplayOff() || nightScreenOff() ||
+        (!currentBacklightLevel() && (!presenceSettings.notifyWake || quiet))) return;
+    s_notifyFrame = frameManualActive() ? NotificationFrame::Manual : NotificationFrame::Automatic;
+    frameAbort();
+    presenceWake();
+    debugSerial.println("Notification: photo frame suspended");
+    return; // settle compositor before opening the card
+  }
+  if (!currentBacklightLevel() || manualDisplayOff() || displaySleepingForTouch()) {
+    if (!presenceSettings.notifyWake || quiet || n.wakeTried) return;
+    n.wakeTried=true;
+    presenceWake();
+    return;
+  }
+  if (nightScreenOff()) return;
+  openNotificationCard(false);
+}
+
+
 // Calm: the detail card shrinks back into its tile; confirm cards just close.
 void onModalScrim(lv_event_t*) {
+  if (s_notificationCard) {
+    if (s_notificationHistoryCard) closeModal();
+    return;
+  }
+  if (s_timerCard) {
+    if (s_countdown.state != Countdown::Finished) closeModal();
+    return;
+  }
   if (!s_companionPrompt && s_confirmHold < 0 && !themeUsesModernLayout(s_theme)) fxCardClose(s_modalCard, s_modalTile);
   else closeModal();
 }
@@ -1022,8 +1310,274 @@ void cleanPage() {
   if (fxCancelRipples()) lv_refr_now(s_disp);
 }
 
+static uint64_t timerNow() { return (uint64_t)esp_timer_get_time(); }
+static void timerReadout() {
+  if (!s_timerReadout) return;
+  const uint32_t secs = s_countdown.seconds(timerNow());
+  if (secs == s_timerDisplayedSeconds) return;
+  s_timerDisplayedSeconds = secs;
+  char text[24];
+  snprintf(text, sizeof(text), "%02u:%02u:%02u", (unsigned)(secs/3600),
+           (unsigned)((secs/60)%60), (unsigned)(secs%60));
+  setText(s_timerReadout, text);
+}
+
+enum TimerAction : intptr_t { TimerStart = 1, TimerPause, TimerCancel, TimerClose, TimerAdd,
+                              TimerMinus, TimerPlus, TimerMinusSec, TimerPlusSec, TimerPreset = 100 };
+static void timerButtonEvent(lv_event_t* e) {
+  if (!s_timerCard) return;
+  const auto op = (intptr_t)lv_event_get_user_data(e);
+  const uint64_t now = timerNow();
+  if (s_countdown.state == Countdown::Running && s_countdown.seconds(now) == 0) return;
+  if (op == TimerClose) { closeModal(); return; }
+  if (op == TimerCancel) {
+    s_remoteReplay.stop();
+    if (s_countdown.state == Countdown::Finished && s_lastDing) audioStop();
+    if (s_timerCall) haForgetCallResult(s_timerCall);
+    s_timerCall = 0;
+    s_countdown.cancel(); closeModal(); return;
+  }
+  if (op == TimerStart) s_countdown.start(now);
+  else if (op == TimerPause) s_countdown.toggle(now);
+  else if (op == TimerAdd) s_countdown.add(now, 60);
+  else if (op == TimerMinus) s_countdown.select((int64_t)s_countdown.duration-60);
+  else if (op == TimerPlus) s_countdown.select((int64_t)s_countdown.duration+60);
+  else if (op == TimerMinusSec) s_countdown.select((int64_t)s_countdown.duration-5);
+  else if (op == TimerPlusSec) s_countdown.select((int64_t)s_countdown.duration+5);
+  else if (op >= TimerPreset) s_countdown.select(op-TimerPreset);
+  timerReadout(); // state changes rebuild on the next safe loop
+}
+bool countdownAlarmOpen() { return s_timerCard && s_countdown.state == Countdown::Finished; }
+
+void openTimerCard() {
+  closeModal();
+  const bool sheet = themeUsesModernLayout(s_theme);
+  s_modalScrim = makeScrim(!sheet);
+  s_timerCard = true;
+  s_timerCardState = s_countdown.state;
+  const int w = logicalW(), h = logicalH();
+  const bool large = std::min(w,h) >= 800;
+  const bool done = s_countdown.state == Countdown::Finished;
+  const int cw = sheet ? (w * 98 + 50) / 100 : std::min(w-12, large ? 640 : 440);
+  const int ch = std::min(h-8, done ? (large ? 300 : 192) :
+                          sheet ? (large ? h * 3 / 4 : h - 8) : (large ? 480 : 308));
+  const int radius = sheet ? (large ? 54 : 22) : 22;
+  const int pad = large ? 24 : 12, gap = large ? 12 : 5, bh = large ? 62 : 36;
+  const lv_font_t* tf = large ? &deck_font_28 : &deck_font_20;
+  const lv_font_t* bf = large ? &deck_font_20 : &deck_font_14;
+  auto* card = lv_obj_create(lv_layer_top());
+  s_modalCard = card;
+  lv_obj_remove_style_all(card);
+  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(card, LV_OBJ_FLAG_FLOATING);
+  lv_obj_remove_flag(card, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER));
+  lv_obj_set_size(card,cw,sheet ? ch+radius : ch);
+  if (sheet) lv_obj_set_pos(card,(w-cw)/2,h-ch);
+  else lv_obj_center(card);
+  lv_obj_set_style_bg_color(card,lv_color_hex(C_PANEL),0);
+  lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
+  lv_obj_set_style_radius(card,radius,0);
+  if (sheet) {
+    cinematicPopupSurface(card);
+    if (!large) lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
+    lv_obj_set_style_outline_width(card,1,0);
+    lv_obj_set_style_outline_pad(card,-1,0);
+    lv_obj_set_style_outline_color(card,lv_color_hex(C_TILE_LINE),0);
+  } else if (themeUsesWallpaper(s_theme) &&
+      (s_modalGlass = frostedCopy((w-cw)/2,(h-ch)/2,cw,ch,22))) {
+    frostStyle(card,s_modalGlass);
+  }
+  auto label = [&](const char* txt,const lv_font_t* font,int y,uint32_t colour) {
+    auto* l = lv_label_create(card);
+    lv_label_set_text(l,txt); lv_obj_set_style_text_font(l,font,0);
+    lv_obj_set_style_text_color(l,lv_color_hex(colour),0);
+    lv_obj_set_style_text_align(l,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_width(l,cw-2*pad); lv_obj_set_pos(l,pad,y);
+    lv_obj_remove_flag(l,LV_OBJ_FLAG_CLICKABLE);
+    return l;
+  };
+  auto button = [&](const char* txt,int col,int cols,int y,intptr_t op,bool primary=false) {
+    const int bw = (cw-2*pad-(cols-1)*gap)/cols;
+    auto* b = qpButton(card,pad+col*(bw+gap),y,bw,txt,false);
+    lv_obj_set_height(b,bh);
+    if (primary) {
+      if (sheet) cinematicMediaButtonGradient(b,C_OK);
+      else lv_obj_set_style_bg_color(b,lv_color_hex(C_OK),0);
+      lv_obj_set_style_text_color(b,lv_color_hex(C_TEXT_ON),0);
+    }
+    lv_obj_set_style_text_font(lv_obj_get_child(b,0),bf,0);
+    lv_obj_add_event_cb(b,timerButtonEvent,LV_EVENT_SHORT_CLICKED,(void*)op);
+  };
+  const bool idle = s_countdown.state == Countdown::Idle;
+  label(done ? "Time's up!" : "Countdown timer",tf,pad,done?C_WARN:C_TEXT);
+  const int bottom = ch-pad-bh;
+  const int controlsTop = bottom-bh-gap;
+  const lv_font_t* digits = &lv_font_montserrat_40;
+  if (!idle && !done) {
+    if (textW("88:88:88", clockFont72()) <= cw-2*pad) digits = clockFont72();
+    else if (textW("88:88:88", clockFont56()) <= cw-2*pad) digits = clockFont56();
+  }
+  const int baseY = pad+lineH(tf)+gap;
+  const int readY = idle || done ? baseY : baseY + std::max(0,(controlsTop-baseY-lineH(digits)-lineH(bf)-gap)/2);
+  s_timerDisplayedSeconds = UINT32_MAX;
+  s_timerReadout = label("",digits,readY,C_TEXT);
+  timerReadout();
+  if (done) {
+    s_timerStatus = label(timerStatusText(),bf,readY+lineH(&lv_font_montserrat_40)+gap,C_DIM);
+    button("Dismiss",0,1,bottom,TimerCancel,true);
+  } else if (idle) {
+    const int top = readY+lineH(&lv_font_montserrat_40)+gap;
+    const int presets[] = {15,30,60,300,600,1800};
+    for (int i=0;i<6;++i) {
+      char b[16];
+      if (presets[i]<60) snprintf(b,sizeof(b),"%d sec",presets[i]);
+      else snprintf(b,sizeof(b),"%d min",presets[i]/60);
+      button(b,i%3,3,top+(i/3)*(bh+gap),TimerPreset+presets[i]);
+    }
+    button("-1m",0,4,controlsTop,TimerMinus);
+    button("-5s",1,4,controlsTop,TimerMinusSec);
+    button("+5s",2,4,controlsTop,TimerPlusSec);
+    button("+1m",3,4,controlsTop,TimerPlus);
+    button("Close",0,2,bottom,TimerClose);
+    button("Start",1,2,bottom,TimerStart,true);
+  } else {
+    label(s_countdown.state == Countdown::Paused ? "Paused" : "Running",bf,
+          readY+lineH(digits)+gap,C_DIM);
+    button("Cancel",0,2,bottom-bh-gap,TimerCancel);
+    button("+1 min",1,2,bottom-bh-gap,TimerAdd);
+    button("Close",0,2,bottom,TimerClose);
+    button(s_countdown.state == Countdown::Paused ? "Resume" : "Pause",1,2,bottom,TimerPause,true);
+  }
+  setModalOpen(true);
+}
+
+static bool timerPlayerIdle(const HaEntity& e) {
+  return e.known && (e.state == "idle" || e.state == "off" || e.state == "standby");
+}
+
+static void sendTimerAlarm(uint64_t now) {
+  HaEntity player;
+  s_timerPlayerKnown = s_remoteReplay.watching() && haGetEntity(s_timerTarget, player) && player.known;
+  s_timerPlayerVersion = s_timerPlayerKnown ? player.version : 0;
+  s_remoteReplay.requested(s_timerPlayerKnown && timerPlayerIdle(player));
+  JsonDocument d;
+  d["media_content_id"] = s_timerSound;
+  d["media_content_type"] = "music";
+  String data; serializeJson(d,data);
+  s_timerCallStarted = now;
+  s_timerCall = haCallServiceTracked("media_player","play_media",s_timerTarget,data);
+  s_timerAudio = s_timerCall ? TimerAudio::Pending : TimerAudio::Failed;
+  if (!s_timerCall) s_remoteReplay.stop();
+  debugSerial.printf("Timer: HA alarm %s for %s\n", s_timerCall ? "queued" : "not queued",
+                     s_timerTarget.c_str());
+}
+
+void countdownTick(bool canShow) {
+  const uint64_t now = timerNow();
+  const bool quiet = presenceSettings.timerQuiet && nightBrightnessActive();
+  if (s_countdown.tick(now)) {
+    s_alarmStarted = now;
+    s_lastDing = 0;
+    if (s_timerCall) haForgetCallResult(s_timerCall);
+    s_timerCall = 0;
+    s_remoteReplay.stop();
+    s_timerAudio = quiet ? TimerAudio::Muted : TimerAudio::None;
+#if !defined(BOARD_IS_JC8012P4A1C)
+    if (!quiet && presenceSettings.timerLocal && audioSettings.enabled && audioSettings.volume) {
+      s_timerAudio = TimerAudio::Local;
+      s_localTimerFile = presenceSettings.timerLocalFile;
+      s_localIntervalMs = 3000;
+      if (s_localTimerFile.length()) {
+        uint32_t rate, duration; uint8_t channels; String err;
+        if (audioProbe(s_localTimerFile, rate, channels, duration, err))
+          s_localIntervalMs = std::max<uint32_t>(1000, duration + 300);
+        else {
+          s_localTimerFile = "";
+          debugSerial.println("Timer: local WAV unavailable; using built-in sound");
+        }
+      }
+    }
+#endif
+    if (presenceSettings.timerRemote && !quiet) {
+      s_timerTarget = presenceSettings.timerPlayer;
+      s_timerSound = presenceSettings.timerMedia;
+      debugSerial.printf("Timer: repeat=%d duration=%lu ms\n", (int)presenceSettings.timerRepeat,
+                         (unsigned long)presenceSettings.timerDurationMs);
+      s_remoteReplay.begin(presenceSettings.timerDurationMs, presenceSettings.timerRepeat);
+      sendTimerAlarm(now);
+    }
+  }
+  if (quiet || s_countdown.state != Countdown::Finished) s_remoteReplay.stop();
+  bool audioChanged = false;
+  if (s_timerCall) {
+    HaCallResult result;
+    if (haTakeCallResult(s_timerCall,result)) {
+      s_timerCall = 0;
+      s_timerAudio = result.ok ? TimerAudio::Accepted : TimerAudio::Failed;
+      if (result.ok) s_remoteReplay.accepted(now);
+      else s_remoteReplay.stop();
+      debugSerial.printf("Timer: HA alarm service %s\n", result.ok ? "accepted" : "failed");
+      audioChanged = true;
+    } else if (now-s_timerCallStarted >= 15000000ULL) {
+      haForgetCallResult(s_timerCall);
+      s_timerCall = 0;
+      s_timerAudio = TimerAudio::Failed;
+      s_remoteReplay.stop();
+      debugSerial.println("Timer: HA alarm service response timed out");
+      audioChanged = true;
+    }
+  }
+  if (s_remoteReplay.watching() && s_timerPlayerKnown) {
+    HaEntity player;
+    if (haLink() != HA_CONNECTED || !haGetEntity(s_timerTarget, player) ||
+        !player.known || player.state == "unavailable" || player.state == "unknown") {
+      s_remoteReplay.stop();
+      s_timerAudio = TimerAudio::Failed;
+      audioChanged = true;
+    } else if (player.version != s_timerPlayerVersion) {
+      s_timerPlayerVersion = player.version;
+      debugSerial.printf("Timer: player state %s\n", player.state.c_str());
+      s_remoteReplay.observe(player.state == "playing" || player.state == "buffering" ||
+                             player.state == "paused", timerPlayerIdle(player));
+    }
+  }
+  if (!s_timerCall && s_remoteReplay.noFeedback(now)) {
+    s_remoteReplay.stop();
+    s_timerAudio = TimerAudio::Failed;
+    debugSerial.println("Timer: no playback feedback; repeat needs a measurable sound duration");
+    audioChanged = true;
+  }
+  if (!s_timerCall && s_remoteReplay.due(now)) {
+    debugSerial.println("Timer: repeating remote alarm");
+    sendTimerAlarm(now);
+    audioChanged = true;
+  }
+  if (canShow && s_timerStatus && (audioChanged || strcmp(lv_label_get_text(s_timerStatus),timerStatusText())))
+    setText(s_timerStatus,timerStatusText());
+  if (s_countdown.state == Countdown::Finished && now-s_alarmStarted < 60000000ULL &&
+      presenceSettings.timerLocal && !quiet &&
+      (!s_lastDing || now-s_lastDing >= uint64_t(s_localIntervalMs)*1000)) {
+    s_lastDing = now;
+    audioTimerDing(s_localTimerFile);
+  }
+  if (canShow && s_countdown.state == Countdown::Finished && s_notificationCard)
+    closeModal(); // timer alarm takes precedence; notification remains queued
+  if (!canShow || s_companionPrompt || (modalShown() && !s_timerCard)) return;
+  if (s_countdown.state == Countdown::Finished && (!s_timerCard || s_timerCardState != Countdown::Finished)) {
+    if (frameActive()) frameAbort();
+    presenceWake();
+    if (s_qp.open) hidePanelNow();
+    openTimerCard();
+  } else if (s_timerCard) {
+    if (s_timerCardState != s_countdown.state) openTimerCard();
+    else timerReadout();
+  }
+}
+
 void openModal(int tileIdx) {
   if (tileIdx < 0 || size_t(tileIdx) >= s_tiles.size() || !tilePinAccess(s_tiles[tileIdx])) return;
+  if (s_tiles[tileIdx].def->type == TILE_CLOCK) { openTimerCard(); return; }
   closeModal();
   cleanPage();
   const TileRt& r = s_tiles[tileIdx];
@@ -1637,6 +2191,11 @@ void openConfirm(int tileIdx, bool hold) {
 
 // A confirmation-only development dialog. No credential is installed.
 bool companionPrompt(uint32_t remainingMs, const String& code) {
+  // Pairing must not be blocked by a persistent notification. Keep it queued.
+  if (remainingMs && s_notificationCard && !s_ed.root && !s_qp.open &&
+      !sh.owned && compMode() == COMP_NONE && !touchIsDown() &&
+      !manualDisplayOff() && !nightScreenOff() && getScreenState() == SCREEN_DECK)
+    closeModal();
   if (!remainingMs || s_modalCard || s_ed.root || s_qp.open ||
       sh.modalOpen || sh.owned || compMode() != COMP_NONE || touchIsDown() ||
       manualDisplayOff() || nightScreenOff() || getScreenState() != SCREEN_DECK)

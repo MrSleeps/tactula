@@ -202,6 +202,7 @@ const Partial TICK[] = {{1, 1, 1}, {2.7f, 0.5f, 0.6f}};
 
 Clip* render(AudioSound s) {
   static const Note click[] = {{0, 2400.0f, 0.004f}};
+  static const Note timer[] = {{0, 880.0f, 0.12f}, {0.16f, 1318.5f, 0.15f}};
   const uint32_t t0 = millis();
   const Note* notes;
   const Partial* p;
@@ -209,6 +210,7 @@ Clip* render(AudioSound s) {
   float lenS, peak = 26000.0f;
   switch (s) {
     case SND_CLICK: notes = click; nn = 1; p = TICK; np = 2; lenS = 0.03f; peak = 12000.0f; break;
+    case SND_TIMER: notes = timer; nn = 2; p = TICK; np = 2; lenS = 0.65f; break;
     default: return nullptr;
   }
   const uint32_t frames = (uint32_t)(lenS * SYNTH_RATE);
@@ -455,7 +457,7 @@ void audioTask(void*) {
     }
     if (r.type == REQ_WARM) {
       for (int i = 0; i < SND_COUNT; i++)
-        if (!s_builtin[i]) s_builtin[i] = render((AudioSound)i);
+        if (!s_builtin[i] && i != SND_TIMER) s_builtin[i] = render((AudioSound)i);
       continue;
     }
     bool owned;
@@ -528,6 +530,17 @@ void audioEvent(AudioSound s) {
 }
 
 void audioClick() { audioEvent(SND_CLICK); }
+
+bool audioTimerDing(const String& file) {
+#if defined(BOARD_IS_JC8012P4A1C)
+  return false;
+#else
+  if (!audioSettings.enabled || !audioSettings.volume) return false;
+  Req req = soundReq(SND_TIMER, audioSettings.volume, file.c_str());
+  req.low = true;
+  return submit(req);
+#endif
+}
 
 bool audioTest(AudioSound s, uint8_t vol, const String& file, String& err) {
   if (s >= SND_COUNT) {

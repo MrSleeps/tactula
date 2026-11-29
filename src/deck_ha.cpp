@@ -1115,6 +1115,17 @@ bool haTakeCallResult(uint32_t id, HaCallResult& result) {
   return false;
 }
 
+void haForgetCallResult(uint32_t id) {
+  if (!s_lock || !id) return;
+  Lock g;
+  for (CallResultSlot& slot : s_results) {
+    if (slot.id != id) continue;
+    slot.id = 0;
+    slot.ready = false;
+    return;
+  }
+}
+
 bool haTakeFailure(String& entity, String& message) {
   if (!s_lock) return false;
   Lock g;

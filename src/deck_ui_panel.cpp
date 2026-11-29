@@ -422,6 +422,10 @@ void buildQuickPanel() {
     lv_obj_set_height(close, large ? 36 : 26);
     lv_obj_set_style_bg_opa(close, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(close, onScrim, LV_EVENT_CLICKED, nullptr);
+    auto* alerts = qpButton(box, w-pad-(large?44:30)-(large?126:94), y0+pad-4, large?114:86, "Alerts", false);
+    lv_obj_set_height(alerts,large?36:26);
+    lv_obj_set_style_text_font(lv_obj_get_child(alerts,0),large?&deck_font_20:&deck_font_12,0);
+    lv_obj_add_event_cb(alerts, [](lv_event_t*) { hidePanelNow(); notificationRequestHistory(); }, LV_EVENT_SHORT_CLICKED,nullptr);
     const char* captions[] = {"Wi-Fi", "Home Assistant", "IP address", "Firmware"};
     lv_obj_t* cards[4];
     for (int i = 0; i < 4; ++i) {

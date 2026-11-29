@@ -925,13 +925,18 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
       const int tile = (int)(uintptr_t)lv_event_get_user_data(ev);
       if (tile >= 0 && tile < (int)s_tiles.size()) openModal(tile);
     }, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)idx);
+    lv_obj_add_event_cb(t, [](lv_event_t* ev) {
+      const size_t i = (size_t)(uintptr_t)lv_event_get_user_data(ev);
+      if (i < s_tiles.size() && !s_tiles[i].off && s_tiles[i].page == sh.active &&
+          tilePinAccess(s_tiles[i])) openTimerCard();
+    }, LV_EVENT_LONG_PRESSED, (void*)(uintptr_t)idx);
     lv_obj_add_event_cb(t, fitEvent, LV_EVENT_SIZE_CHANGED, (void*)(uintptr_t)idx);
     return;
   }
 
   // Clock: the time ("color") over the date, centred; fitClock sizes them.
   if (def.type == TILE_CLOCK) {
-    lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);  // read-only
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE); // tap for timer
     lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     TileRt r = {};
@@ -963,6 +968,15 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
     const size_t idx = s_tiles.size();
     s_tiles.push_back(r);
     applyClock(s_tiles.back());
+    lv_obj_add_event_cb(t, [](lv_event_t* ev) {
+      const size_t i = (size_t)(uintptr_t)lv_event_get_user_data(ev);
+      if (i >= s_tiles.size() || s_tiles[i].off || s_tiles[i].page != sh.active) return;
+      if (tilePinAccess(s_tiles[i])) openTimerCard();
+    }, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)idx);
+    lv_obj_add_event_cb(t, [](lv_event_t* ev) {
+      const size_t i = (size_t)(uintptr_t)lv_event_get_user_data(ev);
+      if (i < s_tiles.size() && s_tiles[i].page == sh.active) edOpen(sh.active);
+    }, LV_EVENT_LONG_PRESSED, (void*)(uintptr_t)idx);
     lv_obj_add_event_cb(t, fitEvent, LV_EVENT_SIZE_CHANGED, (void*)(uintptr_t)idx);
     return;
   }

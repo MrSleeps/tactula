@@ -443,6 +443,9 @@
   async function showPage(name) {
     const current = document.querySelector(".page.active")?.dataset.page;
     if (current === name) {
+      // Overview is already active in the initial HTML. Its first refresh
+      // must still run after loadConfig has established printerAvailable.
+      if (name === "overview") refreshOverviewBambuConnection();
       document.documentElement.classList.remove("nav-open");
       $("navToggle").setAttribute("aria-expanded", "false");
       return true;
@@ -454,6 +457,10 @@
     if (name !== "hardware") stopLedPreview();
     // Entity suggestions load only when the user focuses a relevant input.
     if (name === "hardware") loadAudio();
+    if (name === "clock") {
+      if (timerCompanionPaired) loadTimerSounds();
+      if (!$("timerLocalRow").classList.contains("hidden")) loadTimerLocalSounds();
+    }
     if (name === "printer") {
       if (!printerAvailable) return false;
       refreshPrinter();
@@ -619,9 +626,77 @@
     $("nightWakeFields").classList.toggle("hidden", !$("nightWake").checked);
   }
   $("nightWake").addEventListener("change", updateNightWakeFields);
+  let timerSounds = [], timerCompanionPaired = false, timerSoundEpoch = 0, timerSoundBusy = false;
+  function updateTimerCompanion(paired) {
+    const changed = timerCompanionPaired !== paired;
+    timerCompanionPaired = paired;
+    $("timerCompanionField").classList.toggle("hidden", !paired || !$("timerRemote").checked);
+    if (!paired && changed) {
+      ++timerSoundEpoch;
+      timerSounds = [];
+      $("timerSoundChoice").replaceChildren(new Option("Custom URL / current sound", ""));
+      $("timerSoundStatus").textContent = "";
+    }
+    if (changed && paired && document.querySelector(".page.active")?.dataset.page === "clock")
+      loadTimerSounds();
+  }
+  $("timerRemote").addEventListener("change", () => {
+    updateTimerCompanion(timerCompanionPaired);
+    if (timerCompanionPaired && $("timerRemote").checked) loadTimerSounds();
+  });
+  async function loadTimerSounds() {
+    if (!timerCompanionPaired || !$("timerRemote").checked || timerSoundBusy) return;
+    const epoch = timerSoundEpoch;
+    const button = $("timerSoundRefresh"), status = $("timerSoundStatus"), choice = $("timerSoundChoice");
+    timerSoundBusy = true;
+    button.disabled = true; status.textContent = "Loading Companion sounds...";
+    try {
+      const result = [];
+      for (let page = 0; page < 9; page++) {
+        const data = await getJson("/api/companion/sounds?page=" + page);
+        if (epoch !== timerSoundEpoch) return;
+        if (data.version !== 1 || data.page !== page || !Array.isArray(data.sounds)) throw Error("Invalid sound catalogue");
+        for (const item of data.sounds) {
+          if (typeof item.url === "string" && item.url.startsWith("media-source://media_source/local/tactula-sounds/") &&
+              typeof item.name === "string" && Number.isInteger(item.duration_ms) && item.duration_ms >= 0 && item.duration_ms <= 10800000)
+            result.push(item);
+        }
+        if (!data.more) break;
+      }
+      timerSounds = result;
+      choice.replaceChildren(new Option("Custom URL / current sound", ""));
+      for (const sound of result) choice.add(new Option(sound.name + " · " + sound.format + (sound.duration_ms ? " · " + (sound.duration_ms/1000).toFixed(2) + " s" : ""), sound.url));
+      choice.value = result.some(x => x.url === $("timerMedia").value) ? $("timerMedia").value : "";
+      status.textContent = result.length ? result.length + " sounds available" : "No sounds uploaded yet";
+    } catch (e) {
+      if (epoch === timerSoundEpoch) status.textContent = e.message + " You can still enter a custom URL.";
+    } finally {
+      timerSoundBusy = false;
+      button.disabled = false;
+      if (epoch !== timerSoundEpoch && timerCompanionPaired &&
+          document.querySelector(".page.active")?.dataset.page === "clock") loadTimerSounds();
+    }
+  }
+  $("timerSoundRefresh").addEventListener("click", loadTimerSounds);
+  $("timerSoundChoice").addEventListener("change", () => {
+    const item = timerSounds.find(x => x.url === $("timerSoundChoice").value);
+    if (!item) return;
+    setVal("timerMedia", item.url);
+    setVal("timerDurationMs", item.duration_ms);
+    markDirty();
+  });
+  $("timerMedia").addEventListener("input", () => {
+    $("timerSoundChoice").value = "";
+    const field = $("timerMedia");
+    const match = field.value.match(/#tactula-duration-ms=(\d+)$/);
+    if (match && Number(match[1]) > 0 && Number(match[1]) <= 10800000) {
+      setVal("timerDurationMs", Number(match[1]));
+      field.value = field.value.slice(0, match.index);
+    } else setVal("timerDurationMs", 0);
+  });
   /* Entity suggestions from the list cached on the device ("Update from HA" in Pages & tiles). */
   document.addEventListener("focusin", (e) => {
-    if (e.target.matches?.("input[list=presenceList], input[list=ledEntityList], input[list=frameWeatherList]")) loadEntityLists();
+    if (e.target.matches?.("input[list=presenceList], input[list=ledEntityList], input[list=frameWeatherList], input[list=timerPlayerList]")) loadEntityLists();
   });
   let entityListsLoaded = false;
   async function loadEntityLists() {
@@ -637,6 +712,7 @@
       fill("presenceList", ["binary_sensor", "person", "device_tracker", "input_boolean", "switch"]);
       fill("ledEntityList", ["input_boolean", "input_number", "light"]);
       fill("frameWeatherList", ["weather"]);
+      fill("timerPlayerList", ["media_player"]);
     } catch (e) {
       entityListsLoaded = false;
     }
@@ -692,6 +768,43 @@
   ["ledBrightness", "ledPin"].forEach((id) => $(id).addEventListener("input", queueLedPreview));
 
   // Speaker (Hardware page): sound pickers, Test buttons, WAV files.
+  function updateTimerLocalFields() {
+    $("timerLocalFileField").classList.toggle("hidden", $("timerLocalRow").classList.contains("hidden") || !$("timerLocal").checked);
+  }
+  async function loadTimerLocalSounds(selected) {
+    const select = $("timerLocalFile");
+    const value = selected === undefined ? select.value : selected;
+    try {
+      const d = await getJson("/api/audio?t=" + Date.now());
+      select.replaceChildren(new Option("Built-in chime", ""));
+      for (const file of d.files || []) if (!file.error)
+        select.add(new Option(file.name + " · " + (file.ms/1000).toFixed(2) + " s", file.name));
+      if (value && !Array.from(select.options).some(o => o.value === value))
+        select.add(new Option(value + " (missing)", value));
+      select.value = value;
+    } catch (e) { showToast(e.message, true); }
+  }
+  $("timerLocal").addEventListener("change", () => {
+    updateTimerLocalFields();
+    if ($("timerLocal").checked) loadTimerLocalSounds();
+  });
+  $("timerLocalPick").addEventListener("click", () => $("timerLocalUpload").click());
+  $("timerLocalTest").addEventListener("click", () => audioTest("timer", $("timerLocalFile").value));
+  $("timerLocalUpload").addEventListener("change", async e => {
+    e.stopPropagation();
+    const file = e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    const name = (file.name.toLowerCase().replace(/\.wave?$/, "").replace(/[^a-z0-9._-]+/g,"-").slice(0,35) || "sound") + ".wav";
+    const form = new FormData(); form.append("sound",file,name);
+    const button = $("timerLocalPick"); button.disabled = true;
+    try {
+      await getJson("/api/audio/upload?n=" + encodeURIComponent(name), {method:"POST",body:form});
+      await loadTimerLocalSounds(name);
+      markDirty();
+      showToast("Sound uploaded. Save time to select it.",false);
+    } catch (err) { showToast(err.message,true); }
+    finally { button.disabled = false; }
+  });
   const AUDIO_PICKS = [];
   let audioFiles = [];
   function updateAudioFields() {
@@ -931,6 +1044,28 @@
     setCheck("frameClockBackground", p.frameClockBackground !== false);
     setCheck("frameAnim", p.frameAnim !== false);
     setCheck("mediaKeepAwake", p.mediaKeepAwake === true);
+    setCheck("notifyEnabled", p.notifyEnabled !== false);
+    setVal("notifyMode", p.notifyPersistent === true ? "persistent" : "auto");
+    setVal("notifySeconds", p.notifySeconds || 6);
+    setCheck("notifyWake", p.notifyWake !== false);
+    setCheck("notifyQuiet", p.notifyQuiet !== false);
+    setCheck("notifySound", p.notifySound === true);
+    setCheck("timerLocal", p.timerLocal !== false);
+    setCheck("timerRemote", p.timerRemote === true);
+    updateTimerCompanion(timerCompanionPaired);
+    setCheck("timerRepeat", p.timerRepeat === true);
+    setVal("timerDurationMs", p.timerDurationMs || 0);
+    setCheck("timerQuiet", p.timerQuiet === true);
+    setVal("timerPlayer", p.timerPlayer || "");
+    setVal("timerMedia", p.timerMedia || "");
+    $("timerSoundChoice").value = timerSounds.some(x => x.url === $("timerMedia").value) ? $("timerMedia").value : "";
+    $("timerLocalRow").classList.toggle("hidden", String(c.board || "").includes("jc8012p4a1c"));
+    const localFile = p.timerLocalFile || "";
+    const localSelect = $("timerLocalFile");
+    if (localFile && !Array.from(localSelect.options).some(o => o.value === localFile))
+      localSelect.add(new Option(localFile, localFile));
+    localSelect.value = localFile;
+    updateTimerLocalFields();
     setVal("sleepDim", p.dim || 10);
     for (let i = 0; i < 4; i++) setVal("presence" + i, (p.entities || [])[i] || "");
     setCheck("nightWake", p.nightWake);
@@ -1131,6 +1266,7 @@
         $("factBambuError").textContent = "";
       }
       const mqtt = s.mqtt || {};
+      updateTimerCompanion(mqtt.companion_paired === true);
       const mqttState = mqtt.state || "off";
       connectionState("factMqtt", mqttState === "off" ? "Disabled" :
         mqttState === "connected" ? "Connected" :
@@ -1142,6 +1278,19 @@
         "factMqttDetail", mqttState === "off" ? "MQTT discovery is disabled" :
           mqtt.error || mqtt.broker || "");
       $("mqttStatus").textContent = mqttState + (mqtt.error ? " - " + mqtt.error : "");
+      if (typeof mqtt.companion_connected !== "boolean" || typeof mqtt.companion_paired !== "boolean") {
+        connectionState("factCompanion", "Status unavailable", "neutral", "factCompanionDetail", "");
+      } else if (!mqtt.companion_paired) {
+        connectionState("factCompanion", "Not paired", "neutral", "factCompanionDetail", "Optional Home Assistant app");
+      } else if (mqttState !== "connected") {
+        connectionState("factCompanion", "Disconnected", "error", "factCompanionDetail", "Waiting for MQTT broker");
+      } else if (mqtt.companion_connected) {
+        connectionState("factCompanion", "Connected", "connected", "factCompanionDetail", "Via MQTT");
+      } else if (typeof mqtt.companion_last_seen_s === "number") {
+        connectionState("factCompanion", "Offline", "error", "factCompanionDetail", "Last seen " + fmtUptime(mqtt.companion_last_seen_s) + " ago");
+      } else {
+        connectionState("factCompanion", "Waiting for heartbeat", "pending", "factCompanionDetail", "Paired via MQTT");
+      }
       const mem = s.memory || {}, internal = mem.internal || {}, psram = mem.psram || {};
       // A missing status field is unknown, not 0 KB (e.g. older firmware).
       const ramBytes = (value) => typeof value === "number" && Number.isFinite(value)
@@ -1188,6 +1337,7 @@
       $("srTitle").textContent = "device unavailable";
       connectionState("factHa", "Unavailable", "error", "factHaDetail", "");
       connectionState("factMqtt", "Unavailable", "error", "factMqttDetail", "");
+      connectionState("factCompanion", "Unavailable", "error", "factCompanionDetail", "");
       overviewBambuUnavailable();
     } finally {
       statusBusy = false;
@@ -2554,6 +2704,9 @@
     if (Date.now() - lastStatusPoll >= interval) pollStatus();
   }, 2000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollStatus();
+    if (!document.hidden) {
+      pollStatus();
+      refreshOverviewBambuConnection();
+    }
   });
 })();

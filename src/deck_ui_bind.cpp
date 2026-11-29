@@ -952,6 +952,8 @@ std::vector<String> entityIds() {
   if (hasWeatherTile) ids.push_back("sun.sun");
   for (const auto& s : s_whenStates) ids.push_back(s.first);
   if (s_cfg.ledEntity.length()) ids.push_back(s_cfg.ledEntity);
+  if (presenceSettings.timerRemote && presenceSettings.timerRepeat && presenceSettings.timerPlayer.length())
+    ids.push_back(presenceSettings.timerPlayer);
   for (const String& id : presenceSettings.entities)
     if (id.length()) ids.push_back(id);
   return ids;

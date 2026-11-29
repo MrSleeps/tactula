@@ -21,6 +21,8 @@
 #include "deck_ha.h"
 #include "deck_http.h"
 #include "deck_mqtt.h"
+#include "deck_companion_crypto.h"
+#include <HTTPClient.h>
 #include "deck_icons.h"
 #include "deck_wall.h"
 #include "deck_sd.h"
@@ -181,6 +183,20 @@ static void presenceJson(JsonObject out) {
   out["frameClockBackground"] = presenceSettings.frameClockBackground;
   out["frameAnim"] = presenceSettings.frameAnim;
   out["mediaKeepAwake"] = presenceSettings.mediaKeepAwake;
+  out["notifyEnabled"] = presenceSettings.notifyEnabled;
+  out["notifyPersistent"] = presenceSettings.notifyPersistent;
+  out["notifySeconds"] = presenceSettings.notifySeconds;
+  out["notifyWake"] = presenceSettings.notifyWake;
+  out["notifyQuiet"] = presenceSettings.notifyQuiet;
+  out["notifySound"] = presenceSettings.notifySound;
+  out["timerLocal"] = presenceSettings.timerLocal;
+  out["timerLocalFile"] = presenceSettings.timerLocalFile;
+  out["timerRemote"] = presenceSettings.timerRemote;
+  out["timerRepeat"] = presenceSettings.timerRepeat;
+  out["timerDurationMs"] = presenceSettings.timerDurationMs;
+  out["timerQuiet"] = presenceSettings.timerQuiet;
+  out["timerPlayer"] = presenceSettings.timerPlayer;
+  out["timerMedia"] = presenceSettings.timerMedia;
   out["nightWake"] = presenceSettings.nightWake;
   out["nightWakeLevel"] = presenceSettings.nightWakeLevel;
   JsonArray ids = out["entities"].to<JsonArray>();
@@ -205,6 +221,19 @@ static bool validEntityId(const String& id) {
     if (c != '.' && c != '_' && !isDigit(c) && !(c >= 'a' && c <= 'z')) return false;
   }
   return true;
+}
+
+static bool validTimerOutput(const PresenceSettings& p) {
+  if (p.timerLocalFile.length() && !audioValidName(p.timerLocalFile)) return false;
+  if (p.timerPlayer.length() &&
+      (!p.timerPlayer.startsWith("media_player.") || !validEntityId(p.timerPlayer))) return false;
+  if (p.timerMedia.length() > 512) return false;
+  if (p.timerMedia.length() && !p.timerMedia.startsWith("media-source://") &&
+      !p.timerMedia.startsWith("http://") && !p.timerMedia.startsWith("https://")) return false;
+  for (size_t i=0; i<p.timerMedia.length(); ++i)
+    if ((uint8_t)p.timerMedia[i] < 32 || p.timerMedia[i] == 127) return false;
+  if (p.timerDurationMs > 10800000UL) return false;
+  return !p.timerRemote || (p.timerPlayer.length() && p.timerMedia.length());
 }
 
 static void handleApiConfig() {
@@ -751,6 +780,33 @@ static void handleConfigImport() {
     if (!presence["frameClockBackground"].isNull()) READ_BOOL(presence, "frameClockBackground", nextPresence.frameClockBackground);
     if (!presence["frameAnim"].isNull()) READ_BOOL(presence, "frameAnim", nextPresence.frameAnim);
     if (!presence["mediaKeepAwake"].isNull()) READ_BOOL(presence, "mediaKeepAwake", nextPresence.mediaKeepAwake);
+    if (!presence["notifyEnabled"].isNull()) READ_BOOL(presence, "notifyEnabled", nextPresence.notifyEnabled);
+    if (!presence["notifyPersistent"].isNull()) READ_BOOL(presence, "notifyPersistent", nextPresence.notifyPersistent);
+    if (!presence["notifySeconds"].isNull()) READ_INT(presence, "notifySeconds", 3, 120, nextPresence.notifySeconds, uint16_t);
+    if (!presence["notifyWake"].isNull()) READ_BOOL(presence, "notifyWake", nextPresence.notifyWake);
+    if (!presence["notifyQuiet"].isNull()) READ_BOOL(presence, "notifyQuiet", nextPresence.notifyQuiet);
+    if (!presence["notifySound"].isNull()) READ_BOOL(presence, "notifySound", nextPresence.notifySound);
+    if (!presence["timerLocal"].isNull()) READ_BOOL(presence, "timerLocal", nextPresence.timerLocal);
+    if (!presence["timerRemote"].isNull()) READ_BOOL(presence, "timerRemote", nextPresence.timerRemote);
+    if (!presence["timerRepeat"].isNull()) READ_BOOL(presence, "timerRepeat", nextPresence.timerRepeat);
+    if (!presence["timerDurationMs"].isNull())
+      READ_INT(presence, "timerDurationMs", 0, 10800000, nextPresence.timerDurationMs, uint32_t);
+    if (!presence["timerQuiet"].isNull()) READ_BOOL(presence, "timerQuiet", nextPresence.timerQuiet);
+    for (const char* key : {"timerPlayer", "timerMedia", "timerLocalFile"}) {
+      if (presence[key].isNull()) continue;
+      if (!presence[key].is<const char*>()) {
+        sendJsonMessage(400, false, "Invalid timer alarm output.");
+        return;
+      }
+      String& target = !strcmp(key, "timerPlayer") ? nextPresence.timerPlayer :
+                       !strcmp(key, "timerLocalFile") ? nextPresence.timerLocalFile : nextPresence.timerMedia;
+      target = presence[key].as<const char*>();
+      target.trim();
+    }
+    if (!validTimerOutput(nextPresence)) {
+      sendJsonMessage(400, false, "Timer alarm needs a media player, audio URL and a known duration if repeat is enabled.");
+      return;
+    }
     if (!presence["nightWake"].isNull()) READ_BOOL(presence, "nightWake", nextPresence.nightWake);
     if (!presence["nightWakeLevel"].isNull())
       READ_INT(presence, "nightWakeLevel", 0, 255, nextPresence.nightWakeLevel, uint8_t);
@@ -881,6 +937,21 @@ static void handleSaveLight() {
   nextPresence.frameClockBackground = server.hasArg("frameClockBackground");
   nextPresence.frameAnim = server.hasArg("frameAnim");
   nextPresence.mediaKeepAwake = server.hasArg("mediaKeepAwake");
+  nextPresence.notifyEnabled = presenceSettings.notifyEnabled;
+  nextPresence.notifyPersistent = presenceSettings.notifyPersistent;
+  nextPresence.notifySeconds = presenceSettings.notifySeconds;
+  nextPresence.notifyWake = presenceSettings.notifyWake;
+  nextPresence.notifyQuiet = presenceSettings.notifyQuiet;
+  nextPresence.notifySound = presenceSettings.notifySound;
+  // Timer settings belong to the Time page; saving Screen must preserve them.
+  nextPresence.timerLocal = presenceSettings.timerLocal;
+  nextPresence.timerLocalFile = presenceSettings.timerLocalFile;
+  nextPresence.timerRemote = presenceSettings.timerRemote;
+  nextPresence.timerRepeat = presenceSettings.timerRepeat;
+  nextPresence.timerDurationMs = presenceSettings.timerDurationMs;
+  nextPresence.timerQuiet = presenceSettings.timerQuiet;
+  nextPresence.timerPlayer = presenceSettings.timerPlayer;
+  nextPresence.timerMedia = presenceSettings.timerMedia;
   size_t n = 0;
   for (size_t i = 0; i < MAX_PRESENCE_ENTITIES; i++) {
     String id = server.arg("presence" + String(i));
@@ -1056,7 +1127,7 @@ static void handleAudioTest() {
     sendJsonMessage(200, true, "Playing.");
     return;
   }
-  static const char* const names[SND_COUNT] = {"click"};
+  static const char* const names[SND_COUNT] = {"click", "timer"};
   int s = -1;
   for (int i = 0; i < SND_COUNT; i++)
     if (kind == names[i]) s = i;
@@ -1146,8 +1217,8 @@ static void handleAudioDelete() {
     return;
   }
   // Events that used it go back to the built-in sound.
-  bool changed = false;
-  if (changed) saveSettings();
+  bool changed = presenceSettings.timerLocalFile == name;
+  if (changed) { presenceSettings.timerLocalFile = ""; saveSettings(); }
   audioFilesChanged();
   sendJsonMessage(200, true, changed ? "Sound deleted; its events use the built-in sound." : "Sound deleted.");
 }
@@ -1306,7 +1377,62 @@ static void handleSaveDisplay() {
   sendJsonMessage(200, true, "Display settings applied.");
 }
 
+static void handleSaveNotifications() {
+  const String mode = server.arg("notifyMode");
+  if (mode != "auto" && mode != "persistent") {
+    sendJsonMessage(400, false, "Invalid notification mode."); return;
+  }
+  presenceSettings.notifyEnabled = server.hasArg("notifyEnabled");
+  presenceSettings.notifyPersistent = mode == "persistent";
+  presenceSettings.notifySeconds = (uint16_t)clampedArg("notifySeconds", 6, 3, 120);
+  presenceSettings.notifyWake = server.hasArg("notifyWake");
+  presenceSettings.notifyQuiet = server.hasArg("notifyQuiet");
+  presenceSettings.notifySound = server.hasArg("notifySound");
+  saveSettings();
+  sendJsonMessage(200, true, "Notification settings saved.");
+}
+
 static void handleSaveClock() {
+  if (server.hasArg("timerSettings")) {
+    PresenceSettings nextPresence = presenceSettings;
+    nextPresence.timerLocal = server.hasArg("timerLocal");
+    if (server.hasArg("timerLocalFile")) nextPresence.timerLocalFile = server.arg("timerLocalFile");
+    nextPresence.timerRemote = server.hasArg("timerRemote");
+    nextPresence.timerRepeat = server.hasArg("timerRepeat");
+    nextPresence.timerDurationMs = (uint32_t)clampedArg("timerDurationMs", 0, 0, 10800000);
+    nextPresence.timerQuiet = server.hasArg("timerQuiet");
+    nextPresence.timerPlayer = server.arg("timerPlayer");
+    nextPresence.timerMedia = server.arg("timerMedia");
+    nextPresence.timerPlayer.trim();
+    nextPresence.timerMedia.trim();
+    // Companion alarm URLs carry duration metadata; never send that suffix to HA.
+    const int durationTag = nextPresence.timerMedia.lastIndexOf("#tactula-duration-ms=");
+    if (durationTag >= 0) {
+      const String ms = nextPresence.timerMedia.substring(durationTag + 21);
+      bool digits = ms.length() > 0 && ms.length() <= 8;
+      for (size_t i=0; i<ms.length(); ++i)
+        if (ms[i] < '0' || ms[i] > '9') digits = false;
+      const long duration = digits ? ms.toInt() : 0;
+      if (duration <= 0 || duration > 10800000L) {
+        sendJsonMessage(400, false, "Invalid alarm sound duration.");
+        return;
+      }
+      nextPresence.timerDurationMs = (uint32_t)duration;
+      nextPresence.timerMedia.remove(durationTag);
+    }
+    if (!validTimerOutput(nextPresence)) {
+      sendJsonMessage(400, false, "Timer alarm needs a valid media player and audio URL.");
+      return;
+    }
+    presenceSettings.timerLocal = nextPresence.timerLocal;
+    presenceSettings.timerLocalFile = nextPresence.timerLocalFile;
+    presenceSettings.timerRemote = nextPresence.timerRemote;
+    presenceSettings.timerRepeat = nextPresence.timerRepeat;
+    presenceSettings.timerDurationMs = nextPresence.timerDurationMs;
+    presenceSettings.timerQuiet = nextPresence.timerQuiet;
+    presenceSettings.timerPlayer = nextPresence.timerPlayer;
+    presenceSettings.timerMedia = nextPresence.timerMedia;
+  }
   if (server.hasArg("timeFormat")) netSettings.use24h = server.arg("timeFormat") != "12";
   if (server.hasArg("timezone"))
     strlcpy(netSettings.timezoneStr, server.arg("timezone").c_str(),
@@ -1314,6 +1440,7 @@ static void handleSaveClock() {
   saveSettings();
   configTzTime(netSettings.timezoneStr, "pool.ntp.org", "time.nist.gov");
   refreshBacklightControl();
+  deckPresenceApply(); // refresh the alarm player's state subscription
   sendJsonMessage(200, true, "Time settings applied.");
 }
 
@@ -1722,6 +1849,75 @@ static void handleHaForget() {
 }
 
 // GET /api/ha/entities[?refresh=1] - picker list.
+// Fetch one small, signed sound catalogue page on explicit portal request.
+static void handleCompanionSounds() {
+  const String page = server.arg("page");
+  if (page.length() != 1 || page[0] < '0' || page[0] > '8') {
+    sendJsonMessage(400, false, "Invalid sound catalogue page."); return;
+  }
+  String host, device, key;
+  if (!mqttCompanionGallery(host, device, key)) {
+    sendJsonMessage(409, false, "Waiting for paired Companion."); return;
+  }
+  const String path = String("/api/v1/delivery/sounds/") + page;
+  uint8_t random[16]; esp_fill_random(random, sizeof(random));
+  const String nonce = companionCrypto::hex(random, sizeof(random));
+  const String stamp = String((unsigned long)time(nullptr));
+  const String label = "gallery-v1:" + device + ":" + stamp + ":" + nonce + ":GET:" + path;
+  WiFiClient client;
+  HTTPClient http;
+  http.useHTTP10(true);
+  http.setConnectTimeout(1000);
+  http.setTimeout(1500);
+  if (!http.begin(client, "http://" + host + ":9274" + path)) {
+    sendJsonMessage(502, false, "Companion connection failed."); return;
+  }
+  const char* headers[] = {"X-Tactula-Digest", "X-Tactula-Proof"};
+  http.collectHeaders(headers, 2);
+  http.addHeader("X-Tactula-Device", device);
+  http.addHeader("X-Tactula-Nonce", nonce);
+  http.addHeader("X-Tactula-Time", stamp);
+  http.addHeader("X-Tactula-Proof", companionCrypto::proof(key,label.c_str()));
+  const int code = http.GET(), bytes = http.getSize();
+  if (code != 200 || bytes <= 0 || bytes > 4096) {
+    http.end(); sendJsonMessage(502, false, "Sound catalogue unavailable. Check Companion version and delivery."); return;
+  }
+  const String digest = http.header("X-Tactula-Digest");
+  const String responseLabel = "gallery-response-v1:" + nonce + ":" + path + ":" + digest;
+  if (!companionCrypto::verify(key,responseLabel.c_str(),http.header("X-Tactula-Proof"))) {
+    http.end(); sendJsonMessage(502, false, "Invalid Companion signature."); return;
+  }
+  String body;
+  if (!body.reserve(bytes)) {
+    http.end(); sendJsonMessage(503, false, "Not enough memory."); return;
+  }
+  auto* stream = http.getStreamPtr();
+  uint8_t buf[512];
+  size_t left = bytes;
+  const uint32_t started = millis();
+  while (left && millis()-started < 1500) {
+    const int available = stream->available();
+    if (available <= 0) { if (!http.connected()) break; delay(2); continue; }
+    const size_t take = std::min(left,std::min(sizeof(buf),(size_t)available));
+    const int n = stream->read(buf,take);
+    if (n <= 0 || !body.concat((const char*)buf,(unsigned)n)) break;
+    left -= n;
+  }
+  http.end();
+  uint8_t hash[32];
+  const auto* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  String currentHost, currentDevice, currentKey;
+  if (left || body.length() != (unsigned)bytes || !md ||
+      mbedtls_md(md,(const uint8_t*)body.c_str(),body.length(),hash) ||
+      companionCrypto::hex(hash,sizeof(hash)) != digest ||
+      !mqttCompanionGallery(currentHost,currentDevice,currentKey) ||
+      currentKey != key || currentDevice != device) {
+    sendJsonMessage(502, false, "Invalid or incomplete Companion catalogue."); return;
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200,"application/json",body);
+}
+
 static void handleHaEntities() {
   String out, err;
   const bool refresh = server.arg("refresh") == "1";
@@ -3294,6 +3490,7 @@ void initWebServer() {
   authOn("/api/audio/stop", HTTP_POST, handleAudioStop);
   authOn("/api/audio/upload", HTTP_POST, handleAudioUploadFinish, handleAudioUpload);
   authOn("/api/audio/delete", HTTP_POST, handleAudioDelete);
+  authOn("/save/notifications", HTTP_POST, handleSaveNotifications);
   authOn("/save/clock", HTTP_POST, handleSaveClock);
   authOn("/save/network", HTTP_POST, handleSaveNetwork);
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
@@ -3389,6 +3586,7 @@ void initWebServer() {
   authOn("/api/ha/config", HTTP_POST, handleHaConfig);
   authOn("/api/ha/forget", HTTP_POST, handleHaForget);
   authOn("/api/ha/entities", HTTP_GET, handleHaEntities);
+  authOn("/api/companion/sounds", HTTP_GET, handleCompanionSounds);
   authOn("/ota/upload", HTTP_POST, handleOtaFinish, handleOtaUpload);
 
   const char* headers[] = { "X-MD5", "Content-Type", "Authorization" };

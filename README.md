@@ -22,6 +22,8 @@ Tactula is a touchscreen dashboard for Home Assistant, based on [TouchDeck](http
 
 **Screen settings:** [Photo frame](docs/PHOTO_FRAME.md) | [Security](docs/SECURITY.md) | [Firmware variants](FIRMWARE_VARIANTS.md).
 
+**Timer and notifications:** [Countdown timer](docs/COUNTDOWN_TIMER.md) | [Home Assistant notifications](docs/NOTIFICATIONS.md) | [Changelog](CHANGELOG.md).
+
 **Tiles & cards explained:** [Choose and configure every tile type](docs/TILES_AND_CARDS.md), including Weather Clock, climate, sensors, groups, media and Bambu widgets.
 
 **Brand:** tactula uses its own purple-to-blue panel mark, a navy/violet web portal inspired by the media downloader design, and unique `tactula-XXXX` Wi-Fi setup and DHCP hostnames. Internal NVS/MQTT compatibility identifiers remain intentionally unchanged.
@@ -74,6 +76,8 @@ These animation examples also originate from Keralots' TouchDeck documentation. 
 - **Themes:** Ocean, Ember, Amethyst, Forest and Graphite, with optional Glass mode and individual tile colours.
 - **Photo frame:** display photographs with an optional clock and weather when idle. [Setup](docs/PHOTO_FRAME.md)
 - **Companion:** manage images, crops, remote sources and separate wallpaper/photo frame galleries in Home Assistant. [Setup](docs/COMPANION.md)
+- **Countdown timer:** configurable local and Home Assistant alarms with optional Companion sounds. [Setup](docs/COUNTDOWN_TIMER.md)
+- **Notifications:** Home Assistant messages, persistent alerts, automatic dismissal and recent history. [Setup](docs/NOTIFICATIONS.md)
 - **Security:** optional widget and firmware PINs and web portal authentication. [Setup](docs/SECURITY.md)
 - **Screen sleep** on Home Assistant presence, night schedules for the backlight and the status LED. [More](GUIDE.md#screen-sleep)
 - **MQTT discovery:** the deck shows up in Home Assistant with its screen, page, night mode and a message toast. [More](GUIDE.md#mqtt-home-assistant-discovery)

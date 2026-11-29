@@ -13,6 +13,8 @@ Full reference for **Tactula**, the ESP32-S3 and ESP32-P4 touchscreen firmware. 
 - [Conditional tiles](#conditional-tiles)
 - [Screen sleep](#screen-sleep)
 - [Photo frame settings](docs/PHOTO_FRAME.md)
+- [Countdown timer](docs/COUNTDOWN_TIMER.md)
+- [Home Assistant notifications](docs/NOTIFICATIONS.md)
 - [Tactula Companion](docs/COMPANION.md)
 - [Security and PINs](docs/SECURITY.md)
 - [Wallpapers and microSD](#wallpapers-and-microsd)

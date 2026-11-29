@@ -5,6 +5,7 @@
 #include "deck_updates.h"
 #include "debug_log.h"
 #include <esp_random.h>
+#include <esp_timer.h>
 #include <time.h>
 #include "config.h"
 #include "tactula_settings.h"
@@ -40,6 +41,9 @@ struct PairRequest {
 };
 PairRequest s_pair;
 String s_companionKey; // NVS loaded on loop, protected by s_lock at runtime.
+// Companion's existing authenticated MQTT challenges are the liveness signal.
+constexpr int64_t COMPANION_TIMEOUT_US = 120LL * 1000000;
+int64_t s_companionLastSeenUs = 0; // Protected by s_lock; monotonic, not wall time.
 String s_revokeKey;
 String s_galleryHost, s_galleryGeneration;
 time_t s_galleryStamp = 0;
@@ -52,6 +56,7 @@ void status(const char* state, const String& error = "") {
   xSemaphoreTake(s_lock, portMAX_DELAY);
   s_state = state;
   s_error = error;
+  if (s_state != "connected") s_companionLastSeenUs = 0;
   xSemaphoreGive(s_lock);
 }
 
@@ -64,7 +69,7 @@ String configTopic(const MqttSettings& cfg, int i) {
 class MqttInput : public Stream {
  public:
   size_t length = 0;
-  uint8_t bounded[512] = {};
+  uint8_t bounded[600] = {};
   void begin(const std::vector<String>& names) {
     pages = &names;
     matches = (1U << names.size()) - 1;
@@ -282,6 +287,10 @@ void task(void*) {
         const String challenge = "challenge:" + id;
         if (key.length() == 64 && companionCrypto::verify(key,challenge.c_str(),
             String(doc["proof"].as<const char*>()))) {
+          xSemaphoreTake(s_lock, portMAX_DELAY);
+          if (key == s_companionKey && generation == s_generation && s_state == "connected")
+            s_companionLastSeenUs = esp_timer_get_time();
+          xSemaphoreGive(s_lock);
           const String responseLabel = "heartbeat:" + id;
           heartbeatNonce = id;
           heartbeatProof = companionCrypto::proof(key,responseLabel.c_str());
@@ -365,8 +374,11 @@ void task(void*) {
         text = snap.pages[page];
       } else {
         if (i != MQ_MESSAGE && length > 256) return;
-        const size_t take = i == MQ_MESSAGE ? min((size_t)length, (size_t)200) : length;
-        text.concat((const char*)payload, take);
+        // Keep complete structured messages; never parse a truncated JSON object.
+        if (i == MQ_MESSAGE && length > sizeof(input.bounded)) {
+          debugSerial.println("Notification: MQTT payload too long"); return;
+        }
+        text.concat((const char*)input.bounded, length);
       }
       xSemaphoreTake(s_lock, portMAX_DELAY);
       if (s_workerSettings.enabled && generation == s_generation && s_commands.size() < 8)
@@ -668,6 +680,7 @@ bool mqttSaveSettings(const MqttSettings& settings) {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_workerSettings = next;
     s_generation++;
+    s_companionLastSeenUs = 0;
     s_commands.clear();
     s_pair = PairRequest();
     s_revokeKey = "";
@@ -693,7 +706,14 @@ void mqttStatusJson(JsonObject out) {
   out["state"] = !s_settings.enabled ? String("off") : !s_lock ? String("error") : s_state;
   out["error"] = s_lock ? s_error : String("MQTT mutex allocation failed");
   out["broker"] = s_settings.host + ":" + s_settings.port;
-  out["companion_paired"] = s_companionKey.length() == 64;
+  const bool paired = s_companionKey.length() == 64;
+  out["companion_paired"] = paired;
+  const bool seen = s_companionLastSeenUs > 0;
+  const int64_t ageUs = seen ? esp_timer_get_time() - s_companionLastSeenUs : 0;
+  const bool online = paired && s_settings.enabled && s_lock && s_state == "connected" &&
+      seen && ageUs >= 0 && ageUs < COMPANION_TIMEOUT_US;
+  out["companion_connected"] = online;
+  if (paired && seen && ageUs >= 0) out["companion_last_seen_s"] = ageUs / 1000000;
   if (s_lock) xSemaphoreGive(s_lock);
 }
 
@@ -723,7 +743,7 @@ void mqttTick() {
       prefs.end();
       if (removed) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-        if (s_companionKey == revoke) { s_companionKey = ""; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
+        if (s_companionKey == revoke) { s_companionKey = ""; s_companionLastSeenUs = 0; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
         xSemaphoreGive(s_lock);
       }
     }
@@ -753,7 +773,7 @@ void mqttTick() {
       }
       xSemaphoreTake(s_lock, portMAX_DELAY);
       if (s_pair.id == pair.id && s_pair.generation == s_generation) {
-        if (saved) { s_companionKey = pair.key; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
+        if (saved) { s_companionKey = pair.key; s_companionLastSeenUs = 0; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
         s_pair.decision = saved ? "saved" : "error";
         s_pair.commit = false;
       }

@@ -152,6 +152,8 @@ struct HaCallResult {
 uint32_t haCallServiceTracked(const String& domain, const String& service, const String& target,
                               const String& dataJson);
 bool haTakeCallResult(uint32_t id, HaCallResult& result);
+// Release a tracked result slot when the caller no longer needs it; does not cancel playback.
+void haForgetCallResult(uint32_t id);
 // A failed call's entity and message, one at a time, for the UI to revert and
 // show. False when none is pending.
 bool haTakeFailure(String& entity, String& message);

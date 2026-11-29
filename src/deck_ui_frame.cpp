@@ -54,6 +54,9 @@ lv_draw_buf_t s_clockBuf = {};
 uint32_t* s_clockPixels = nullptr;
 uint32_t s_changed = 0, s_clockCheck = 0, s_retry = 0, s_epoch = 0, s_galleryCheck = 0;
 bool s_bench = false, s_tried = false, s_nextNow = false, s_night = false;
+// Resumed automatic frames stay active until the next real wake, rather than
+// immediately exiting because showing the notification reset the idle clock.
+bool s_resumeAuto = false;
 uint8_t s_source = 0;
 uint32_t s_autoAttemptMs = 0;
 constexpr uint32_t FRAME_ENTRY_RETRY_MS = 10000;
@@ -612,7 +615,7 @@ void wake() {
 }
 
 bool enter() {
-  if (s_state != FRAME_OFF || !s_disp || !s_count || getScreenState() != SCREEN_DECK ||
+  if (notificationHoldsFrame() || s_state != FRAME_OFF || !s_disp || !s_count || getScreenState() != SCREEN_DECK ||
       s_qp.open || s_modalCard || s_ed.root || sh.modalOpen || sh.owned || compMode() != COMP_NONE ||
       touchIsDown() || manualDisplayOff() || nightScreenOff()) return false;
   stopGestures();
@@ -687,6 +690,14 @@ bool enter() {
 }  // namespace
 
 bool frameActive() { return s_state != FRAME_OFF; }
+bool frameManualActive() { return frameActive() && s_bench; }
+
+bool frameResumeAfterNotification(bool manual) {
+  if (!enter()) return false;
+  s_bench = manual;
+  s_resumeAuto = !manual;
+  return true;
+}
 
 void frameAbort() {
   if (!frameActive()) return;
@@ -722,7 +733,7 @@ void frameAbort() {
   s_runs = nullptr;
   s_rectCount = 0;
   s_state = FRAME_OFF;
-  s_bench = s_nextNow = false;
+  s_bench = s_nextNow = s_resumeAuto = false;
   for (int i = 0; i < s_count; i++) s_pages[i].stale = true;
   lv_obj_invalidate(lv_screen_active());
   ++s_gen;
@@ -733,7 +744,7 @@ bool frameSleep(bool sleep) {
   if (!sleep || night != s_night) s_tried = false;
   s_night = night;
   if (frameActive()) {
-    if (!sleep && !s_bench) setIdleSleep(false, 0);
+    if (!sleep && !s_bench && !s_resumeAuto) setIdleSleep(false, 0);
     return true;
   }
   if (!presenceSettings.frame || !sleep) return false;

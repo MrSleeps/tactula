@@ -1,6 +1,7 @@
 // Deck UI: toast, detail card, confirm card and the PC pairing card.
 #include "deck_ui_int.h"
 #include "deck_daily.h"
+#include "deck_mqtt.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 
 namespace deckui {
@@ -75,6 +76,8 @@ bool s_confirmOn = false;
 uint32_t s_confirmMs = 0;
 lv_timer_t* s_confirmTimer = nullptr;
 constexpr uint32_t CONFIRM_TIMEOUT_MS = 8000;
+static bool s_companionPrompt = false;
+static uint32_t s_companionOpened = 0;
 constexpr uint32_t CONFIRM_ARM_MS = 400;  // a stray second tap must not confirm
 
 bool modalShown() { return s_modalCard != nullptr; }
@@ -672,6 +675,10 @@ void refreshWeatherCards(const HaEntity* e) {
 }
 
 void closeModal() {
+  if (s_companionPrompt) {
+    s_companionPrompt = false;
+    mqttCompanionDecision("declined");
+  }
   if (s_modalSlider && s_modalTile >= 0 && s_modalTile < (int)s_tiles.size()) {
     if (Wish* w = findWish(s_tiles[s_modalTile].def->entity)) {
       if (w->holding) w->level = {};
@@ -719,7 +726,7 @@ void closeModal() {
 
 // Calm: the detail card shrinks back into its tile; confirm cards just close.
 void onModalScrim(lv_event_t*) {
-  if (s_confirmHold < 0 && !themeUsesModernLayout(s_theme)) fxCardClose(s_modalCard, s_modalTile);
+  if (!s_companionPrompt && s_confirmHold < 0 && !themeUsesModernLayout(s_theme)) fxCardClose(s_modalCard, s_modalTile);
   else closeModal();
 }
 
@@ -1628,4 +1635,82 @@ void openConfirm(int tileIdx, bool hold) {
   setModalOpen(true);
 }
 
+// A confirmation-only development dialog. No credential is installed.
+bool companionPrompt(uint32_t remainingMs, const String& code) {
+  if (!remainingMs || s_modalCard || s_ed.root || s_qp.open ||
+      sh.modalOpen || sh.owned || compMode() != COMP_NONE || touchIsDown() ||
+      manualDisplayOff() || nightScreenOff() || getScreenState() != SCREEN_DECK)
+    return false;
+  const int w = logicalW(), h = logicalH();
+  const bool large = std::min(w, h) >= 800;
+  const int cw = std::min(w - 32, large ? 520 : 360);
+  const int ch = std::min(h - 24, large ? 270 : 218);
+  if (cw < 240 || ch < 190) return false;
+  cleanPage();
+  s_modalScrim = makeScrim(false);
+  lv_obj_t* c = lv_obj_create(lv_layer_top());
+  s_modalCard = c;
+  s_companionPrompt = true;
+  s_companionOpened = millis();
+  lv_obj_remove_style_all(c);
+  lv_obj_set_size(c, cw, ch);
+  lv_obj_center(c);
+  lv_obj_set_style_bg_color(c, lv_color_hex(C_PANEL), 0);
+  lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(c, 22, 0);
+  if (themeUsesModernLayout(s_theme)) cinematicPopupSurface(c);
+  lv_obj_set_style_text_color(c, lv_color_hex(C_TEXT), 0);
+  lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+
+  auto label = [&](const char* text, int y, const lv_font_t* font, uint32_t colour) {
+    lv_obj_t* obj = lv_label_create(c);
+    lv_label_set_text(obj, text);
+    lv_obj_set_width(obj, cw - 32);
+    lv_label_set_long_mode(obj, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_font(obj, font, 0);
+    lv_obj_set_style_text_color(obj, lv_color_hex(colour), 0);
+    lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(obj, 16, y);
+  };
+  label("Pair with Companion?", 16, large ? &deck_font_28 : &deck_font_20, C_TEXT);
+  if (code.length()) {
+    label("Compare this code with Home Assistant. Accept only if they match.", large ? 60 : 48,
+          large ? &deck_font_20 : &deck_font_14, C_DIM);
+    label(code.c_str(), large ? 134 : 108, large ? &deck_font_28 : &deck_font_20, C_TEXT);
+  } else {
+    label("Home Assistant requested a connection. Only accept if you initiated it.", large ? 70 : 48,
+          large ? &deck_font_20 : &deck_font_14, C_DIM);
+    label("Confirmation test only", large ? 150 : 114, &deck_font_14, C_DIM);
+  }
+  const int bh = 44;
+  const int bw = std::min((cw - 42) / 2, large ? 164 : 132);
+  const int bx = (cw - 2 * bw - 10) / 2;
+  const int by = ch - 16 - bh;
+  auto* no = qpButton(c, bx, by, bw, "Decline", false);
+  auto* yes = qpButton(c, bx + bw + 10, by, bw, "Accept", false);
+  const lv_font_t* buttonFont = large ? &deck_font_20 : &deck_font_14;
+  for (auto* button : {no, yes}) {
+    lv_obj_set_height(button, bh);
+    lv_obj_t* label = lv_obj_get_child(button, 0);
+    lv_obj_set_style_text_font(label, buttonFont, 0);
+    lv_obj_set_style_text_color(label, lv_color_white(), 0);
+  }
+  lv_obj_set_style_bg_color(no, lv_color_hex(0xA9363E), 0);
+  lv_obj_set_style_bg_color(yes, lv_color_hex(modernColour(0x5286C3)), 0);
+  lv_obj_add_event_cb(no, [](lv_event_t*) { closeModal(); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(yes, [](lv_event_t*) {
+    if (!s_companionPrompt || millis() - s_companionOpened < CONFIRM_ARM_MS) return;
+    s_companionPrompt = false;
+    mqttCompanionDecision("accepted");
+    closeModal();
+  }, LV_EVENT_CLICKED, nullptr);
+  setModalOpen(true);
+  return true;
+}
 }  // namespace deckui
+
+bool mqttUiCompanionPrompt(uint32_t remainingMs, const String& code) { return deckui::companionPrompt(remainingMs, code); }
+void mqttUiCompanionCancel() {
+  if (deckui::s_companionPrompt) deckui::closeModal();
+}

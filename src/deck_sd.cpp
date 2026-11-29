@@ -26,11 +26,13 @@
 #include <ff.h>
 #include <ctype.h>
 #include <algorithm>
+#include <atomic>
 
 namespace deck {
 namespace {
 
 bool s_mounted = false;
+std::atomic<bool> s_companionCache{false};
 const char* s_error = "";  // why an enabled card is not mounted
 const char* s_mode = "";   // bus the card mounted on
 const char* s_sdmmcError = "";  // why SD mode failed before the SPI fallback
@@ -42,11 +44,53 @@ StaticSemaphore_t s_mutexBuffer;
 SemaphoreHandle_t s_mutex = nullptr;
 WallFiles s_index[2][2];
 uint64_t s_protected[2][8];
+WallVector<uint64_t> s_roles[2];
+// 0 not read, 1 legacy without an index, 2 committed, 3 damaged (fail closed).
+uint8_t s_roleState[2] = {};
+uint32_t s_roleEpoch[2] = {};
+constexpr uint32_t ROLE_MAGIC = 0x31524754;
 
 struct Lock {
   Lock() { xSemaphoreTake(s_mutex, portMAX_DELAY); }
   ~Lock() { xSemaphoreGive(s_mutex); }
 };
+
+String rolePath(bool p) { return String(wallDir(p, true)) + "/usage.idx"; }
+
+bool readRoles(const String& path, WallVector<uint64_t>& result) {
+  File f = wallFs().open(path, FILE_READ);
+  if (!f || f.size() < sizeof(uint32_t)) return false;
+  uint32_t magic = 0;
+  if (f.read((uint8_t*)&magic, sizeof(magic)) != sizeof(magic) || magic != ROLE_MAGIC) return false;
+  const size_t bytes = f.size() - sizeof(magic);
+  if (bytes % sizeof(uint64_t) || bytes > heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 2) return false;
+  WallVector<uint64_t> entries;
+  if (bytes) {
+    entries.resize(bytes / sizeof(uint64_t));
+    if (f.read((uint8_t*)entries.data(), bytes) != bytes) return false;
+  }
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (!(entries[i] & 3) || (entries[i] >> 2) > UINT32_MAX ||
+        (i && (entries[i - 1] >> 2) >= (entries[i] >> 2))) return false;
+  }
+  result.swap(entries);
+  return true;
+}
+
+void ensureRoles(bool p) {
+  if (s_roleState[p]) return;
+  const String path = rolePath(p);
+  if (readRoles(path, s_roles[p]) || readRoles(path + ".bak", s_roles[p])) s_roleState[p] = 2;
+  else s_roleState[p] = wallFs().exists(path) || wallFs().exists(path + ".bak") ? 3 : 1;
+}
+
+uint8_t usageLocked(bool p, uint32_t id) {
+  ensureRoles(p);
+  if (s_roleState[p] == 1) return 3;
+  const uint64_t target = (uint64_t)id << 2;
+  const auto it = std::lower_bound(s_roles[p].begin(), s_roles[p].end(), target);
+  return it != s_roles[p].end() && (*it >> 2) == id ? *it & 3 : 0;
+}
 
 void sortFiles(WallFiles& files) {
   std::sort(files.begin(), files.end(), [](const WallFile& a, const WallFile& b) { return a.id < b.id; });
@@ -452,6 +496,9 @@ const char* wallTemp(bool daily) {
 }
 
 const char* wallDir(bool portrait, bool daily) {
+  if (daily && s_companionCache.load())
+    return s_mounted ? (portrait ? "/touchdeck/wall/cp" : "/touchdeck/wall/cl")
+                     : (portrait ? "/wall/cp" : "/wall/cl");
   if (s_mounted)
     return daily ? (portrait ? "/touchdeck/wall/dp" : "/touchdeck/wall/dl")
                  : (portrait ? "/touchdeck/wall/p" : "/touchdeck/wall/l");
@@ -471,12 +518,13 @@ uint64_t wallTotalBytes() {
 }
 
 void wallStorageBegin() {
+  s_companionCache.store(dispSettings.wallSource == WALL_SOURCE_FEED);
   s_mutex = xSemaphoreCreateMutexStatic(&s_mutexBuffer);
   for (auto& orientation : s_protected)
     for (auto& id : orientation) id = UINT64_MAX;
   Preferences prefs;
   if (prefs.begin(NVS_NAMESPACE, true)) {
-    const char* keys[2][3] = {{"wpin_l", "wpin_dl", "wpin_bl"}, {"wpin_p", "wpin_dp", "wpin_bp"}};
+    const char* keys[2][3] = {{"wpin_l", s_companionCache.load() ? "wpin_cl" : "wpin_dl", "wpin_bl"}, {"wpin_p", s_companionCache.load() ? "wpin_cp" : "wpin_dp", "wpin_bp"}};
     for (int p = 0; p < 2; p++)
       for (int source = 0; source < 3; source++) {
         const char* key = keys[p][source];
@@ -519,6 +567,15 @@ void wallStorageBegin() {
   debugSerial.println("Deck: SD galleries mounted");
 }
 
+void wallUseCompanionCache(bool enabled) {
+  if (s_companionCache.exchange(enabled) == enabled) return;
+  if (wallOnSd() || deckFsReady()) {
+    wallFs().mkdir(wallRoot());
+    for (int p = 0; p < 2; ++p) wallFs().mkdir(wallDir(p, true));
+  }
+  wallRebuildIndex();
+}
+
 void wallRebuildIndex() {
   if (!s_mounted) return;
   Lock lock;
@@ -528,7 +585,7 @@ void wallRebuildIndex() {
       WallFiles files;
       const String path = String("/sd") + wallDir(p, d);
       DIR* dir = opendir(path.c_str());
-      if (!dir) continue;
+      if (!dir) { s_index[p][d].clear(); continue; }
       while (struct dirent* entry = readdir(dir)) {
         if (!wallValidName(entry->d_name)) continue;
         WallFile file;
@@ -562,6 +619,74 @@ WallFiles wallListDir(const char* path) {
   }
   sortFiles(files);
   return files;
+}
+
+uint8_t wallCompanionUsage(bool p, uint32_t id) {
+  if (!s_mounted || !s_companionCache.load()) return 3;
+  Lock lock;
+  return usageLocked(p, id);
+}
+
+bool wallSeparateFrame(bool p) {
+  if (!s_mounted || !s_companionCache.load()) return false;
+  Lock lock;
+  ensureRoles(p);
+  return s_roleState[p] == 3 || std::any_of(s_roles[p].begin(), s_roles[p].end(),
+    [](uint64_t entry) { return (entry & 3) != 3; });
+}
+
+uint32_t wallCompanionRoleEpoch(bool p) {
+  if (!s_mounted || !s_companionCache.load()) return 0;
+  Lock lock;
+  return s_roleEpoch[p];
+}
+
+WallFiles wallCompanionFiles(bool p, uint8_t usage) {
+  Lock lock;
+  WallFiles files;
+  for (auto f : s_index[p][1]) {
+    if (!(usageLocked(p, (uint32_t)f.id) & usage)) continue;
+    f.id = (uint32_t)f.id;
+    files.push_back(f);
+  }
+  return files;
+}
+
+bool wallCommitCompanionRoles(bool p, WallVector<uint64_t>& roles) {
+  if (!s_mounted || !s_companionCache.load()) return false;
+  std::sort(roles.begin(), roles.end());
+  Lock lock;
+  ensureRoles(p);
+  if (s_roleState[p] == 2 && s_roles[p] == roles) return true;
+  const String path = rolePath(p), tmp = path + ".tmp", bak = path + ".bak";
+  wallFs().remove(tmp);
+  File f = wallFs().open(tmp, FILE_WRITE);
+  const size_t bytes = roles.size() * sizeof(uint64_t);
+  bool ok = f && f.write((const uint8_t*)&ROLE_MAGIC, sizeof(ROLE_MAGIC)) == sizeof(ROLE_MAGIC) &&
+      (!bytes || f.write((const uint8_t*)roles.data(), bytes) == bytes);
+  if (f) { f.flush(); f.close(); }
+  WallVector<uint64_t> verify;
+  ok = ok && readRoles(tmp, verify) && verify == roles;
+  if (!ok) { wallFs().remove(tmp); return false; }
+  if (wallFs().exists(path)) {
+    // Keep the previous valid index recoverable if power fails during the rename.
+    // When recovery used the backup, don't replace that valid backup with a damaged file.
+    WallVector<uint64_t> old;
+    if (readRoles(path, old)) {
+      wallFs().remove(bak);
+      if (!wallFs().rename(path, bak)) { wallFs().remove(tmp); return false; }
+    } else if (!wallFs().remove(path)) { wallFs().remove(tmp); return false; }
+  }
+  if (!wallFs().rename(tmp, path)) {
+    if (wallFs().exists(bak)) wallFs().rename(bak, path);
+    wallFs().remove(tmp);
+    return false;
+  }
+  wallFs().remove(bak);
+  s_roles[p].swap(roles);
+  s_roleState[p] = 2;
+  ++s_roleEpoch[p];
+  return true;
 }
 
 void wallIndexChanged(bool p, bool d, const String& name) {

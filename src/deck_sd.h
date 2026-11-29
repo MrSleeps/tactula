@@ -24,6 +24,7 @@ template <typename T> struct WallAllocator {
 template <typename T> using WallVector = std::vector<T, WallAllocator<T>>;
 
 void wallStorageBegin();
+void wallUseCompanionCache(bool enabled);
 bool wallOnSd();
 // Why an enabled card did not mount; "" when mounted or disabled.
 const char* wallSdError();

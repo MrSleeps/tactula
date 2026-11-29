@@ -46,6 +46,7 @@ String s_current[2], s_pin[2], s_requested[2], s_loadedName;
 bool s_initialized[2] = {}, s_request[2] = {}, s_automatic[2] = {};
 uint8_t s_source = 0;
 bool s_sourceLoaded = false;
+bool s_companionSource = false;
 WallVector<uint64_t> s_shown[2];  // shuffle: pictures shown in this round, RAM only
 uint32_t s_requestId[2] = {};
 uint32_t s_epoch = 0, s_changedMs = 0, s_retryMs = 0, s_scanMs = 0;
@@ -219,13 +220,15 @@ bool decodeStagedJpeg(const WallJob& job, BlurPixels* output) {
 
 // Each gallery keeps its own pin.
 const char* pinKey(bool portrait) {
+  if (s_companionSource) return portrait ? "wpin_cp" : "wpin_cl";
   if (s_source == 2) return portrait ? "wpin_bp" : "wpin_bl";
   return s_source == 1 ? (portrait ? "wpin_dp" : "wpin_dl") : (portrait ? "wpin_p" : "wpin_l");
 }
 
 void loadSource() {
   if (s_sourceLoaded) return;
-  s_source = dispSettings.wallSource == WALL_SOURCE_FEED ? 1 : dispSettings.wallSource;
+  s_companionSource = dispSettings.wallSource == WALL_SOURCE_FEED;
+  s_source = s_companionSource ? 1 : dispSettings.wallSource;
   s_sourceLoaded = true;
 }
 
@@ -245,7 +248,8 @@ void initGallery(bool portrait) {
   if (!s_current[portrait].length() && !files.empty())
     s_current[portrait] = files[dispSettings.wallOrder ? esp_random() % files.size() : 0].name();
   s_initialized[portrait] = true;
-  if (s_pin[portrait].length() && !wallFs().exists(wallGalleryPath(portrait, s_pin[portrait])))
+  if (s_pin[portrait].length()) wallProtect(portrait, 4 + s_source, s_source == 1 ? "d/" + s_pin[portrait] : s_pin[portrait]);
+  if (s_pin[portrait].length() && std::none_of(files.begin(), files.end(), [&](const WallFile& f) { return f.name() == s_pin[portrait]; }))
     wallClearPin(portrait);
 }
 
@@ -684,10 +688,16 @@ bool wallDaily() { return wallSource() != 0; }
 
 void wallSetSource(uint8_t source) {
   loadSource();
-  if (source == WALL_SOURCE_FEED) source = 1;
-  if (s_source == source) return;
-  s_source = source;
+  const bool companion = source == WALL_SOURCE_FEED;
+  if (companion) source = 1;
+  if (s_source == source && s_companionSource == companion) return;
   wallInvalidateJobs();
+  if (s_companionSource != companion) {
+    for (int p = 0; p < 2; ++p) wallProtect(p, 5, "");
+    wallUseCompanionCache(companion);
+  }
+  s_companionSource = companion;
+  s_source = source;
   for (int p = 0; p < 2; p++) {
     s_initialized[p] = false;
     s_current[p] = "";
@@ -703,7 +713,9 @@ String wallGalleryPath(bool portrait, const String& name) {
   return String(wallDir(portrait, daily)) + "/" + (qualified ? name.substring(2) : name);
 }
 
-WallFiles wallFiles(bool portrait) {
+static WallFiles wallFilesForUsage(bool portrait, uint8_t usage) {
+  loadSource();
+  if (s_companionSource && wallOnSd()) return wallCompanionFiles(portrait, usage);
   auto files = wallListDir(wallDir(portrait, wallSource() == 1));
   if (wallSource() == 1)
     for (auto& f : files) f.id = (uint32_t)f.id;
@@ -718,6 +730,8 @@ WallFiles wallFiles(bool portrait) {
   }
   return files;
 }
+WallFiles wallFiles(bool portrait) { return wallFilesForUsage(portrait, 1); }
+WallFiles wallFrameFiles(bool portrait) { return wallFilesForUsage(portrait, 2); }
 
 String wallCurrent(bool portrait) { initGallery(portrait); return s_current[portrait]; }
 String wallDisplayedName() { return s_sharp ? s_loadedName : String(); }
@@ -726,6 +740,7 @@ String wallPinned(bool portrait) { initGallery(portrait); return s_pin[portrait]
 bool wallPin(bool portrait, const String& name) {
   if (!wallValidRef(name)) return false;
   initGallery(portrait);
+  if (s_companionSource && !(wallCompanionUsage(portrait, (uint32_t)wallId(name)) & 1)) return false;
   const String ref = s_source == 1 ? "d/" + name : name;
   // Protect before checking existence, so eviction cannot race the NVS write.
   wallProtect(portrait, 7, ref);
@@ -837,6 +852,7 @@ void wallInvalidateJobs() {
 void wallRequest(bool portrait, const String& name) {
   if (name.length() && !wallValidRef(name)) return;
   initGallery(portrait);
+  if (s_companionSource && name.length() && !(wallCompanionUsage(portrait, (uint32_t)wallId(name)) & 1)) return;
   ++s_requestId[portrait];
   s_automatic[portrait] = false;
   s_requested[portrait] = name;
@@ -884,7 +900,8 @@ void wallGalleryChanged(bool portrait) {
   const JobState state = s_jobState;
   portEXIT_CRITICAL(&s_jobMux);
   if (state != JOB_IDLE && (job.w < job.h) == portrait && job.name[0] &&
-      !wallFs().exists(wallGalleryPath(portrait, job.name))) ++s_requestId[portrait];
+      (!wallFs().exists(wallGalleryPath(portrait, job.name)) ||
+       (s_companionSource && !(wallCompanionUsage(portrait, (uint32_t)wallId(job.name)) & 1)))) ++s_requestId[portrait];
   auto files = wallFiles(portrait);
   const String current = s_current[portrait];
   bool found = false, pinned = false;
@@ -894,7 +911,8 @@ void wallGalleryChanged(bool portrait) {
   }
   if (!pinned && s_pin[portrait].length()) wallClearPin(portrait);
   if (s_request[portrait] && s_requested[portrait].length() &&
-      !wallFs().exists(wallGalleryPath(portrait, s_requested[portrait]))) s_request[portrait] = false;
+      (!wallFs().exists(wallGalleryPath(portrait, s_requested[portrait])) ||
+       (s_companionSource && !(wallCompanionUsage(portrait, (uint32_t)wallId(s_requested[portrait])) & 1)))) s_request[portrait] = false;
   if (found || s_request[portrait]) return;
   String next;
   if (!files.empty()) {

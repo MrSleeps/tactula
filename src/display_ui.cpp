@@ -29,7 +29,6 @@ static bool g_led_night = false;
 static bool g_time_valid = false;
 static bool g_backlight_refresh = true;
 static bool g_manual_display_off = false;
-static bool g_manual_night = false;
 static bool g_idle_sleep = false;
 static uint8_t g_idle_level = 0;  // backlight cap while idle-asleep, 0 = off
 static bool g_night_window = false;
@@ -65,11 +64,11 @@ bool nightBrightnessActive() { return g_night_active; }
 bool ledNightActive() { return g_led_night; }
 bool backlightTimeValid() { return g_time_valid; }
 bool manualDisplayOff() { return g_manual_display_off; }
-bool manualNightActive() { return g_manual_night; }
+bool manualNightActive() { return manualNightSetting; }
 bool displaySleepingForTouch() { return g_manual_display_off || g_idle_sleep || g_target == 0; }
 bool idleSleepActive() { return g_idle_sleep; }
 bool nightWakeActive() {
-  return presenceSettings.nightWake && g_wake_presence && g_night_window && !g_manual_night;
+  return presenceSettings.nightWake && g_wake_presence && g_night_window && !manualNightSetting;
 }
 bool nightScreenOff() {
   return g_night_active && !backlightSettings.nightBrightness &&
@@ -84,7 +83,10 @@ void setNightWakePresence(bool present) {
 }
 
 void setManualNight(bool on) {
-  g_manual_night = on;
+  if (manualNightSetting != on) {
+    manualNightSetting = on;
+    saveManualNightSetting();
+  }
   refreshBacklightControl();
 }
 
@@ -170,7 +172,7 @@ void updateBacklightControl() {
                   inNightWindow(minute, ledSettings.nightStartMinute, ledSettings.nightEndMinute);
   }
   g_night_window = nightWindow;
-  g_night_active = nightWindow || g_manual_night;
+  g_night_active = nightWindow || manualNightSetting;
 
   uint8_t target = g_night_active ? backlightSettings.nightBrightness : brightness;
   if (nightWakeActive()) target = max(target, presenceSettings.nightWakeLevel);
@@ -245,7 +247,8 @@ void initDisplay() {
   displayTick();
 #if !defined(BOARD_IS_JC8012P4A1C)
   pinMode(BACKLIGHT_PIN, OUTPUT);
-  setBacklight(brightness);
+  refreshBacklightControl();
+  updateBacklightControl();
 #endif
 }
 

@@ -1232,18 +1232,11 @@ static void handleSaveWallpapers() {
     nextDisplay.dailyMirror = mirror.toInt();
   }
   normalizeWallpaperSource(nextDisplay);
-  String incomingFeedBase = server.hasArg("dailyFeedBase") ? server.arg("dailyFeedBase") : dailyFeedBase;
-  if (!normalizeDailyFeedBase(incomingFeedBase)) {
-    sendJsonMessage(400, false, "Enter an HTTPS feed server base URL without credentials, a query or a fragment.");
+  if (deck::dailyRunning() && nextDisplay.wallSource != dispSettings.wallSource) {
+    sendJsonMessage(409, false, "Wait for the current wallpaper download to finish before changing provider.");
     return;
   }
-  String incomingFeedId = dailyFeedBase == incomingFeedBase ? dailyFeedId : String();
-  if (server.hasArg("dailyFeedId")) incomingFeedId = server.arg("dailyFeedId");
-  incomingFeedId.trim();
-  if ((nextDisplay.wallSource == WALL_SOURCE_FEED || !incomingFeedId.isEmpty()) && !validDailyFeedId(incomingFeedId)) {
-    sendJsonMessage(400, false, "Enter a feed key with 16 to 64 letters, numbers or hyphens.");
-    return;
-  }
+  // Companion endpoint is discovered from authenticated MQTT; no feed key or URL.
   int dailyMax = dispSettings.dailyMax;
   if (server.hasArg("dailyMax")) {
     dailyMax = server.arg("dailyMax").toInt();
@@ -1259,13 +1252,10 @@ static void handleSaveWallpapers() {
   const uint8_t oldSource = dispSettings.wallSource;
   const uint32_t oldPlan = dispSettings.dailyOrient << 8 | dispSettings.dailyCount;
   const bool sourceChanged = nextDisplay.wallSource != oldSource ||
-      nextDisplay.dailyMirror != dispSettings.dailyMirror ||
-      dailyFeedId != incomingFeedId || dailyFeedBase != incomingFeedBase;
+      nextDisplay.dailyMirror != dispSettings.dailyMirror;
   dispSettings.wallSource = nextDisplay.wallSource;
   dispSettings.wallDaily = nextDisplay.wallDaily;
   dispSettings.dailyMirror = nextDisplay.dailyMirror;
-  dailyFeedId = incomingFeedId;
-  dailyFeedBase = incomingFeedBase;
   dispSettings.dailyHour = (uint8_t)clampedArg("dailyHour", dispSettings.dailyHour, 0, 23);
   dispSettings.dailyOrient = (uint8_t)clampedArg("dailyOrient", dispSettings.dailyOrient, 0, 2);
   dispSettings.dailyCount = (uint8_t)clampedArg("dailyCount", dispSettings.dailyCount, 1, DAILY_MAX_COUNT);
@@ -2229,6 +2219,8 @@ static void handleWallsStatus() {
     JsonObject item = files.add<JsonObject>();
     item["n"] = deck::wallSource() == 2 ? String(daily ? "d/" : "m/") + all[i].name() : all[i].name();
     item["s"] = all[i].size;
+    if (daily && dispSettings.wallSource == WALL_SOURCE_FEED)
+      item["usage"] = deck::wallCompanionUsage(p, (uint32_t)all[i].id);
   }
   doc["count"] = all.size();
   doc["offset"] = offset;
@@ -2468,14 +2460,24 @@ static void handleWallsShow() {
     sendJsonMessage(404, false, "picture not found");
     return;
   }
+  if (dispSettings.wallSource == WALL_SOURCE_FEED && !(deck::wallCompanionUsage(p, (uint32_t)deck::wallId(name)) & 1)) {
+    sendJsonMessage(400, false, "Picture is not assigned to dashboard wallpapers"); return;
+  }
   if (!deck::wallPin(p, name)) { sendJsonMessage(500, false, "could not save pin"); return; }
   deck::wallRequest(p, name);
   sendJsonMessage(200, true, "Wallpaper queued.");
 }
 
 static void handleDailyRun() {
-  if (!deck::dailyStart()) sendJsonMessage(409, false, "already fetching, offline, or waiting for clock sync");
-  else sendJsonMessage(200, true, "Fetching daily pictures.");
+  if (deck::dailyRunning()) { sendJsonMessage(409, false, "Wallpaper download already running."); return; }
+  if (dispSettings.wallSource == WALL_SOURCE_FEED) {
+    String host, device, key;
+    if (!mqttCompanionGallery(host, device, key)) {
+      sendJsonMessage(409, false, "Waiting for authenticated Companion server announcement over MQTT."); return;
+    }
+  }
+  if (!deck::dailyStart()) sendJsonMessage(409, false, "Cannot start: check Wi-Fi, clock sync and storage.");
+  else sendJsonMessage(200, true, "Fetching wallpapers.");
 }
 
 static void handleDailyStatus() {

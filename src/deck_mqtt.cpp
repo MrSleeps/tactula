@@ -1,8 +1,11 @@
 // Home Assistant discovery: network I/O on one worker, UI and NVS on the loop.
 #include "deck_mqtt.h"
+#include "deck_panel.h"
+#include "deck_companion_crypto.h"
 #include "deck_updates.h"
 #include "debug_log.h"
 #include <esp_random.h>
+#include <time.h>
 #include "config.h"
 #include "tactula_settings.h"
 #include "psram_json.h"
@@ -19,6 +22,8 @@ const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED
 struct Command { MqttObject object; String payload; uint32_t generation; };
 MqttSettings s_settings, s_workerSettings;
 MqttSnapshot s_snapshot;
+// Active panel geometry, captured on the loop and copied under s_lock.
+int s_displayWidth = 0, s_displayHeight = 0, s_displayRotation = 0;
 SemaphoreHandle_t s_lock = nullptr;
 TaskHandle_t s_task = nullptr;
 std::vector<Command> s_commands;
@@ -27,6 +32,21 @@ String s_state = "off", s_error;
 String s_id;
 bool s_started = false;
 uint32_t s_restartAt = 0;
+// Protected by s_lock except the UI's local presentation flag.
+struct PairRequest {
+  String id; uint32_t deadline = 0; uint32_t generation = 0; String decision;
+  String key, publicKey, code;
+  bool secure = false, helloSent = false, acceptedSent = false, commit = false;
+};
+PairRequest s_pair;
+String s_companionKey; // NVS loaded on loop, protected by s_lock at runtime.
+String s_revokeKey;
+String s_galleryHost, s_galleryGeneration;
+time_t s_galleryStamp = 0;
+bool s_pairShown = false;
+String s_recentPair[8];
+unsigned s_recentPairNext = 0;
+uint32_t s_pairLastAt = 0;
 
 void status(const char* state, const String& error = "") {
   xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -44,6 +64,7 @@ String configTopic(const MqttSettings& cfg, int i) {
 class MqttInput : public Stream {
  public:
   size_t length = 0;
+  uint8_t bounded[512] = {};
   void begin(const std::vector<String>& names) {
     pages = &names;
     matches = (1U << names.size()) - 1;
@@ -54,6 +75,7 @@ class MqttInput : public Stream {
       const String& name = (*pages)[i];
       if (length >= name.length() || (uint8_t)name[length] != c) matches &= ~(1U << i);
     }
+    if (length < sizeof(bounded)) bounded[length] = c;
     length++;
     return 1;
   }
@@ -197,9 +219,128 @@ void task(void*) {
   const String clientId = "touchdeck-" + s_id;
   const String availability = base + "/status";
   String installTopic;
+  const String companionRequest = base + "/companion/pair/request";
+  const String companionResponse = base + "/companion/pair/response";
+  String pendingProbe, lastProbe, heartbeatNonce, heartbeatProof, displayProof, runtimeIp, runtimeProof;
+  int heartbeatWidth = 0, heartbeatHeight = 0, heartbeatRotation = 0;
+  uint32_t probeAt = 0;
   mqtt.setCallback([&](char* topic, uint8_t* payload, unsigned int length) {
     const String incoming(topic);
     length = input.length;
+    if (incoming == companionRequest) {
+      if (!length || length > sizeof(input.bounded)) return;
+      JsonDocument doc(psramJson());
+      if (deserializeJson(doc, input.bounded, length) || !doc.is<JsonObject>()) return;
+      if (!doc["version"].is<int>() || !doc["mode"].is<const char*>() ||
+          !doc["request_id"].is<const char*>()) return;
+      const int protocol = doc["version"].as<int>();
+      const String id = doc["request_id"].as<const char*>();
+      const String mode = doc["mode"].as<const char*>();
+      if (id.length() != 32) return;
+      for (size_t i = 0; i < id.length(); ++i) if (companionCrypto::nibble(id[i]) < 0) return;
+      if (protocol == 2 && mode == "gallery_endpoint") {
+        const String host = doc["host"] | "";
+        const time_t stamp = doc["time"] | 0;
+        const time_t now = time(nullptr);
+        IPAddress ip;
+        if (!ip.fromString(host.c_str()) || ip.toString() != host || now < 1700000000 ||
+            stamp < now - 60 || stamp > now + 60) return;
+        const String label = "gallery-endpoint:" + id + ":" + String((unsigned long)stamp) + ":" + host + ":9274";
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (stamp > s_galleryStamp && s_companionKey.length() == 64 &&
+            companionCrypto::verify(s_companionKey,label.c_str(),String(doc["proof"] | ""))) {
+          s_galleryHost = host;
+          s_galleryStamp = stamp;
+          const String generation = doc["generation"] | "";
+          bool validGeneration = generation.length() == 64;
+          for (size_t i = 0; i < generation.length(); ++i)
+            if (companionCrypto::nibble(generation[i]) < 0) validGeneration = false;
+          const String generationLabel = "gallery-generation:" + id + ":" + String((unsigned long)stamp) + ":" + generation;
+          s_galleryGeneration = validGeneration && companionCrypto::verify(s_companionKey,generationLabel.c_str(),String(doc["generation_proof"] | "")) ? generation : String();
+        }
+        xSemaphoreGive(s_lock);
+        return;
+      }
+      if (protocol == 2 && mode == "revoke") {
+        if (!doc["proof"].is<const char*>()) return;
+        const String label = "revoke:" + id;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_companionKey.length() == 64 && companionCrypto::verify(s_companionKey,label.c_str(),
+            String(doc["proof"].as<const char*>()))) s_revokeKey = s_companionKey;
+        xSemaphoreGive(s_lock);
+        return;
+      }
+      if (protocol == 2 && mode == "heartbeat") {
+        if (!doc["proof"].is<const char*>()) return;
+        String key;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        key = s_companionKey;
+        heartbeatWidth = s_displayWidth;
+        heartbeatHeight = s_displayHeight;
+        heartbeatRotation = s_displayRotation;
+        xSemaphoreGive(s_lock);
+        const String challenge = "challenge:" + id;
+        if (key.length() == 64 && companionCrypto::verify(key,challenge.c_str(),
+            String(doc["proof"].as<const char*>()))) {
+          const String responseLabel = "heartbeat:" + id;
+          heartbeatNonce = id;
+          heartbeatProof = companionCrypto::proof(key,responseLabel.c_str());
+          const String displayLabel = "display:" + id + ":" + String(heartbeatWidth) + ":" + String(heartbeatHeight) + ":" + String(heartbeatRotation);
+          displayProof = companionCrypto::proof(key,displayLabel.c_str());
+          runtimeIp = WiFi.localIP().toString();
+          const String runtimeLabel = "runtime:" + id + ":" + String(FW_VERSION) + ":" + runtimeIp;
+          runtimeProof = companionCrypto::proof(key,runtimeLabel.c_str());
+        }
+        return;
+      }
+      if (protocol == 2 && mode == "commit") {
+        if (!doc["proof"].is<const char*>()) return;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_pair.secure && s_pair.id == id && s_pair.generation == generation &&
+            s_pair.decision == "accepted" && (int32_t)(millis()-s_pair.deadline)<0 &&
+            companionCrypto::verify(s_pair.key,"commit",String(doc["proof"].as<const char*>())))
+          s_pair.commit = true;
+        xSemaphoreGive(s_lock);
+        return;
+      }
+      if (!doc["expires_in"].is<int>()) return;
+      const int ttl = doc["expires_in"].as<int>();
+      if (ttl < 1 || ttl > 120) return;
+      if ((protocol == 1 && mode == "confirm") || (protocol == 2 && mode == "pair")) {
+        const bool secure = protocol == 2;
+        if (secure && !doc["public"].is<const char*>()) return;
+        const uint32_t now = millis();
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        bool seen = false;
+        for (const auto& old : s_recentPair) if (old == id) seen = true;
+        const bool allowed = !seen && s_workerSettings.enabled && generation == s_generation &&
+            !s_pair.id.length() && (!s_pairLastAt || now - s_pairLastAt >= 5000);
+        if (allowed) {
+          s_recentPair[s_recentPairNext++ % 8] = id;
+          s_pairLastAt = now | 1;
+        }
+        xSemaphoreGive(s_lock);
+        if (!allowed) return;
+        PairRequest next;
+        next.id = id;
+        next.deadline = now + (uint32_t)ttl * 1000;
+        next.generation = generation;
+        next.secure = secure;
+        if (secure && !companionCrypto::exchange(String(doc["public"].as<const char*>()),
+            "touchdeck_" + s_id,id,next.publicKey,next.key,next.code)) return;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_workerSettings.enabled && generation == s_generation && !s_pair.id.length())
+          s_pair = next;
+        xSemaphoreGive(s_lock);
+        return;
+      }
+      if (protocol != 1) return;
+      if (mode != "probe" || id == lastProbe || pendingProbe.length()) return;
+      if (probeAt && millis() - probeAt < 1000) return;
+      pendingProbe = id;
+      probeAt = millis() | 1;
+      return;
+    }
     if (incoming == cfg.prefix + "/status") {
       if (length == 6 && memcmp(payload, "online", 6) == 0) replay = configs = true;
       return;
@@ -294,7 +435,10 @@ void task(void*) {
       char nonce[17];
       snprintf(nonce, sizeof(nonce), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
       installTopic = base + "/firmware/install/" + nonce;
+      pendingProbe = "";
+      heartbeatNonce = heartbeatProof = "";
       if (ok) ok = mqtt.subscribe(installTopic.c_str());
+      if (ok) ok = mqtt.subscribe(companionRequest.c_str());
       if (ok) ok = mqtt.subscribe((cfg.prefix + "/status").c_str());
       for (int i = 0; i < MQ_COUNT && ok; i++)
         if (commandObject(i)) ok = mqtt.subscribe((base + "/" + OBJECTS[i] + "/set").c_str());
@@ -313,6 +457,86 @@ void task(void*) {
     }
     input.begin(snap.pages);
     if (!mqtt.loop()) continue;
+    if (pendingProbe.length()) {
+      JsonDocument response(psramJson());
+      response["version"] = 1;
+      response["request_id"] = pendingProbe;
+      response["mode"] = "probe";
+      response["status"] = "received";
+      response["device_id"] = "touchdeck_" + s_id;
+      String body;
+      if (!response.overflowed()) serializeJson(response, body);
+      if (body.length() && mqtt.publish(companionResponse.c_str(), body.c_str(), false))
+        lastProbe = pendingProbe;
+      pendingProbe = "";
+    }
+    if (heartbeatNonce.length() && heartbeatProof.length() == 64) {
+      JsonDocument response(psramJson());
+      response["version"] = 2;
+      response["request_id"] = heartbeatNonce;
+      response["mode"] = "heartbeat";
+      response["status"] = "online";
+      response["device_id"] = "touchdeck_" + s_id;
+      response["proof"] = heartbeatProof;
+      if (heartbeatWidth > 0 && heartbeatHeight > 0 && displayProof.length() == 64) {
+        JsonObject display = response["display"].to<JsonObject>();
+        display["width"] = heartbeatWidth;
+        display["height"] = heartbeatHeight;
+        display["rotation"] = heartbeatRotation;
+        display["orientation"] = heartbeatWidth > heartbeatHeight ? "landscape" : heartbeatWidth < heartbeatHeight ? "portrait" : "square";
+        display["proof"] = displayProof;
+      }
+      if (runtimeProof.length() == 64) {
+        JsonObject runtime = response["runtime"].to<JsonObject>();
+        runtime["firmware"] = FW_VERSION;
+        runtime["ip"] = runtimeIp;
+        runtime["proof"] = runtimeProof;
+      }
+      String body;
+      if (!response.overflowed()) serializeJson(response, body);
+      if (body.length()) mqtt.publish(companionResponse.c_str(), body.c_str(), false);
+      heartbeatNonce = heartbeatProof = "";
+    }
+    PairRequest decision;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_pair.generation == generation && s_pair.id.length()) {
+      // Expire any unfinished secure exchange, including an accepted request
+      // which never received its authenticated commit.
+      if ((int32_t)(millis()-s_pair.deadline)>=0 && s_pair.decision != "saving" && s_pair.decision != "saved" &&
+          s_pair.decision != "declined" && s_pair.decision != "error") {
+        s_pair.decision = "expired"; s_pair.commit = false;
+      }
+      decision = s_pair;
+    }
+    xSemaphoreGive(s_lock);
+    if (decision.id.length()) {
+      const bool hello = decision.secure && !decision.helloSent && !decision.decision.length();
+      const bool terminal = decision.decision.length() && decision.decision != "saving" && (!decision.secure || decision.decision != "accepted");
+      const bool acceptance = decision.secure && decision.decision == "accepted" && !decision.acceptedSent;
+      if (hello || terminal || acceptance) {
+        const String state = hello ? String("hello") : decision.decision;
+        JsonDocument response(psramJson());
+        response["version"] = decision.secure ? 2 : 1;
+        response["request_id"] = decision.id;
+        response["mode"] = decision.secure ? "pair" : "confirm";
+        response["status"] = state;
+        response["device_id"] = "touchdeck_" + s_id;
+        if (hello) response["public"] = decision.publicKey;
+        else if (decision.secure) response["proof"] = companionCrypto::proof(decision.key,
+            state == "accepted" ? "accept" : state.c_str());
+        String body;
+        if (!response.overflowed()) serializeJson(response, body);
+        if (body.length() && mqtt.publish(companionResponse.c_str(), body.c_str(), false)) {
+          xSemaphoreTake(s_lock, portMAX_DELAY);
+          if (s_pair.id == decision.id && s_pair.generation == generation) {
+            if (hello) s_pair.helloSent = true;
+            else if (acceptance) s_pair.acceptedSent = true;
+            else s_pair = PairRequest();
+          }
+          xSemaphoreGive(s_lock);
+        }
+      }
+    }
     if (configs) replay = true;
     bool ok = !configs || discovery(mqtt, cfg, snap, base, installTopic);
     if (ok) configs = false;
@@ -408,6 +632,16 @@ void mqttBegin() {
   char id[7];
   snprintf(id, sizeof(id), "%02x%02x%02x", mac[3], mac[4], mac[5]);
   s_id = id;
+  // Load only the Companion-specific record; never expose the key in JSON.
+  if (prefs.begin("tactula_comp", true)) {
+    const String stored = prefs.getString("pair", "");
+    prefs.end();
+    uint8_t decoded[32] = {};
+    if (stored.length() == 97 && stored[32] == ':' &&
+        companionCrypto::decode(stored.substring(33), decoded, sizeof(decoded)))
+      s_companionKey = stored.substring(33);
+    mbedtls_platform_zeroize(decoded, sizeof(decoded));
+  }
   s_lock = xSemaphoreCreateMutex();
   s_workerSettings = s_settings;
   s_started = true;
@@ -435,6 +669,8 @@ bool mqttSaveSettings(const MqttSettings& settings) {
     s_workerSettings = next;
     s_generation++;
     s_commands.clear();
+    s_pair = PairRequest();
+    s_revokeKey = "";
     s_state = next.enabled ? "connecting" : "off";
     s_error = "";
     xSemaphoreGive(s_lock);
@@ -457,12 +693,83 @@ void mqttStatusJson(JsonObject out) {
   out["state"] = !s_settings.enabled ? String("off") : !s_lock ? String("error") : s_state;
   out["error"] = s_lock ? s_error : String("MQTT mutex allocation failed");
   out["broker"] = s_settings.host + ":" + s_settings.port;
+  out["companion_paired"] = s_companionKey.length() == 64;
   if (s_lock) xSemaphoreGive(s_lock);
+}
+
+void mqttCompanionDecision(const char* decision) {
+  if (!s_lock) return;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  if (s_pair.id.length() && s_pair.generation == s_generation && !s_pair.decision.length()) {
+    s_pair.decision = (int32_t)(millis() - s_pair.deadline) >= 0 ? "expired" : decision;
+  }
+  xSemaphoreGive(s_lock);
+  s_pairShown = false;
 }
 
 void mqttTick() {
   if (!s_started || !s_lock) return;
   if (s_restartAt && (int32_t)(millis() - s_restartAt) >= 0) ESP.restart();
+  // The loop owns NVS. Ignore delayed revocation of a replaced key.
+  String revoke;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  if (s_revokeKey.length() && s_revokeKey == s_companionKey) revoke = s_revokeKey;
+  s_revokeKey = "";
+  xSemaphoreGive(s_lock);
+  if (revoke.length()) {
+    Preferences prefs;
+    if (prefs.begin("tactula_comp",false)) {
+      const bool removed = !prefs.isKey("pair") || prefs.remove("pair");
+      prefs.end();
+      if (removed) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (s_companionKey == revoke) { s_companionKey = ""; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
+        xSemaphoreGive(s_lock);
+      }
+    }
+  }
+  // Never call LVGL from the MQTT worker or while the compositor owns it.
+  if (mqttUiReady()) {
+    PairRequest pair;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    pair = s_pair;
+    xSemaphoreGive(s_lock);
+    if (pair.secure && pair.commit && pair.decision == "accepted" &&
+        pair.generation == s_generation && (int32_t)(millis()-pair.deadline)<0) {
+      // Reserve the commit while NVS is written; the worker must not expire
+      // or publish a terminal result during the write.
+      xSemaphoreTake(s_lock, portMAX_DELAY);
+      const bool current = s_pair.id == pair.id && s_pair.commit && s_pair.decision == "accepted" &&
+          (int32_t)(millis()-s_pair.deadline)<0;
+      if (current) s_pair.decision = "saving";
+      xSemaphoreGive(s_lock);
+      if (!current) return;
+      Preferences prefs;
+      const String value = pair.id + ":" + pair.key;
+      bool saved = false;
+      if (prefs.begin("tactula_comp",false)) {
+        saved = prefs.putString("pair",value) == value.length();
+        prefs.end();
+      }
+      xSemaphoreTake(s_lock, portMAX_DELAY);
+      if (s_pair.id == pair.id && s_pair.generation == s_generation) {
+        if (saved) { s_companionKey = pair.key; s_galleryHost = ""; s_galleryGeneration = ""; s_galleryStamp = 0; }
+        s_pair.decision = saved ? "saved" : "error";
+        s_pair.commit = false;
+      }
+      xSemaphoreGive(s_lock);
+    }
+    if (!s_settings.enabled || !pair.id.length() || pair.decision.length() ||
+        pair.generation != s_generation) {
+      if (s_pairShown) mqttUiCompanionCancel();
+      s_pairShown = false;
+    } else if ((int32_t)(millis() - pair.deadline) >= 0) {
+      mqttCompanionDecision("expired");
+      mqttUiCompanionCancel();
+    } else if (!s_pairShown && (!pair.secure || pair.helloSent)) {
+      s_pairShown = mqttUiCompanionPrompt(pair.deadline - millis(), pair.code);
+    }
+  }
   if (!s_settings.enabled) return;
   for (int i = 0; i < 8 && mqttUiReady(); i++) {
     Command cmd;
@@ -486,6 +793,7 @@ void mqttTick() {
   last = now;
   MqttSnapshot snap;
   mqttUiSnapshot(snap);
+  const int displayWidth = deck::logicalW(), displayHeight = deck::logicalH(), displayRotation = deck::panelRotation();
   snap.hostname = netSettings.hostname;
   snap.ip = WiFi.localIP().toString();
   snap.state[MQ_IP] = snap.ip;
@@ -519,6 +827,9 @@ void mqttTick() {
   snap.state[MQ_RSSI] = rssi;
   snap.rssiSeq = rssiSeq;
   xSemaphoreTake(s_lock, portMAX_DELAY);
+  s_displayWidth = displayWidth;
+  s_displayHeight = displayHeight;
+  s_displayRotation = displayRotation;
   bool changed = !sameDiscovery(s_snapshot, snap) || s_snapshot.rssiSeq != snap.rssiSeq;
   for (int i = 0; i < MQ_COUNT; i++) changed = changed || s_snapshot.state[i] != snap.state[i];
   if (changed) { s_snapshot = snap; s_snapshotVersion++; }
@@ -530,4 +841,23 @@ void mqttTick() {
       status("error", "Cannot start MQTT worker");
     }
   }
+}
+
+// Snapshot credentials for the wallpaper worker; never expose them in portal JSON.
+String mqttCompanionGeneration() {
+  if (!s_lock) return String();
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  const String generation = time(nullptr) - s_galleryStamp < 600 ? s_galleryGeneration : String();
+  xSemaphoreGive(s_lock);
+  return generation;
+}
+
+bool mqttCompanionGallery(String& host, String& device, String& key) {
+  if (!s_lock) return false;
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  const bool ready = s_companionKey.length() == 64 && s_galleryHost.length() &&
+      time(nullptr) - s_galleryStamp < 600;
+  if (ready) { host = s_galleryHost; device = "touchdeck_" + s_id; key = s_companionKey; }
+  xSemaphoreGive(s_lock);
+  return ready;
 }

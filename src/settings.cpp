@@ -9,6 +9,7 @@
 char wifiSSID[33] = "";
 char wifiPass[65] = "";
 uint8_t brightness = 200;
+bool manualNightSetting = false;
 DisplaySettings dispSettings;
 String dailyFeedId;
 String dailyFeedBase = DEFAULT_DAILY_FEED_BASE;
@@ -295,6 +296,7 @@ void loadSettings() {
   prefs.getString("ssid", wifiSSID, sizeof(wifiSSID));
   prefs.getString("pass", wifiPass, sizeof(wifiPass));
   brightness = prefs.getUChar("bright", 200);
+  manualNightSetting = prefs.getBool("manualnight", false);
   presenceSettings.sleepMin = min<uint16_t>(prefs.getUShort("psleep", 0), 1440);
   presenceSettings.dimPct = min<uint8_t>(prefs.getUChar("pdim", 0), 100);
   presenceSettings.frame = prefs.getBool("pframe", false);
@@ -346,6 +348,17 @@ void loadSettings() {
   netSettings.timezoneStr[sizeof(netSettings.timezoneStr) - 1] = '\0';
   sanitizeLedPin();
   sanitizeHapticPin();
+}
+
+void saveManualNightSetting() {
+  Preferences nightPrefs;
+  if (!nightPrefs.begin(s_settingsNamespace, false)) {
+    debugSerial.println("Display: could not open settings for manual night mode");
+    return;
+  }
+  if (!nightPrefs.putBool("manualnight", manualNightSetting))
+    debugSerial.println("Display: could not save manual night mode");
+  nightPrefs.end();
 }
 
 void saveSettings() {

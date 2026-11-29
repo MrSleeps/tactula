@@ -55,6 +55,11 @@ uint32_t* s_clockPixels = nullptr;
 uint32_t s_changed = 0, s_clockCheck = 0, s_retry = 0, s_epoch = 0, s_galleryCheck = 0;
 bool s_bench = false, s_tried = false, s_nextNow = false, s_night = false;
 uint8_t s_source = 0;
+uint32_t s_autoAttemptMs = 0;
+constexpr uint32_t FRAME_ENTRY_RETRY_MS = 10000;
+bool s_separate = false;
+uint32_t s_usageEpoch = 0;
+uint32_t s_autoUsageEpoch = 0;
 String s_name, s_nextName, s_error;
 WallVector<uint64_t> s_shown;
 PanelStats s_lastStats = {};
@@ -108,7 +113,7 @@ void loadJob() {
 
 bool requestPicture() {
   if (loadState() != LOAD_IDLE || s_next) return false;
-  const auto files = wallFiles(s_width < s_height);
+  const auto files = wallFrameFiles(s_width < s_height);
   if (files.empty()) { s_error = "empty gallery"; return false; }
   size_t index = 0;
   bool currentFound = false;
@@ -618,6 +623,8 @@ bool enter() {
   s_width = logicalW();
   s_height = logicalH();
   s_source = wallSource();
+  s_separate = wallSeparateFrame(s_width < s_height);
+  s_usageEpoch = wallCompanionRoleEpoch(s_width < s_height);
   selectClock();
   s_galleryCheck = millis();
   s_error = "";
@@ -633,7 +640,7 @@ bool enter() {
   setIdleSleep(true, 255);
   // Start with the pixels actually displayed by the dashboard. A selected
   // gallery filename may refer to an image that has not been committed yet.
-  const auto* live = themeUsesWallpaper(s_theme) ? wallSharp() : nullptr;
+  const auto* live = !s_separate && themeUsesWallpaper(s_theme) ? wallSharp() : nullptr;
   if (live && live->data && live->header.cf == LV_COLOR_FORMAT_RGB565 &&
       live->header.w == s_width && live->header.h == s_height &&
       live->header.stride >= s_width * 2) {
@@ -731,7 +738,15 @@ bool frameSleep(bool sleep) {
   }
   if (!presenceSettings.frame || !sleep) return false;
   if (night || manualDisplayOff()) return false;
-  if (!s_tried) enter();
+  const uint32_t now = millis();
+  const uint32_t usageEpoch = wallCompanionRoleEpoch(logicalW() < logicalH());
+  const bool galleryChanged = usageEpoch != s_autoUsageEpoch;
+  s_autoUsageEpoch = usageEpoch;
+  if (!s_tried || galleryChanged || now - s_autoAttemptMs >= FRAME_ENTRY_RETRY_MS) {
+    s_tried = true;
+    s_autoAttemptMs = now;
+    enter();
+  }
   if (!frameActive()) setIdleSleep(false, 0);
   return true;
 }
@@ -739,10 +754,17 @@ bool frameSleep(bool sleep) {
 void frameTick() {
   pollPicture();
   if (!frameActive()) return;
+  const bool galleryChanged = s_usageEpoch != wallCompanionRoleEpoch(s_width < s_height) ||
+      s_separate != wallSeparateFrame(s_width < s_height);
   if (getScreenState() != SCREEN_DECK || manualDisplayOff() || nightScreenOff() ||
       s_source != wallSource() || s_width != logicalW() || s_height != logicalH() ||
+      galleryChanged ||
       s_qp.open || s_modalCard || s_ed.root) {
     frameAbort();
+    if (galleryChanged) {
+      s_tried = false;
+      debugSerial.println("Deck frame: gallery updated; automatic entry eligible again");
+    }
     setIdleSleep(false, 0);
     return;
   }
@@ -756,11 +778,10 @@ void frameTick() {
       return;
     }
  #if !defined(BOARD_IS_JC8012P4A1C)
-    if (!capturePage()) {
-      s_error = "snapshot allocation failed";
-      frameAbort();
-      setIdleSleep(false, 0);
-      return;
+    const bool animate = presenceSettings.frameAnim && capturePage();
+    if (!animate) {
+      free(s_page); free(s_base); free(s_rects); free(s_runs);
+      s_page = s_base = nullptr; s_rects = nullptr; s_runs = nullptr; s_rectCount = 0;
     }
 #endif
     s_picture = s_next;
@@ -770,7 +791,8 @@ void frameTick() {
 #if defined(BOARD_IS_JC8012P4A1C)
     s_state = FRAME_IDLE;
 #else
-    startAnimation(FRAME_ENTER);
+    if (animate) startAnimation(FRAME_ENTER);
+    else s_state = FRAME_IDLE;
 #endif
   }
   if (s_state == FRAME_ENTER || s_state == FRAME_EXIT || s_state == FRAME_CHANGE) {
@@ -870,7 +892,7 @@ void frameTick() {
   animateFrameWeather();
   const uint32_t now = millis();
 #if defined(BOARD_IS_JC8012P4A1C)
-  if (themeUsesWallpaper(s_theme) && wallSharp()) {
+  if (!s_separate && themeUsesWallpaper(s_theme) && wallSharp()) {
     // Use the existing P4 compressed-JPEG staging and pixel-buffer reuse.
     // The separate photo decoder would need another contiguous 2 MiB block.
     const bool portrait = s_width < s_height;
@@ -894,7 +916,7 @@ void frameTick() {
 #endif
   if (now - s_galleryCheck >= 5000) {
     s_galleryCheck = now;
-    if (wallFiles(s_width < s_height).empty()) {
+    if (wallFrameFiles(s_width < s_height).empty()) {
       s_error = "empty gallery";
       // Keep showing the current picture (or clock) if no rotation is possible.
       s_retry = now;
@@ -947,6 +969,10 @@ void deckFrameJson(JsonObject out) {
   out["nextReady"] = s_next != nullptr;
   out["loading"] = loadState() == LOAD_RUNNING;
   out["error"] = s_error;
+  out["autoEnabled"] = presenceSettings.frame;
+  out["autoIdleMinutes"] = presenceSettings.sleepMin;
+  out["autoAttempted"] = s_tried;
+  out["separateGallery"] = wallSeparateFrame(logicalW() < logicalH());
   out["animation"] = s_lastAnimation;
   out["cancelled"] = s_lastCancelled;
   out["frames"] = s_lastStats.frames;

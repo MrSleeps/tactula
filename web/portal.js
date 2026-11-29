@@ -590,16 +590,20 @@
   }
   $("tileFx").addEventListener("change", updateFxFields);
   for (let h = 0; h < 24; h++) $("dailyHour").add(new Option(String(h).padStart(2, "0") + ":00", h));
+  let wallpaperSdMounted = false;
   function updateDailyFields() {
     const source = $("wallSource").value;
     const curated = source === "3";
     $("dailyFields").classList.toggle("hidden", source === "0");
     $("spotlightSourceField").classList.toggle("hidden", curated);
     $("dailyMirror").disabled = curated || source === "0";
-    for (const id of ["dailyFeedId", "dailyFeedBase"]) {
-      $(id + "Field").classList.toggle("hidden", !curated);
-      $(id).disabled = !curated;
-    }
+    $("companionGalleryHint").classList.toggle("hidden", !curated);
+    $("dailyOrient").disabled = curated;
+    $("dailyCount").closest(".field").classList.toggle("hidden", curated && wallpaperSdMounted);
+    $("dailyMax").closest(".field").classList.toggle("hidden", curated);
+    $("dailyHour").closest(".field").classList.toggle("hidden", curated && wallpaperSdMounted);
+    $("dailyFetch").textContent = curated && wallpaperSdMounted ? "Synchronise now" : "Download now";
+    $("companionGalleryHint").textContent = "Pair in Home Assistant and assign galleries. The server is discovered automatically." + (wallpaperSdMounted ? " All assigned pictures are downloaded to the microSD card." : " Internal storage uses a limited cache.");
   }
   $("wallSource").addEventListener("change", updateDailyFields);
   function updateNightFields() {
@@ -852,10 +856,8 @@
     setCheck("sdCard", c.display.sdCard ?? false);
     $("sdSave").disabled = true;
     setVal("dailyMax", c.display.dailyMax ?? 100);
-    setWallSource(pictureSource === 3 ? 1 : pictureSource);
+    setWallSource(pictureSource);
     setVal("dailyMirror", c.display.dailyMirror ?? 0);
-    setVal("dailyFeedId", c.display.dailyFeedId ?? "");
-    setVal("dailyFeedBase", c.display.dailyFeedBase ?? "");
     setVal("dailyOrient", c.display.dailyOrient ?? 0);
     setVal("dailyCount", c.display.dailyCount ?? 12);
     setVal("dailyHour", c.display.dailyHour ?? 3);
@@ -1955,7 +1957,7 @@
   let wallSource = 0,
     wallView = 0;
   function wallGallery() {
-    return wallSource === 2 ? $("wallBrowse").value : wallSource === 1 ? "d" : "m";
+    return wallSource === 2 ? $("wallBrowse").value : (wallSource === 1 || wallSource === 3) ? "d" : "m";
   }
   function resetWalls() {
     wallView++;
@@ -1981,6 +1983,7 @@
   $("wallBrowse").oninput = (e) => e.stopPropagation();
   let wallBusy = false,
     wallRefreshing = false,
+    wallRefreshPending = false,
     wallCache = Date.now();
   async function wallApi(path, method = "GET", body) {
     const r = await fetch("/api/deck/" + path, { method, body, cache: "no-store" });
@@ -1993,12 +1996,13 @@
     for (const o of ["l", "p"]) {
       const s = walls[o];
       $("wallMore_" + o).disabled = wallBusy || wallRefreshing;
-      $("wallPick_" + o).disabled = wallBusy || wallSource === 1;
+      $("wallPick_" + o).disabled = wallBusy || wallSource === 1 || wallSource === 3;
       $("wallHint_" + o).textContent =
         wallGallery() === "d"
-          ? "Daily pictures, downloaded by the deck. Uploads go to My pictures."
+          ? (wallSource === 3 ? "Pictures downloaded from your assigned Companion galleries." : "Daily pictures, downloaded by the deck. Uploads go to My pictures.")
           : "Add pictures or drop them here.";
-      $("wallShow_" + o).disabled = wallBusy || s.selected.size !== 1;
+      $("wallShow_" + o).disabled = wallBusy || s.selected.size !== 1 ||
+        (wallSource === 3 && !s.files.some(f => s.selected.has(f.n) && ((f.usage ?? 3) & 1)));
       $("wallDelete_" + o).disabled = wallBusy || !s.selected.size;
       $("wallAll_" + o).disabled = wallBusy || !s.files.length;
       qa("button", $("wallLegacy_" + o)).forEach((b) => (b.disabled = wallBusy));
@@ -2070,7 +2074,7 @@
       s.free,
       s.legacy,
       s.count,
-      ...s.files.map((f) => f.n),
+      ...s.files.map((f) => f.n + ":" + (f.usage ?? 3)),
       "|",
       ...s.selected,
     ].join(",");
@@ -2116,7 +2120,8 @@
       }
       const label = document.createElement("span");
       label.style.cssText = "font-size:11px;min-height:14px;color:var(--accent)";
-      label.textContent = [s.current === f.n ? "Current" : "", s.pinned === f.n ? "Pinned" : ""]
+      const usage = wallSource === 3 ? ({0:"Pending",1:"Wallpaper",2:"Photo frame",3:"Both"}[f.usage ?? 3] || "") : "";
+      label.textContent = [usage, s.current === f.n ? "Current" : "", s.pinned === f.n ? "Pinned" : ""]
         .filter(Boolean)
         .join(" - ");
       button.style.borderColor = sel ? "var(--accent)" : "";
@@ -2159,7 +2164,7 @@
     wallButtons();
   }
   async function wallStatus() {
-    if (wallRefreshing) return;
+    if (wallRefreshing) { wallRefreshPending = true; return; }
     wallRefreshing = true;
     const view = wallView,
       gallery = wallGallery();
@@ -2176,6 +2181,8 @@
         }
         Object.assign(s, data, { files });
         const sd = data.sd;
+        wallpaperSdMounted = !!sd.mounted;
+        updateDailyFields();
         $("sdWallState").innerHTML = !sd.enabled
           ? 'Pictures are stored internally. To use a microSD card, enable it in <a href="#" data-page="storage">Storage &gt; microSD card</a>.'
           : !sd.mounted
@@ -2188,7 +2195,10 @@
     } finally {
       wallRefreshing = false;
       for (const o of ["l", "p"]) $("wallMore_" + o).disabled = wallBusy;
-      if (view !== wallView) wallStatus();
+      if (view !== wallView || wallRefreshPending) {
+        wallRefreshPending = false;
+        wallStatus();
+      }
     }
   }
   // bust: after deletes, as names are reused once the newest files are gone.
@@ -2284,11 +2294,11 @@
     const gallery = $("wallGallery_" + o);
     gallery.ondragover = (e) => {
       e.preventDefault();
-      e.dataTransfer.dropEffect = wallBusy || wallSource === 1 ? "none" : "copy";
+      e.dataTransfer.dropEffect = wallBusy || wallSource === 1 || wallSource === 3 ? "none" : "copy";
     };
     gallery.ondrop = (e) => {
       e.preventDefault();
-      if (wallSource !== 1) wallBatch(o, [...e.dataTransfer.files]);
+      if (wallSource !== 1 && wallSource !== 3) wallBatch(o, [...e.dataTransfer.files]);
     };
     $("wallShow_" + o).onclick = () =>
       wallAction(o, "walls/show?o=" + o + "&n=" + encodeURIComponent([...walls[o].selected][0]), false);
@@ -2302,29 +2312,44 @@
   /* Daily pictures: status line, Download now, gallery refresh when the source or set changes. */
   let dailyActive = false,
     dailyRunning = false,
-    dailyTick = 0;
+    dailyTick = 0,
+    dailySnapshot = null,
+    dailyPolling = false;
   function dailyText(d) {
-    if (d.running) return d.step + " - " + (d.got[0] + d.got[1]) + " of " + (d.want[0] + d.want[1]) + " stored";
+    if (d.running) return d.step + " - " + ((d.got?.[0] || 0) + (d.got?.[1] || 0)) + " of " + ((d.want?.[0] || 0) + (d.want?.[1] || 0)) + " stored";
+    if (d.source === 3 && d.fullGallery) {
+      const parts = [d.companionReady ? "Companion connected" : "Companion unavailable — using cache", d.syncCurrent ? "Up to date" : "Synchronisation pending", "Automatic · microSD", `${d.files[0]} landscape / ${d.files[1]} portrait cached`];
+      if (d.want) parts.push(`${d.want[0]+d.want[1]} assigned (last manifest)`, `${Math.max(0,d.want[0]+d.want[1]-(d.got?.[0]||0)-(d.got?.[1]||0))} pending (last sync)`);
+      parts.push(d.lastRun ? "Last synchronised " + new Date(d.lastRun*1000).toLocaleString() : "Not synchronised yet");
+      if (d.error) parts.push(d.error);
+      return parts.join(" · ");
+    }
     const parts = [d.files[0] + " landscape and " + d.files[1] + " portrait pictures on the device"];
     parts.push(d.lastRun ? "last download " + new Date(d.lastRun * 1000).toLocaleString() : "not downloaded yet");
     if (d.error) parts.push(d.error);
     return parts.join(" - ");
   }
   async function dailyStatus() {
+    if (dailyPolling) return;
+    dailyPolling = true;
     try {
       const d = await wallApi("daily");
-      const refresh = dailyActive !== d.active || (dailyRunning && !d.running);
+      const snapshot = JSON.stringify([d.source, d.files, d.lastRun, d.syncCurrent, d.removed]);
+      const refresh = dailyActive !== d.active || (dailyRunning && !d.running) || snapshot !== dailySnapshot;
+      dailySnapshot = snapshot;
+      wallpaperSdMounted = !!d.sdMounted;
+      updateDailyFields();
       dailyActive = d.active;
       setWallSource(d.source ?? (d.active ? 1 : 0));
       dailyRunning = d.running;
       $("dailyState").textContent = dailyText(d);
       $("dailyFetch").disabled = d.running;
       if (refresh) {
-        wallCache = Date.now();
+        wallCache = Math.max(Date.now(), wallCache + 1);
         await wallStatus();
       }
       wallButtons();
-    } catch (e) {}
+    } catch (e) {} finally { dailyPolling = false; }
   }
   $("dailyFetch").onclick = async () => {
     try {
@@ -2340,7 +2365,7 @@
   }, 5000);
   setInterval(() => {
     if (document.hidden || $("wallGrid_l").offsetParent === null) return;
-    if (dailyRunning || ++dailyTick % 5 === 0) dailyStatus();
+    if (wallSource === 3 || dailyRunning || ++dailyTick % 5 === 0) dailyStatus();
   }, 2000);
 
   /* Bambu-capable firmware only: printer is a normal portal page, not /printer.

@@ -35,3 +35,12 @@ struct MqttSnapshot {
 bool mqttUiReady();
 void mqttUiSnapshot(MqttSnapshot& out);
 void mqttUiCommand(MqttObject object, const String& payload);
+// Companion confirmation is loop-owned. Acceptance is not a credential.
+bool mqttUiCompanionPrompt(uint32_t remainingMs, const String& code);
+void mqttUiCompanionCancel();
+void mqttCompanionDecision(const char* decision);
+
+// Worker-safe snapshot of paired gallery endpoint and credentials.
+bool mqttCompanionGallery(String& host, String& device, String& key);
+
+String mqttCompanionGeneration();

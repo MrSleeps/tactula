@@ -36,7 +36,7 @@ bool ledNightActive();
 bool backlightTimeValid();
 void setManualDisplayOff(bool off);
 bool manualDisplayOff();
-// Night level on demand (quick panel), on top of the schedule. Not persisted.
+// Night level on demand (quick panel), on top of the schedule. Persisted across reboots.
 void setManualNight(bool on);
 bool manualNightActive();
 // Idle sleep (presenceSettings): backlight capped at level (0 = off), faded.

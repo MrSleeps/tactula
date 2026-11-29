@@ -641,7 +641,7 @@
                   </div>
                   <p class="field-hint" data-tip style="margin: 0 0 14px">
                     Daily pictures downloads Windows Spotlight. Both mixes Spotlight with your own pictures.
-                    Tactula feed downloads from a feed server. Internal storage replaces each complete set,
+                    Tactula Companion downloads from assigned Home Assistant galleries. Internal storage replaces each complete set,
                     and microSD keeps an archive. Uploads are cropped to fit each orientation.
                     Show now pins a picture for the next boot. Config backups include settings only.
                     An empty gallery uses the old single picture or a built-in gradient in Glass.
@@ -653,7 +653,7 @@
                           <option value="0">My pictures</option>
                           <option value="1">Daily pictures (Windows Spotlight)</option>
                           <option value="2">Both</option>
-                          <option value="3">Tactula feed</option>
+                          <option value="3">Tactula Companion</option>
                         </select>
                       </div>
                     </div>
@@ -670,16 +670,7 @@
                           </select>
                         </div>
                       </div>
-                      <div class="field hidden" id="dailyFeedIdField">
-                        <label class="field-label" for="dailyFeedId">Feed key</label>
-                        <input id="dailyFeedId" name="dailyFeedId" type="text" maxlength="64" autocomplete="off" spellcheck="false" />
-                        <p class="field-hint">Paste the key from your feed server. In Firmware Hub, use Copy feed ID.</p>
-                      </div>
-                      <div class="field hidden" id="dailyFeedBaseField">
-                        <label class="field-label" for="dailyFeedBase">Feed server base URL</label>
-                        <input id="dailyFeedBase" name="dailyFeedBase" type="url" maxlength="192" autocomplete="off" spellcheck="false" />
-                        <p class="field-hint">Use your server's HTTPS feed directory. Clear this field to restore the default.</p>
-                      </div>
+                      <p class="field-hint hidden" id="companionGalleryHint">Pair in Home Assistant and assign galleries. The server is discovered automatically.</p>
                       <div class="field">
                         <label class="field-label" for="dailyOrient">Download for</label>
                         <div class="select-wrap">

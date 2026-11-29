@@ -1,5 +1,9 @@
+#include <climits>
 // Guition deck: daily wallpapers. See deck_daily.h.
 #include "deck_daily.h"
+#include "deck_mqtt.h"
+#include "deck_companion_crypto.h"
+#include "deck_panel.h"
 #include "debug_log.h"
 #include "deck_wall.h"
 #include "deck_config.h"
@@ -116,7 +120,10 @@ int s_tries = 0;
 TaskHandle_t s_task = nullptr;
 bool s_taskCaps = false;  // Only SD-backed download tasks may use PSRAM stacks.
 // The loop snapshots these before launch; the worker only reads them.
-String s_runFeedId, s_runFeedBase;
+String s_galleryHost, s_galleryDevice, s_galleryKey;
+String s_syncedGeneration, s_runGeneration;  // loop-owned after worker completion
+uint32_t s_syncRetryAt = 0;
+int s_galleryWidth = 0, s_galleryHeight = 0;
 
 template <typename F>
 void update(F f) {
@@ -136,6 +143,9 @@ void setStep(const char* text) {
 
 void setError(const char* text) {
   update([&](Status& s) { strlcpy(s.error, text, sizeof(s.error)); });
+}
+void setErrorIfEmpty(const char* text) {
+  update([&](Status& s) { if (!s.error[0]) strlcpy(s.error, text, sizeof(s.error)); });
 }
 
 // HTTPClient reports a generic negative code for some socket and TLS errors.
@@ -161,6 +171,8 @@ int logSpotlightRequestFailure(const char* stage, int httpCode, WiFiClientSecure
 struct Pick {
   String url;
   bool portrait;
+  String revision;
+  uint8_t usage = 3;
 };
 
 // One API call: up to 4 pictures, each in both orientations.
@@ -274,84 +286,126 @@ bool fetchMirrorFeed(std::vector<Pick>& picks, const String& base) {
   return false;
 }
 
-// Scope all image requests to the selected server and feed key.
-bool curatedImageUrl(const char* value, const String& imagePrefix, bool portrait) {
-  if (!value) return false;
-  const String url(value);
-  if (!url.startsWith(imagePrefix) || !url.endsWith(portrait ? "/p.jpg" : "/l.jpg")) return false;
-  const int start = imagePrefix.length();
-  const int end = url.length() - 6; // /p.jpg or /l.jpg
-  if (end <= start || end - start > 20) return false;
-  for (int i = start; i < end; ++i)
-    if (value[i] < '0' || value[i] > '9') return false;
-  return true;
-}
-
-bool fetchCuratedFeed(std::vector<Pick>& picks, const String& base, const String& feedId, bool p4) {
-  if (!validDailyFeedId(feedId)) {
-    setError("Enter a valid Tactula feed key in Wallpapers");
-    return false;
-  }
-  const String feedUrl = base + "/" + feedId;
-  const String imagePrefix = feedUrl + "/source-images/";
-  const String p4ImagePrefix = feedUrl + "/p4/source-images/";
-  WiFiClientSecure tls;
-  tls.setCACert(FIRMWARE_MIRROR_CA);
+// Signed LAN responses are checked before parsing or saving any data.
+bool galleryGet(const String& path, size_t limit, String& body) {
+  uint8_t random[16]; esp_fill_random(random, sizeof(random));
+  const String nonce = companionCrypto::hex(random, sizeof(random));
+  const String stamp = String((unsigned long)time(nullptr));
+  const String label = "gallery-v1:" + s_galleryDevice + ":" + stamp + ":" + nonce + ":GET:" + path;
+  WiFiClient client;
   HTTPClient http;
   http.useHTTP10(true);
   http.setTimeout(15000);
-  const bool begun = http.begin(tls, feedUrl + (p4 ? "/p4/manifest.json" : "/manifest.json"));
-  const int code = begun ? http.GET() : -1;
-  sampleRam();
-  if (p4 && code == 404) {
-    http.end();
-    return fetchCuratedFeed(picks, base, feedId, false);
-  }
-  if (code != 200) {
-    char reason[80];
-    if (code < 0) {
-      char detail[48] = {};
-      const int tlsCode = tls.lastError(detail, sizeof(detail));
-      snprintf(reason, sizeof(reason), "Curated feed HTTPS failed (%d, TLS %d)", code, tlsCode);
-    } else {
-      snprintf(reason, sizeof(reason), "Curated feed HTTP %d", code);
-    }
-    http.end();
-    setError(reason);
-    return false;
-  }
+  if (!http.begin(client, "http://" + s_galleryHost + ":9274" + path)) { setError("Companion HTTP setup failed"); return false; }
+  const char* headers[] = {"X-Tactula-Digest", "X-Tactula-Proof"};
+  http.collectHeaders(headers, 2);
+  http.addHeader("X-Tactula-Device", s_galleryDevice);
+  http.addHeader("X-Tactula-Nonce", nonce);
+  http.addHeader("X-Tactula-Time", stamp);
+  http.addHeader("X-Tactula-Proof", companionCrypto::proof(s_galleryKey,label.c_str()));
+  const int code = http.GET();
   const int bytes = http.getSize();
-  if (bytes < 1 || static_cast<size_t>(bytes) > MAX_CURATED_FEED) {
-    http.end();
-    setError("Curated feed size invalid");
-    return false;
+  if (code != 200 || bytes <= 0 || (size_t)bytes > limit) {
+    char reason[64];
+    if (code != 200) snprintf(reason,sizeof(reason),"Companion HTTP %d",code);
+    else snprintf(reason,sizeof(reason),"Companion invalid response size: %d",bytes);
+    setError(reason); debugSerial.printf("[Companion] %s: %s\n",path.c_str(),reason);
+    http.end(); return false;
+  }
+  const String digest = http.header("X-Tactula-Digest");
+  const String proof = http.header("X-Tactula-Proof");
+  const String responseLabel = "gallery-response-v1:" + nonce + ":" + path + ":" + digest;
+  if (!companionCrypto::verify(s_galleryKey,responseLabel.c_str(),proof)) { setError("Companion response signature invalid"); http.end(); return false; }
+  body = "";
+  if (!body.reserve(bytes)) { setError("Companion response allocation failed"); http.end(); return false; }
+  auto* stream = http.getStreamPtr();
+  uint8_t buf[1024];
+  size_t left = bytes;
+  uint32_t last = millis();
+  while (left && millis()-last < 15000) {
+    const int available = stream->available();
+    if (available <= 0) { if (!http.connected()) break; delay(5); continue; }
+    const size_t take = std::min(left,std::min(sizeof(buf),(size_t)available));
+    const int n = stream->read(buf,take);
+    if (n <= 0 || !body.concat((const char*)buf,(unsigned)n)) break;
+    left -= n; last = millis();
+  }
+  http.end();
+  uint8_t hash[32];
+  const auto* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (left || body.length() != (unsigned)bytes) { setError("Companion response incomplete"); return false; }
+  if (!md || mbedtls_md(md,(const uint8_t*)body.c_str(),body.length(),hash) || companionCrypto::hex(hash,sizeof(hash)) != digest) { setError("Companion response digest invalid"); return false; }
+  return true;
+}
+
+bool fetchCompanionGallery(std::vector<Pick>& picks, int page = -1, int* total = nullptr, bool* more = nullptr) {
+  String body;
+  const String path = page < 0 ? String("/api/v1/delivery/manifest") : String("/api/v1/delivery/manifest/") + page;
+  if (!galleryGet(path, 65536, body)) {
+    setErrorIfEmpty("Companion manifest unavailable"); return false;
   }
   JsonDocument doc(psramJson());
-  const DeserializationError error =
-      deserializeJson(doc, http.getStream(), DeserializationOption::NestingLimit(4));
-  http.end();
-  if (error || (doc["schema"] | 0) != 1) {
-    setError("Invalid curated feed JSON");
-    return false;
+  const auto jsonError = deserializeJson(doc,body);
+  if (jsonError) { char reason[64]; snprintf(reason,sizeof(reason),"Companion manifest JSON: %s",jsonError.c_str()); setError(reason); return false; }
+  if ((doc["version"] | 0) != 1) { setError("Unsupported Companion manifest version"); return false; }
+  if ((doc["width"] | 0) != s_galleryWidth || (doc["height"] | 0) != s_galleryHeight) {
+    char reason[64]; snprintf(reason,sizeof(reason),"Companion geometry %dx%d expected %dx%d",doc["width"] | 0,doc["height"] | 0,s_galleryWidth,s_galleryHeight); setError(reason); return false;
   }
-  for (const bool portrait : {false, true}) {
-    const JsonArrayConst urls = doc[portrait ? "p" : "l"].as<JsonArrayConst>();
-    if (urls.size() > MAX_MIRROR_PICTURES) {
-      setError("Curated feed contains too many pictures");
-      return false;
+  if (page >= 0) {
+    if ((doc["page"] | -1) != page || !doc["total"].is<int>() || !doc["more"].is<bool>()) {
+      setError("Invalid Companion manifest page"); return false;
     }
-    for (const JsonVariantConst entry : urls) {
-      const char* imageUrl = entry.as<const char*>();
-      if (!curatedImageUrl(imageUrl, imagePrefix, portrait) &&
-          !(p4 && curatedImageUrl(imageUrl, p4ImagePrefix, portrait))) {
-        setError("Curated feed contains an invalid image URL");
-        return false;
-      }
-      picks.push_back({String(imageUrl), portrait});
+    *total = doc["total"].as<int>(); *more = doc["more"].as<bool>();
+    if (*total < 0 || doc["images"].as<JsonArrayConst>().size() > 64 || (*more && doc["images"].as<JsonArrayConst>().size() != 64)) {
+      setError("Invalid Companion page size"); return false;
     }
   }
-  if (picks.empty()) setError("Curated feed contains no pictures");
-  return !picks.empty();
+  const String generation = doc["generation"] | "";
+  if (generation.length() != 64) { setError("Manifest missing generation: update Companion to v0.8+"); return false; }
+  if (s_runGeneration.length() && s_runGeneration != generation) {
+    setError("Gallery changed during sync"); return false;
+  }
+  s_runGeneration = generation;
+  const bool p = s_galleryWidth < s_galleryHeight;
+  for (JsonObjectConst entry : doc["images"].as<JsonArrayConst>()) {
+    const String id = entry["id"] | "";
+    const String path = entry["path"] | "";
+    if (id.length() != 32 || path != "/api/v1/delivery/images/" + id + ".jpg") { setError("Invalid Companion image path"); return false; }
+    bool valid = true;
+    for (unsigned i=0;i<id.length();++i) if (companionCrypto::nibble(id[i]) < 0) valid=false;
+    const String revision = entry["revision"] | "";
+    if (revision.length() != 16) valid = false;
+    for (unsigned i=0;i<revision.length();++i) if (companionCrypto::nibble(revision[i]) < 0) valid=false;
+    if (!valid) { setError("Invalid Companion image"); return false; }
+    const int usage = entry["usage"] | 3;
+    if (usage < 1 || usage > 3) { setError("Invalid Companion gallery usage"); return false; }
+    if (usage != 3 && !wallOnSd()) { setError("Separate galleries require a microSD card"); return false; }
+    picks.push_back({path,p,revision,(uint8_t)usage});
+  }
+  if (picks.empty() && page < 0) setError("No assigned Companion images");
+  return page >= 0 || !picks.empty();
+}
+
+String dailyPath(bool portrait, const String& name);
+
+bool fetchCompanionImage(const Pick& pick, const String& name, LogEntry& log, bool* offline) {
+  String body;
+  if (!galleryGet(pick.url,WALL_MAX_JPEG,body)) {
+    *offline=true; strlcpy(log.error,"Companion download failed",sizeof(log.error)); return false;
+  }
+  // Do not install an image received after the pairing was revoked/replaced.
+  String host,device,key;
+  if (!mqttCompanionGallery(host,device,key) || key != s_galleryKey) return false;
+  File out = wallFs().open(tempPath(),"w");
+  const size_t written = out ? out.write((const uint8_t*)body.c_str(),body.length()) : 0;
+  out.close();
+  log.bytesIn=body.length(); log.bytesOut=written;
+  bool ok = written == body.length() && wallValidateJpeg(tempPath(),pick.portrait);
+  if (ok) ok = wallFs().rename(tempPath(),dailyPath(pick.portrait,name));
+  wallFs().remove(tempPath());
+  if (ok) wallIndexChanged(pick.portrait,true,name);
+  else strlcpy(log.error,"Invalid Companion JPEG",sizeof(log.error));
+  return ok;
 }
 
 #if !defined(BOARD_IS_JC8012P4A1C)
@@ -643,7 +697,7 @@ void runTask(void*) {
   mirror = s_status->mirror;
   curated = s_status->curated;
   portEXIT_CRITICAL(&s_mux);
-  if (!tlsPsramInstall()) setError("TLS setup failed");
+  if (!curated && !tlsPsramInstall()) setError("TLS setup failed");
   else {
     wallFs().remove(tempPath());
     wallFs().mkdir(wallRoot());
@@ -658,7 +712,11 @@ void runTask(void*) {
           seen.push_back((uint64_t)(uint32_t)f.id | (uint64_t)p << 32);
     bool stop = false;
     int got[2] = {}, offlineRun = 0;
-    const int feedRequests = mirror ? 1 : MAX_API_CALLS;
+    const bool fullGallery = curated && wallOnSd();
+    const int feedRequests = curated ? INT_MAX : mirror ? 1 : MAX_API_CALLS;
+    bool more = true;
+    bool manifestOk = true;
+    WallVector<uint64_t> assignedIds, assignedRoles;
 #if defined(BOARD_IS_JC8012P4A1C)
     constexpr bool nativeP4 = true;
     const String mirrorBase = String(MIRROR_BASE) + "p4/";
@@ -666,20 +724,39 @@ void runTask(void*) {
     constexpr bool nativeP4 = false;
     const String mirrorBase = MIRROR_BASE;
 #endif
-    for (int call = 0; call < feedRequests && !stop && (got[0] < want[0] || got[1] < want[1]); call++) {
-      setStep(curated ? "Reading Tactula feed" : mirror ? "Reading Tactula mirror" : "Asking Spotlight");
+    for (int call = 0; call < feedRequests && !stop && (fullGallery ? more : ((!curated || more) && (got[0] < want[0] || got[1] < want[1]))); call++) {
+      setStep(curated ? "Reading Companion gallery" : mirror ? "Reading Tactula mirror" : "Asking Spotlight");
       update([](Status& s) { s.apiCalls++; });
       std::vector<Pick> picks;
-      const bool fetched = curated ? fetchCuratedFeed(picks, s_runFeedBase, s_runFeedId, nativeP4)
+      int total = 0;
+      const bool fetched = curated ? fetchCompanionGallery(picks, call, &total, &more)
                                    : mirror ? fetchMirrorFeed(picks, mirrorBase) : fetchApi(picks);
-      if (!fetched) break;
+      if (!fetched) { manifestOk = false; break; }
+      if (fullGallery) {
+        const int p = s_galleryWidth < s_galleryHeight;
+        want[p] = total;
+        update([&](Status& s) { s.want[p] = total; });
+      }
       for (const Pick& pick : picks) {
         const bool p = pick.portrait;
-        if (got[p] >= want[p]) continue;
+        if (!fullGallery && got[p] >= want[p]) continue;
         char name[13];
+        String cacheKey = pick.url;
+        // Preserve the original cache filename for uncropped images.
+        if (curated && pick.revision != "44136fa355b3678a") cacheKey += ":" + pick.revision;
         snprintf(name, sizeof(name), "%08lx.jpg",
-                 (unsigned long)esp_rom_crc32_le(0, (const uint8_t*)pick.url.c_str(), pick.url.length()));
+                 (unsigned long)esp_rom_crc32_le(0, (const uint8_t*)cacheKey.c_str(), cacheKey.length()));
         const uint64_t id = wallId(name) | (uint64_t)(wallOnSd() && p) << 32;
+        if (fullGallery) {
+          if (std::find(assignedIds.begin(), assignedIds.end(), (uint64_t)wallId(name)) != assignedIds.end()) {
+            manifestOk = false; stop = true; setError("Duplicate gallery cache ID"); break;
+          }
+          assignedIds.push_back(wallId(name));
+          assignedRoles.push_back((wallId(name) << 2) | pick.usage);
+        }
+        if (fullGallery && wallFs().exists(dailyPath(p, name))) {
+          ++got[p]; update([&](Status& s) { s.got[p] = got[p]; }); continue;
+        }
         if (std::find(seen.begin(), seen.end(), id) != seen.end()) continue;
         seen.push_back(id);
         if (wallOnSd() && wallFs().exists(dailyPath(p, name))) continue;
@@ -692,12 +769,12 @@ void runTask(void*) {
         const uint32_t start = millis();
         bool offline = false;
         if (wallFs().exists(dailyPath(p, name))) log.ok = true;
-        else if (!makeRoom(p, keep[p])) strlcpy(log.error, "flash full", sizeof(log.error));
+        else if (fullGallery ? fsFree() < WALL_RESERVE + WALL_MAX_JPEG : !makeRoom(p, keep[p])) strlcpy(log.error, "flash full", sizeof(log.error));
         else {
 #if defined(BOARD_IS_JC8012P4A1C)
-          log.ok = fetchMirroredImage(pick, name, log, &offline);
+          log.ok = curated ? fetchCompanionImage(pick,name,log,&offline) : fetchMirroredImage(pick, name, log, &offline);
 #else
-          log.ok = mirror ? fetchMirroredImage(pick, name, log, &offline)
+          log.ok = curated ? fetchCompanionImage(pick,name,log,&offline) : mirror ? fetchMirroredImage(pick, name, log, &offline)
                           : fetchImage(pick, name, log, &offline);
 #endif
         }
@@ -715,15 +792,38 @@ void runTask(void*) {
         });
         if (offlineRun >= 3 || !strcmp(log.error, "flash full")) {
           if (offlineRun >= 3) setError("Picture server unreachable");
-          else setError("Flash full: delete some of your own pictures");
+          else setError(fullGallery ? "SD card full: gallery sync stopped" : "Flash full: delete some of your own pictures");
           stop = true;
           break;
         }
       }
     }
+    // Reconcile only after every signed page and JPEG is present, then recheck the generation.
+    if (fullGallery && manifestOk && !stop && !more && got[0]+got[1] == want[0]+want[1]) {
+      std::vector<Pick> verify;
+      int total = 0; bool unused = false;
+      String host, device, key;
+      if (fetchCompanionGallery(verify, 0, &total, &unused) && total == got[0]+got[1] &&
+          mqttCompanionGallery(host,device,key) && key == s_galleryKey &&
+          logicalW() == s_galleryWidth && logicalH() == s_galleryHeight) {
+        const bool p = s_galleryWidth < s_galleryHeight;
+        if (!wallCommitCompanionRoles(p, assignedRoles)) {
+          setError("Could not save gallery usage index");
+        } else {
+        s_changed[p] = true;  // usage changes do not require a new JPEG
+        for (const auto& f : wallListDir(wallDir(p,true))) {
+          if (std::find(assignedIds.begin(),assignedIds.end(),(uint64_t)(uint32_t)f.id) != assignedIds.end()) continue;
+          if (wallRemoveFile(p,true,f.name(),false)) {
+            update([](Status& s){ ++s.removed; }); s_changed[p] = true;
+          } else { setError("Could not remove stale wallpaper"); }
+        }
+        }
+      } else setErrorIfEmpty("Gallery changed before reconciliation");
+    } else if (fullGallery) setErrorIfEmpty("Gallery sync incomplete; previous cache retained");
     // A full set replaces the previous pictures; a short one keeps them.
     for (int p = 0; p < 2; p++) {
       if (wallOnSd()) {
+        if (fullGallery) continue;
         const int removed = trimArchive(p, archiveMax);
         update([removed](Status& s) { s.removed += removed < 0 ? 0 : removed; });
         if (removed != 0) s_changed[p] = true;
@@ -786,6 +886,9 @@ bool dailyStart() {
       (wallOnSd() && time(nullptr) < 1700000000)) return false;
   bool busy;
   const bool curated = dispSettings.wallSource == WALL_SOURCE_FEED;
+  if (curated && !mqttCompanionGallery(s_galleryHost,s_galleryDevice,s_galleryKey)) return false;
+  s_galleryWidth = logicalW(); s_galleryHeight = logicalH();
+  s_runGeneration = "";
   portENTER_CRITICAL(&s_mux);
   busy = s_status->running;
   if (!busy) {
@@ -799,17 +902,16 @@ bool dailyStart() {
 #else
     s_status->mirror = curated || dispSettings.dailyMirror != 0;
 #endif
-    const int count = std::min<int>(dispSettings.dailyCount, wallOnSd() ? 32 : 16);
-    s_status->want[0] = wants(0) ? count : 0;
-    s_status->want[1] = wants(1) ? count : 0;
+    const int count = curated && wallOnSd() ? 0 : std::min<int>(dispSettings.dailyCount, wallOnSd() ? 32 : 16);
+    s_status->want[0] = (curated ? s_galleryWidth > s_galleryHeight : wants(0)) ? count : 0;
+    s_status->want[1] = (curated ? s_galleryWidth < s_galleryHeight : wants(1)) ? count : 0;
     s_status->archiveMax = dispSettings.dailyMax;
     s_status->startMs = millis();
     strlcpy(s_status->step, "Starting", sizeof(s_status->step));
   }
   portEXIT_CRITICAL(&s_mux);
   if (busy) return false;
-  s_runFeedId = curated ? dailyFeedId : String();
-  s_runFeedBase = curated ? dailyFeedBase : String();
+
   // LittleFS temporarily disables the PSRAM cache: use an internal stack
   // for flash storage, but a PSRAM stack when downloading to the SD card.
   s_taskCaps = wallOnSd();
@@ -834,7 +936,7 @@ bool dailyStart() {
 }
 
 void dailyTrim(bool portrait) {
-  if (wallOnSd() && !dailyRunning()) trimArchive(portrait, dispSettings.dailyMax);
+  if (wallOnSd() && dispSettings.wallSource != WALL_SOURCE_FEED && !dailyRunning()) trimArchive(portrait, dispSettings.dailyMax);
 }
 
 bool dailyRunning() {
@@ -857,6 +959,7 @@ bool dailyProgress(int& done, int& total) {
 
 void dailyReplan() {
   s_replan = true;
+  s_syncedGeneration = ""; s_syncRetryAt = 0;
   s_tries = 0;
   s_retryAtMs = 0;
 }
@@ -864,8 +967,18 @@ void dailyReplan() {
 void dailyStatus(JsonObject out) {
   loadLastRun();
   out["active"] = wallDaily();
-  out["source"] = wallSource();
-  out["archiveMax"] = wallOnSd() ? dispSettings.dailyMax : 0;
+  out["source"] = dispSettings.wallSource;
+  if (dispSettings.wallSource == WALL_SOURCE_FEED) {
+    String host, device, key;
+    const bool ready = mqttCompanionGallery(host, device, key);
+    out["companionReady"] = ready;
+    if (ready) out["companionHost"] = host;
+    const String generation = mqttCompanionGeneration();
+    out["syncCurrent"] = generation.length() && generation == s_syncedGeneration;
+  }
+  out["archiveMax"] = wallOnSd() && dispSettings.wallSource != WALL_SOURCE_FEED ? dispSettings.dailyMax : 0;
+  out["fullGallery"] = wallOnSd() && dispSettings.wallSource == WALL_SOURCE_FEED;
+  out["sdMounted"] = wallOnSd();
   out["running"] = false;
   out["lastRun"] = s_lastRun;
   out["files"][0] = wallListDir(wallDir(false, true)).size();
@@ -918,13 +1031,18 @@ void dailyPoll() {
     }
     s_task = nullptr;
     s_finished = false;
-    s_runFeedId = "";
-    s_runFeedBase = "";
+    s_galleryHost = ""; s_galleryDevice = ""; s_galleryKey = "";
     portENTER_CRITICAL(&s_mux);
-    const bool stored = s_status->got[0] + s_status->got[1] > 0;
+    const bool stored = s_status->curated && wallOnSd() ? !s_status->error[0] &&
+        s_status->got[0] + s_status->got[1] == s_status->want[0] + s_status->want[1] : s_status->got[0] + s_status->got[1] > 0;
     portEXIT_CRITICAL(&s_mux);
-    if (stored) saveLastRun(time(nullptr));
-    else s_retryAtMs = millis() + RETRY_MS;
+    if (stored) {
+      if (s_status->curated && wallOnSd()) s_syncedGeneration = s_runGeneration;
+      saveLastRun(time(nullptr));
+    } else {
+      s_retryAtMs = millis() + RETRY_MS;
+      s_syncRetryAt = millis() + 60000;
+    }
   }
   if (dailyRunning() || millis() - s_checkMs < 10000) return;
   s_checkMs = millis();
@@ -940,8 +1058,18 @@ void dailyPoll() {
 
 bool dailyDue() {
   if (!wallDaily()) return false;
+  if (dispSettings.wallSource == WALL_SOURCE_FEED) {
+    String host,device,key;
+    if (!mqttCompanionGallery(host,device,key)) return false;
+  }
   const time_t now = time(nullptr);
   if (now < 1700000000 || !WiFi.isConnected()) return false;  // clock not set yet
+  if (dispSettings.wallSource == WALL_SOURCE_FEED && wallOnSd()) {
+    const String generation = mqttCompanionGeneration();
+    if (s_syncRetryAt && (int32_t)(millis() - s_syncRetryAt) < 0) return false;
+    return generation.length() && (s_replan || generation != s_syncedGeneration) &&
+        millis() - touchLastActivity() >= WALL_IDLE_MS;
+  }
   loadLastRun();
   struct tm tm;
   localtime_r(&now, &tm);
@@ -951,7 +1079,7 @@ bool dailyDue() {
     s_tries = 0;
   }
   bool empty = false;
-  for (int p = 0; p < 2; p++) empty |= wants(p) && wallListDir(wallDir(p, true)).empty();
+  for (int p = 0; p < 2; p++) empty |= (dispSettings.wallSource == WALL_SOURCE_FEED ? p == (logicalW() < logicalH()) : wants(p)) && wallListDir(wallDir(p, true)).empty();
   const bool due = s_replan || empty ||
                    ((!s_lastRun || dayKey(s_lastRun) != today) && tm.tm_hour >= dispSettings.dailyHour);
   if (!due || s_tries >= MAX_TRIES) return false;

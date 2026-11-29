@@ -187,6 +187,8 @@ struct NetworkSettings {
 extern char wifiSSID[33];
 extern char wifiPass[65];
 extern uint8_t brightness;
+extern bool manualNightSetting;
+void saveManualNightSetting();
 extern DisplaySettings dispSettings;
 extern NetworkSettings netSettings;
 extern BacklightSettings backlightSettings;

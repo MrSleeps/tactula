@@ -37,6 +37,14 @@ uint8_t wallSource();
 void wallSetSource(uint8_t source);
 String wallGalleryPath(bool portrait, const String& name = "");
 WallFiles wallFiles(bool portrait);
+WallFiles wallFrameFiles(bool portrait);
+// Companion usage: bit 0 dashboard, bit 1 photo frame. One JPEG per ID.
+uint8_t wallCompanionUsage(bool portrait, uint32_t id);
+bool wallSeparateFrame(bool portrait);
+uint32_t wallCompanionRoleEpoch(bool portrait);
+WallFiles wallCompanionFiles(bool portrait, uint8_t usage);
+// Sorted records (32-bit JPEG ID << 2 | usage) published only on a complete sync.
+bool wallCommitCompanionRoles(bool portrait, WallVector<uint64_t>& roles);
 WallFiles wallListDir(const char* path);
 String wallCurrent(bool portrait);
 // Name of the image actually installed in the live RGB565 buffer, not a queued selection.

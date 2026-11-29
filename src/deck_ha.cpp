@@ -517,6 +517,18 @@ void applyEvent(JsonObjectConst ev) {
     Entry* en = findEntry(kv.key().c_str());
     if (!en) continue;
     HaEntity& e = en->e;
+    const bool media = !strncmp(kv.key().c_str(), "media_player.", 13);
+    const String previousState = media ? e.state : String();
+    const String previousTitle = media ? e.mediaTitle : String();
+    const String previousArtist = media ? e.mediaArtist : String();
+    const String previousAlbum = media ? e.mediaAlbum : String();
+    const String previousSource = media ? e.mediaSource : String();
+    float previousPosition = e.mediaPosition;
+    if (media && previousState == "playing" && isfinite(previousPosition) && e.mediaPositionAt) {
+      previousPosition += (uint32_t)(millis() - e.mediaPositionAt) / 1000.0f;
+      if (isfinite(e.mediaDuration) && e.mediaDuration > 0)
+        previousPosition = std::min(previousPosition, e.mediaDuration);
+    }
     JsonObjectConst plus = kv.value()["+"];
     if (!plus.isNull()) {
       if (plus["s"].is<const char*>()) e.state = (const char*)plus["s"];
@@ -557,6 +569,30 @@ void applyEvent(JsonObjectConst ev) {
       else if (!strcmp(key, "unit_of_measurement")) e.unit = "";
       else if (!strcmp(key, "device_class")) e.deviceClass = "";
       else if (!strcmp(key, "friendly_name")) e.name = "";
+    }
+    // A state/timestamp-only pause or resume must not re-anchor an old
+    // numeric sample (often zero). Preserve the elapsed position for the
+    // same track; an explicit numeric sample or track change remains authoritative.
+    const bool pauseResume = (previousState == "playing" && e.state == "paused") ||
+                             (previousState == "paused" && e.state == "playing");
+    JsonObjectConst attrs = plus["a"];
+    bool positionSupplied = false;
+    if (media && pauseResume) {
+      for (JsonPairConst attr : attrs)
+        if (!strcmp(attr.key().c_str(), "media_position")) positionSupplied = true;
+    }
+    bool positionRemoved = false;
+    if (media && pauseResume) {
+      for (JsonVariantConst k : kv.value()["-"]["a"].as<JsonArrayConst>())
+        if (!strcmp(k | "", "media_position")) positionRemoved = true;
+    }
+    if (media && pauseResume && !positionSupplied && !positionRemoved &&
+        isfinite(previousPosition) && e.mediaTitle == previousTitle &&
+        e.mediaArtist == previousArtist && e.mediaAlbum == previousAlbum &&
+        e.mediaSource == previousSource) {
+      e.mediaPosition = previousPosition;
+      e.mediaPositionAt = millis();
+      if (!e.mediaPositionAt) e.mediaPositionAt = 1;
     }
     e.version++;
     changed = true;

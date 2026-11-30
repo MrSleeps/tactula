@@ -1322,6 +1322,109 @@ static void timerReadout() {
   setText(s_timerReadout, text);
 }
 
+// One top-layer indicator follows the active page without rebuilding page
+// snapshots every second. It is hidden while another surface owns the UI.
+static lv_obj_t* s_timerMini = nullptr;
+static lv_obj_t* s_timerMiniLabel = nullptr;
+static lv_obj_t* s_timerMiniWatch = nullptr;
+static lv_obj_t* s_timerMiniWatchParts[4] = {};
+static lv_obj_t* timerMiniWatchPart(lv_obj_t* parent, int x, int y, int w, int h) {
+  auto* part = lv_obj_create(parent);
+  lv_obj_remove_style_all(part);
+  lv_obj_remove_flag(part, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(part, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_pos(part, x, y);
+  lv_obj_set_size(part, w, h);
+  lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(part, 1, 0);
+  return part;
+}
+static void timerMiniClicked(lv_event_t*) {
+  if (!modalShown() && !s_qp.open && !s_ed.root && !sh.modalOpen &&
+      !frameActive() && getScreenState() == SCREEN_DECK &&
+      !compOwnsScreen() && compMode() == COMP_NONE &&
+      (s_countdown.state == Countdown::Running || s_countdown.state == Countdown::Paused)) {
+    lv_obj_add_flag(s_timerMini, LV_OBJ_FLAG_HIDDEN);
+    openTimerCard();
+  }
+}
+static void timerMiniSync() {
+  if (compOwnsScreen() || compMode() != COMP_NONE) return;
+  const bool active = s_countdown.state == Countdown::Running ||
+                      s_countdown.state == Countdown::Paused;
+  const bool visible = active && !modalShown() && !s_qp.open && !s_ed.root &&
+      !sh.modalOpen && !frameActive() && getScreenState() == SCREEN_DECK &&
+      !manualDisplayOff() && !nightScreenOff();
+  if (!visible) {
+    if (s_timerMini) lv_obj_add_flag(s_timerMini, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  if (!s_timerMini) {
+    s_timerMini = lv_button_create(lv_layer_top());
+    lv_obj_add_flag(s_timerMini, LV_OBJ_FLAG_FLOATING);
+    lv_obj_remove_flag(s_timerMini, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(s_timerMini, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(s_timerMini, 0, 0);
+    lv_obj_set_style_border_width(s_timerMini, 0, 0);
+    lv_obj_set_style_pad_all(s_timerMini, 0, 0);
+    s_timerMiniLabel = lv_label_create(s_timerMini);
+    lv_obj_remove_flag(s_timerMiniLabel, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_font(s_timerMiniLabel, &deck_font_14, 0);
+    // Draw the stopwatch without depending on an installed icon font.
+    s_timerMiniWatch = lv_obj_create(s_timerMini);
+    lv_obj_remove_style_all(s_timerMiniWatch);
+    lv_obj_remove_flag(s_timerMiniWatch, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_timerMiniWatch, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_timerMiniWatch, 16, 18);
+    s_timerMiniWatchParts[0] = timerMiniWatchPart(s_timerMiniWatch, 2, 4, 13, 13);
+    lv_obj_set_style_bg_opa(s_timerMiniWatchParts[0], LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_timerMiniWatchParts[0], 1, 0);
+    lv_obj_set_style_radius(s_timerMiniWatchParts[0], LV_RADIUS_CIRCLE, 0);
+    s_timerMiniWatchParts[1] = timerMiniWatchPart(s_timerMiniWatch, 6, 1, 5, 2);
+    s_timerMiniWatchParts[2] = timerMiniWatchPart(s_timerMiniWatch, 8, 7, 1, 5);
+    s_timerMiniWatchParts[3] = timerMiniWatchPart(s_timerMiniWatch, 8, 11, 3, 1);
+    lv_obj_add_event_cb(s_timerMini, timerMiniClicked, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_flag(s_timerMini, LV_OBJ_FLAG_HIDDEN);
+  }
+  const bool paused = s_countdown.state == Countdown::Paused;
+  const uint32_t secs = s_countdown.seconds(timerNow());
+  char text[32];
+  const char* symbol = paused ? LV_SYMBOL_PAUSE " " : "";
+  if (secs >= 3600)
+    snprintf(text, sizeof(text), "%s%u:%02u:%02u", symbol, (unsigned)(secs/3600),
+             (unsigned)((secs/60)%60), (unsigned)(secs%60));
+  else
+    snprintf(text, sizeof(text), "%s%02u:%02u", symbol, (unsigned)(secs/60), (unsigned)(secs%60));
+  if (strcmp(lv_label_get_text(s_timerMiniLabel), text)) lv_label_set_text(s_timerMiniLabel, text);
+  const bool hidden = lv_obj_has_flag(s_timerMini, LV_OBJ_FLAG_HIDDEN);
+  const int width = 102;
+  const int height = s_header ? HEADER_H - 4 : 32;
+  const int y = s_header ? 2 : 8;
+  if (lv_obj_get_width(s_timerMini) != width || lv_obj_get_height(s_timerMini) != height)
+    lv_obj_set_size(s_timerMini, width, height);
+  lv_obj_align(s_timerMini, LV_ALIGN_TOP_MID, 0, y);
+  lv_obj_set_style_bg_color(s_timerMini, lv_color_hex(C_PANEL), 0);
+  lv_obj_set_style_bg_opa(s_timerMini, LV_OPA_COVER, 0);
+  lv_obj_set_style_text_color(s_timerMiniLabel, lv_color_hex(paused ? C_WARN : C_TEXT), 0);
+  if (paused) {
+    lv_obj_add_flag(s_timerMiniWatch, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_center(s_timerMiniLabel);
+  } else {
+    lv_obj_remove_flag(s_timerMiniWatch, LV_OBJ_FLAG_HIDDEN);
+    const int tw = textW(text, &deck_font_14);
+    const int left = (width - 20 - tw) / 2;
+    lv_obj_align(s_timerMiniWatch, LV_ALIGN_LEFT_MID, left, 0);
+    lv_obj_align(s_timerMiniLabel, LV_ALIGN_LEFT_MID, left + 20, 0);
+    lv_obj_set_style_border_color(s_timerMiniWatchParts[0], lv_color_hex(C_TEXT), 0);
+    for (int i = 1; i < 4; ++i)
+      lv_obj_set_style_bg_color(s_timerMiniWatchParts[i], lv_color_hex(C_TEXT), 0);
+  }
+  if (hidden) {
+    lv_obj_move_foreground(s_timerMini);
+    lv_obj_remove_flag(s_timerMini, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
 enum TimerAction : intptr_t { TimerStart = 1, TimerPause, TimerCancel, TimerClose, TimerAdd,
                               TimerMinus, TimerPlus, TimerMinusSec, TimerPlusSec, TimerPreset = 100 };
 static void timerButtonEvent(lv_event_t* e) {
@@ -1446,7 +1549,7 @@ void openTimerCard() {
           readY+lineH(digits)+gap,C_DIM);
     button("Cancel",0,2,bottom-bh-gap,TimerCancel);
     button("+1 min",1,2,bottom-bh-gap,TimerAdd);
-    button("Close",0,2,bottom,TimerClose);
+    button("Minimise",0,2,bottom,TimerClose);
     button(s_countdown.state == Countdown::Paused ? "Resume" : "Pause",1,2,bottom,TimerPause,true);
   }
   setModalOpen(true);
@@ -1563,6 +1666,12 @@ void countdownTick(bool canShow) {
   }
   if (canShow && s_countdown.state == Countdown::Finished && s_notificationCard)
     closeModal(); // timer alarm takes precedence; notification remains queued
+  // Refresh an existing timer label independently of popup creation gates.
+  // The caller still invokes this on the UI task; never touch LVGL while
+  // the compositor owns the screen.
+  if (s_timerCard && !compOwnsScreen() && compMode() == COMP_NONE &&
+      s_timerCardState == s_countdown.state) timerReadout();
+  timerMiniSync();
   if (!canShow || s_companionPrompt || (modalShown() && !s_timerCard)) return;
   if (s_countdown.state == Countdown::Finished && (!s_timerCard || s_timerCardState != Countdown::Finished)) {
     if (frameActive()) frameAbort();
@@ -1571,7 +1680,6 @@ void countdownTick(bool canShow) {
     openTimerCard();
   } else if (s_timerCard) {
     if (s_timerCardState != s_countdown.state) openTimerCard();
-    else timerReadout();
   }
 }
 

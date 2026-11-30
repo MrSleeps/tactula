@@ -49,6 +49,58 @@ TileDef s_frameClockDef{};
 bool s_hasWeather = false;
 uint32_t s_weatherIconCp = 0;
 int s_clockW = 220, s_clockH = 64;
+uint8_t s_clockCorner = 0;
+uint32_t s_clockMovedAt = 0, s_clockMoveAt = 0;
+bool s_clockMoving = false, s_clockRepositioned = false;
+constexpr uint32_t CLOCK_MOVE_INTERVAL = 300000;
+constexpr uint32_t CLOCK_MOVE_FADE = 240;
+
+void clockPosition() {
+  const int x = (s_clockCorner == 1 || s_clockCorner == 2) ?
+      std::max(0, s_width - s_clockW - 12) : 12;
+  const int y = (s_clockCorner == 2 || s_clockCorner == 3) ?
+      14 : std::max(0, s_height - s_clockH - 14);
+  lv_obj_set_pos(s_clockBox, x, y);
+}
+
+// Called on the LVGL task only while the photo frame is idle.
+void clockMoveTick() {
+  if (!s_clockBox) return;
+  const uint32_t now = millis();
+  if (!presenceSettings.frameClock || !presenceSettings.frameClockMove) {
+    if (s_clockMoving || s_clockCorner) {
+      s_clockMoving = false;
+      s_clockCorner = 0;
+      clockPosition();
+      lv_obj_set_style_opa(s_clockBox, LV_OPA_COVER, 0);
+    }
+    s_clockMovedAt = now;
+    return;
+  }
+  if (!s_clockMoving) {
+    if (now - s_clockMovedAt < CLOCK_MOVE_INTERVAL) return;
+    s_clockMoving = true;
+    s_clockMoveAt = now;
+    s_clockRepositioned = false;
+  }
+  const uint32_t elapsed = now - s_clockMoveAt;
+  if (elapsed < CLOCK_MOVE_FADE) {
+    lv_obj_set_style_opa(s_clockBox, 255 - elapsed * 255 / CLOCK_MOVE_FADE, 0);
+  } else {
+    if (!s_clockRepositioned) {
+      lv_obj_set_style_opa(s_clockBox, LV_OPA_TRANSP, 0);
+      s_clockCorner = (s_clockCorner + 1) % 4;
+      clockPosition();
+      s_clockRepositioned = true;
+    }
+    const uint32_t fadeIn = std::min<uint32_t>(CLOCK_MOVE_FADE, elapsed - CLOCK_MOVE_FADE);
+    lv_obj_set_style_opa(s_clockBox, fadeIn * 255 / CLOCK_MOVE_FADE, 0);
+    if (fadeIn == CLOCK_MOVE_FADE) {
+      s_clockMoving = false;
+      s_clockMovedAt = now;
+    }
+  }
+}
 lv_image_dsc_t s_pictureDsc = {};
 lv_draw_buf_t s_clockBuf = {};
 uint32_t* s_clockPixels = nullptr;
@@ -121,7 +173,8 @@ bool requestPicture() {
   size_t index = 0;
   bool currentFound = false;
   if (s_state == FRAME_LOADING && s_name.isEmpty()) {
-    const String current = wallCurrent(s_width < s_height);
+    const String displayed = wallDisplayedName();
+    const String current = displayed.length() ? displayed : wallCurrent(s_width < s_height);
     for (size_t i = 0; i < files.size(); ++i) {
       if (files[i].name() == current) { index = i; currentFound = true; break; }
     }
@@ -411,8 +464,11 @@ void makeScreen() {
   const int minHeight = (large ? 64 : 46) + extra + detailHeight +
       (s_hasWeather ? (large ? 6 : 4) + std::max<int>(detailHeight, large ? 44 : 24) : 0) + 8;
   s_clockH = std::max<int>((large ? (s_hasWeather ? 152 : 112) : (s_hasWeather ? 100 : 76)) + extra, minHeight);
-  lv_obj_set_pos(s_clockBox, 12, s_height - s_clockH - 14);
+  s_clockCorner = 0;
+  s_clockMoving = false;
+  s_clockMovedAt = millis();
   lv_obj_set_size(s_clockBox, s_clockW, s_clockH);
+  clockPosition();
   lv_obj_set_style_bg_color(s_clockBox, lv_color_black(), 0);
   lv_obj_set_style_bg_grad_color(s_clockBox, lv_color_black(), 0);
   lv_obj_set_style_bg_opa(s_clockBox, LV_OPA_COVER, 0);
@@ -515,7 +571,7 @@ void startAnimation(FrameState state) {
   if (s_clockPixels) {
     scene.clock = s_clockPixels;
     scene.clockStride = s_clockBuf.header.stride / 4;
-    scene.clockRect = {12, (int16_t)(s_height - s_clockH - 14), (int16_t)s_clockW, (int16_t)s_clockH};
+    scene.clockRect = {(int16_t)lv_obj_get_x(s_clockBox), (int16_t)lv_obj_get_y(s_clockBox), (int16_t)s_clockW, (int16_t)s_clockH};
   }
   const uint32_t duration = state == FRAME_CHANGE ? 1000 : presenceSettings.frameAnim ?
                             frameTilesMs(s_rectCount) + FRAME_FADE_MS : 0;
@@ -594,6 +650,10 @@ void beginPhotoFade(bool shared) {
 
 // The deck may have changed while asleep: catch it up, then take the page image again.
 void wake() {
+  if (s_clockBox && s_clockMoving) {
+    s_clockMoving = false;
+    lv_obj_set_style_opa(s_clockBox, LV_OPA_COVER, 0);
+  }
   frameCatchUp();
   if (!frameActive()) return;
   lv_obj_move_foreground(s_root);  // a rebuild adds pages above it
@@ -812,6 +872,15 @@ void frameTick() {
     recordAnimation(stats, false);
     panelQuiesce();
     if (s_state == FRAME_EXIT) { frameAbort(); return; }
+    if (s_state == FRAME_ENTER) {
+      // Entry snapshots are no longer needed. Release them before preparing
+      // another shared wallpaper, especially on the 8 MiB S3.
+      free(s_page); free(s_base); free(s_rects); free(s_runs);
+      s_page = s_base = nullptr;
+      s_rects = nullptr;
+      s_runs = nullptr;
+      s_rectCount = 0;
+    }
     if (s_state == FRAME_CHANGE) {
       lv_image_cache_drop(&s_pictureDsc);
       free(s_picture);
@@ -843,8 +912,14 @@ void frameTick() {
           const uint32_t generation = wallGeneration();
           wallCommit();
           if (wallGeneration() != generation) {
+            // The old S3 entry picture is a private copy. Switch to the
+            // newly committed shared image before freeing that copy.
+            auto* oldPicture = s_picture;
+            s_picture = nullptr;
             installPicture();
-            s_nextName = wallCurrent(s_width < s_height);
+            lv_image_cache_drop(&s_pictureDsc);
+            free(oldPicture);
+            s_nextName = wallDisplayedName();
             shown();
             s_retry = 0;
             for (int i = 0; i < s_count; ++i) {
@@ -901,30 +976,28 @@ void frameTick() {
   if (!idleSleepActive()) { wake(); return; }
   updateClock(false);
   animateFrameWeather();
+  clockMoveTick();
+  if (s_clockMoving) return; // do not overlap a wallpaper crossfade
   const uint32_t now = millis();
-#if defined(BOARD_IS_JC8012P4A1C)
   if (!s_separate && themeUsesWallpaper(s_theme) && wallSharp()) {
-    // Use the existing P4 compressed-JPEG staging and pixel-buffer reuse.
-    // The separate photo decoder would need another contiguous 2 MiB block.
+    // Shared galleries use the dashboard's renderer on both S3 and P4.
+    // A pending remote download must not replace the entry image before
+    // the photo frame's own interval expires (unless Next was requested).
     const bool portrait = s_width < s_height;
     const bool safe = !touchIsDown() && compMode() == COMP_NONE && !sh.owned;
+    const uint32_t rotationNow = millis();
+    const uint32_t interval = std::max<uint32_t>(1, presenceSettings.frameEvery) * 60000UL;
+    if (!s_nextNow && rotationNow - s_changed < interval) return;
     if (wallPoll(s_width, s_height, true, safe, false)) {
       beginPhotoFade(true);
       return;
     }
-    // Use a fresh timestamp for the rotation interval.
-    const uint32_t rotationNow = millis();
-    const uint32_t interval = std::max<uint32_t>(1, presenceSettings.frameEvery) * 60000UL;
-    if (safe && (s_nextNow || rotationNow - s_changed >= interval) &&
-        (!s_retry || rotationNow - s_retry >= 30000)) {
+    if (safe && (!s_retry || rotationNow - s_retry >= 30000)) {
       s_retry = rotationNow;
-      if (wallFiles(portrait).size() > 1 && wallNext(portrait)) {
-        s_nextNow = false;
-      }
+      if (wallFiles(portrait).size() > 1) wallNext(portrait);
     }
     return;
   }
-#endif
   if (now - s_galleryCheck >= 5000) {
     s_galleryCheck = now;
     if (wallFrameFiles(s_width < s_height).empty()) {

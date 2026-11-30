@@ -37,6 +37,7 @@
 #include "crash_log.h"
 #include <LittleFS.h>
 #include "web_pool.h"
+#include <errno.h>
 #include <ArduinoJson.h>
 #include <Update.h>
 #include <esp_task_wdt.h>
@@ -70,19 +71,26 @@ static String otaError = "";
 // ---------------------------------------------------------------------------
 static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len) {
   p4Trace::HttpScope trace(p4Trace::HttpPhase::Write);
-  unsigned long lastProgress = millis();
-  while (len > 0 && client.connected()) {
-    size_t sent = client.write(data, len);
+  // NetworkClient::write can retry internally for seconds on a stalled
+  // peer. The portal shares the UI task, so use a nonblocking socket send
+  // and abort a stalled transfer rather than freezing the touchscreen.
+  const int fd = client.fd();
+  if (fd < 0) return false;
+  const uint32_t started = millis();
+  while (len > 0) {
+    const int sent = lwip_send(fd, data, len, MSG_DONTWAIT);
     if (sent > 0) {
       data += sent;
       len -= sent;
-      lastProgress = millis();
+    } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+      return false;
     } else {
-      if (millis() - lastProgress > 4000) return false;
+      if (millis() - started >= 100) return false;
       delay(1);
     }
+    if (len && millis() - started >= 100) return false;
   }
-  return len == 0;
+  return true;
 }
 
 static void streamAsset(const void* data, size_t len, const char* contentType,
@@ -182,6 +190,7 @@ static void presenceJson(JsonObject out) {
   out["frameWeatherTemperature"] = presenceSettings.frameWeatherTemperature;
   out["frameClockBackground"] = presenceSettings.frameClockBackground;
   out["frameAnim"] = presenceSettings.frameAnim;
+  out["frameClockMove"] = presenceSettings.frameClockMove;
   out["mediaKeepAwake"] = presenceSettings.mediaKeepAwake;
   out["notifyEnabled"] = presenceSettings.notifyEnabled;
   out["notifyPersistent"] = presenceSettings.notifyPersistent;
@@ -779,6 +788,7 @@ static void handleConfigImport() {
       READ_INT(presence, "frameWeatherTemperature", 0, 2, nextPresence.frameWeatherTemperature, uint8_t);
     if (!presence["frameClockBackground"].isNull()) READ_BOOL(presence, "frameClockBackground", nextPresence.frameClockBackground);
     if (!presence["frameAnim"].isNull()) READ_BOOL(presence, "frameAnim", nextPresence.frameAnim);
+    if (!presence["frameClockMove"].isNull()) READ_BOOL(presence, "frameClockMove", nextPresence.frameClockMove);
     if (!presence["mediaKeepAwake"].isNull()) READ_BOOL(presence, "mediaKeepAwake", nextPresence.mediaKeepAwake);
     if (!presence["notifyEnabled"].isNull()) READ_BOOL(presence, "notifyEnabled", nextPresence.notifyEnabled);
     if (!presence["notifyPersistent"].isNull()) READ_BOOL(presence, "notifyPersistent", nextPresence.notifyPersistent);
@@ -936,6 +946,7 @@ static void handleSaveLight() {
   }
   nextPresence.frameClockBackground = server.hasArg("frameClockBackground");
   nextPresence.frameAnim = server.hasArg("frameAnim");
+  nextPresence.frameClockMove = server.hasArg("frameClockMove");
   nextPresence.mediaKeepAwake = server.hasArg("mediaKeepAwake");
   nextPresence.notifyEnabled = presenceSettings.notifyEnabled;
   nextPresence.notifyPersistent = presenceSettings.notifyPersistent;
@@ -3280,6 +3291,7 @@ static const char* traceHttpMethod(HTTPMethod method) {
 }
 static void tracedHttpHandler(const char* path, HTTPMethod method,
                               const WebServer::THandlerFunction& handler) {
+  const uint32_t started = millis();
   bool allowed;
   {
     p4Trace::HttpScope trace(p4Trace::HttpPhase::Auth, path, traceHttpMethod(method));
@@ -3289,6 +3301,10 @@ static void tracedHttpHandler(const char* path, HTTPMethod method,
     p4Trace::HttpScope trace(p4Trace::HttpPhase::Handler, path, traceHttpMethod(method));
     handler();
   }
+  const uint32_t elapsed = millis() - started;
+  if (debugLogActive() && elapsed >= 250)
+    debugSerial.printf("Web: slow %s %s took %lu ms\n",
+                       traceHttpMethod(method), path, (unsigned long)elapsed);
 }
 static void authOn(const char* path, HTTPMethod method,
                    WebServer::THandlerFunction handler) {
@@ -3603,7 +3619,11 @@ void initWebServer() {
 void handleWebServer() {
   {
     p4Trace::HttpScope trace(p4Trace::HttpPhase::Client);
+    const uint32_t started = millis();
     server.handleClient();
+    const uint32_t elapsed = millis() - started;
+    if (debugLogActive() && elapsed >= 250)
+      debugSerial.printf("Web: handleClient took %lu ms\n", (unsigned long)elapsed);
   }
   p4Trace::HttpScope cleanup(p4Trace::HttpPhase::Cleanup);
   // Parsing can fail after a file ends without calling the finish handler.

@@ -311,6 +311,7 @@ void loadSettings() {
   presenceSettings.frameWeatherTemperature = min<uint8_t>(prefs.getUChar("pfweathertemp", 0), 2);
   presenceSettings.frameClockBackground = prefs.getBool("pfclockbg", true);
   presenceSettings.frameAnim = prefs.getBool("pfanim", true);
+  presenceSettings.frameClockMove = prefs.getBool("pfclockmove", true);
   presenceSettings.mediaKeepAwake = prefs.getBool("mediaawake", false);
   presenceSettings.notifyEnabled = prefs.getBool("nt_enabled", true);
   presenceSettings.notifyPersistent = prefs.getBool("nt_persist", false);
@@ -430,6 +431,7 @@ void saveSettings() {
   prefs.putUChar("pfweathertemp", presenceSettings.frameWeatherTemperature);
   prefs.putBool("pfclockbg", presenceSettings.frameClockBackground);
   prefs.putBool("pfanim", presenceSettings.frameAnim);
+  prefs.putBool("pfclockmove", presenceSettings.frameClockMove);
   prefs.putBool("mediaawake", presenceSettings.mediaKeepAwake);
   prefs.putBool("nt_enabled", presenceSettings.notifyEnabled);
   prefs.putBool("nt_persist", presenceSettings.notifyPersistent);

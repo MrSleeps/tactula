@@ -1043,6 +1043,7 @@
     setVal("frameWeatherTemperature", String(p.frameWeatherTemperature || 0));
     setCheck("frameClockBackground", p.frameClockBackground !== false);
     setCheck("frameAnim", p.frameAnim !== false);
+    setCheck("frameClockMove", p.frameClockMove !== false);
     setCheck("mediaKeepAwake", p.mediaKeepAwake === true);
     setCheck("notifyEnabled", p.notifyEnabled !== false);
     setVal("notifyMode", p.notifyPersistent === true ? "persistent" : "auto");

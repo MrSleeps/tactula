@@ -85,6 +85,7 @@ struct PresenceSettings {
   uint8_t frameWeatherTemperature = 0; // 0 inherit (actual for explicit source), 1 actual, 2 feels-like
   bool frameClockBackground = true;
   bool frameAnim = true;
+  bool frameClockMove = true;
   bool mediaKeepAwake = false;
   bool notifyEnabled = true;
   bool notifyPersistent = false;

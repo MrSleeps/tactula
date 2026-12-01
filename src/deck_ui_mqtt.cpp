@@ -48,6 +48,97 @@ String messageText(const String& payload) {
 }
 }  // namespace
 
+bool deckReceiveNotification(const String& payload, String& error) {
+  using namespace deckui;
+  if (!presenceSettings.notifyEnabled) { error = "Notifications disabled"; return false; }
+  if (payload.length() > 600) { error = "Payload exceeds 600 bytes"; return false; }
+  String raw = payload; raw.trim();
+  if (!raw.length()) { error = "Empty notification"; return false; }
+  NotificationOptions opts;
+  opts.style = presenceSettings.notifyStyle;
+  opts.seconds = presenceSettings.notifySeconds;
+  opts.wake = presenceSettings.notifyWake;
+  String id, title = "Notification", message, severity = "info";
+  bool persistent = presenceSettings.notifyPersistent;
+  if (raw[0] == '{') {
+    JsonDocument doc(psramJson());
+    if (deserializeJson(doc, raw) || !doc.is<JsonObject>()) { error = "Invalid JSON"; return false; }
+    for (const char* key : {"id", "title", "message", "severity", "action", "style", "look", "icon", "color", "sound", "player"}) {
+      if (!doc[key].isNull() && !doc[key].is<const char*>()) { error = String("Invalid ") + key; return false; }
+    }
+    id = doc["id"] | "";
+    if (id.length() > 48) { error = "ID exceeds 48 bytes"; return false; }
+    const String action = doc["action"] | "";
+    if (action == "dismiss" && id.length()) { notificationDismiss(id); return true; }
+    if (action.length() && action != "show") { error = "Invalid action"; return false; }
+    if (!doc["message"].is<const char*>()) { error = "Message required"; return false; }
+    for (const char* key : {"persistent", "silent", "wake"}) {
+      if (!doc[key].isNull() && !doc[key].is<bool>()) { error = String("Invalid ") + key; return false; }
+    }
+    title = messageText(String(doc["title"] | "Notification").substring(0, 64));
+    message = messageText(doc["message"].as<String>());
+    severity = doc["severity"] | "info";
+    if (severity != "success" && severity != "warning" && severity != "error") severity = "info";
+    persistent = doc["persistent"] | persistent;
+    opts.silent = doc["silent"] | false;
+    opts.wake = doc["wake"] | opts.wake;
+    const String style = doc["style"] | (doc["look"] | "");
+    if (style.length()) {
+      if (style == "sheet") opts.style = 0;
+      else if (style == "banner") opts.style = 1;
+      else if (style == "fullscreen" || style == "full") opts.style = 2;
+      else if (style == "toast") opts.style = 3;
+      else { error = "Invalid style"; return false; }
+    }
+    if (!doc["timeout"].isNull()) {
+      if (!doc["timeout"].is<int>() || doc["timeout"].as<int>() < 0 || doc["timeout"].as<int>() > 120 ||
+          (doc["timeout"].as<int>() > 0 && doc["timeout"].as<int>() < 3)) {
+        error = "Timeout must be 0 or 3..120 seconds"; return false;
+      }
+      const int timeout = doc["timeout"].as<int>();
+      if (!timeout) persistent = true;
+      else { opts.seconds = timeout; if (doc["persistent"].isNull()) persistent = false; }
+    }
+    opts.sound = doc["sound"] | "";
+    opts.player = doc["player"] | "";
+    const bool remoteSound = opts.sound.startsWith("media-source://") || opts.sound.startsWith("http://") || opts.sound.startsWith("https://");
+    if (opts.sound.length() > 512 || (opts.sound.length() && !remoteSound && !audioRemoteName(opts.sound))) {
+      error = "Invalid sound"; return false;
+    }
+    for (size_t k=0; k<opts.sound.length(); ++k)
+      if ((uint8_t)opts.sound[k] < 32 || opts.sound[k] == 127) { error = "Invalid sound"; return false; }
+    if (opts.player.length()) {
+      if (!opts.player.startsWith("media_player.") || opts.player.length() <= 13 || opts.player.length() > 80) { error = "Invalid player"; return false; }
+      for (size_t k=13; k<opts.player.length(); ++k) {
+        const char ch=opts.player[k];
+        if (!(ch=='_' || (ch>='a' && ch<='z') || (ch>='0' && ch<='9'))) { error = "Invalid player"; return false; }
+      }
+    }
+    opts.icon = doc["icon"] | "";
+    if (opts.icon.length() > 64) { error = "Icon exceeds 64 bytes"; return false; }
+    const String colour = doc["color"] | "";
+    if (colour.length()) {
+      if (colour.length() != 7 || colour[0] != '#') { error = "Color must be #RRGGBB"; return false; }
+      uint32_t rgb = 0;
+      for (int i = 1; i < 7; ++i) {
+        const char c = colour[i];
+        const int digit = c >= '0' && c <= '9' ? c-'0' : c >= 'a' && c <= 'f' ? c-'a'+10 : c >= 'A' && c <= 'F' ? c-'A'+10 : -1;
+        if (digit < 0) { error = "Color must be #RRGGBB"; return false; }
+        rgb = (rgb << 4) | digit;
+      }
+      opts.color = rgb;
+    }
+  } else message = messageText(raw);
+  message.trim();
+  if (!message.length()) { error = "Empty message"; return false; }
+  // A persistent toast would have no obvious lifetime; use a dismissible banner.
+  if (persistent && opts.style == 3) opts.style = 1;
+  if (!notificationReceive(id, title, message, severity, persistent, opts)) {
+    error = "Notification queue full"; return false;
+  }
+  return true;
+}
+
 bool mqttUiReady() { return deckui::s_disp && !deck::compOwnsScreen(); }
 
 void mqttUiSnapshot(MqttSnapshot& out) {
@@ -103,37 +194,9 @@ void mqttUiCommand(MqttObject object, const String& payload) {
     qpSyncValues();
     saveSettings();
   } else if (object == MQ_MESSAGE) {
-    debugSerial.printf("Notification: received %u bytes\n", (unsigned)payload.length());
-    if (!presenceSettings.notifyEnabled) {
-      debugSerial.println("Notification: disabled in settings"); return;
-    }
-    String raw = payload; raw.trim();
-    if (!raw.length()) return;
-    if (raw[0] == '{') {
-      JsonDocument doc(psramJson());
-      if (deserializeJson(doc, raw) || !doc.is<JsonObject>()) {
-        debugSerial.println("Notification: invalid JSON"); return;
-      }
-      const String id = doc["id"] | "";
-      if (id.length() > 48) return;
-      const String action = doc["action"] | "";
-      if (action == "dismiss") {
-        if (id.length()) notificationDismiss(id);
-        return;
-      }
-      if (action.length() && action != "show") return;
-      if (!doc["message"].is<const char*>()) return;
-      if (!doc["persistent"].isNull() && !doc["persistent"].is<bool>()) return;
-      String title = doc["title"] | "Notification";
-      title = messageText(title.substring(0, 64));
-      String message = messageText(doc["message"].as<String>());
-      if (!message.length()) return;
-      String severity = doc["severity"] | "info";
-      if (severity != "success" && severity != "warning" && severity != "error") severity = "info";
-      notificationReceive(id, title, message, severity, doc["persistent"] | presenceSettings.notifyPersistent);
-    } else {
-      notificationReceive("", "Notification", messageText(raw), "info", presenceSettings.notifyPersistent);
-    }
+    String error;
+    if (!deckReceiveNotification(payload, error))
+      debugSerial.printf("Notification: %s\n", error.c_str());
   } else if (object == MQ_SCREEN || object == MQ_LED) {
     JsonDocument doc(psramJson());
     if (deserializeJson(doc, payload) || !doc.is<JsonObject>()) return;

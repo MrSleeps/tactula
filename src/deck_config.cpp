@@ -246,6 +246,24 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
     return false;
   }
   cfg.theme = (const char*)(doc["theme"] | "midnight");
+  // Use a dedicated key; older layouts may already use "navigation" for
+  // unrelated settings. Missing or non-object legacy values are not errors.
+  JsonObjectConst navigation = doc["pageReturn"].as<JsonObjectConst>();
+  if (navigation.isNull())
+    navigation = doc["navigation"].as<JsonObjectConst>();
+  if (!navigation["returnPage"].isNull() && !navigation["returnPage"].is<const char*>()) {
+    if (err) *err = "pageReturn.returnPage must be a page ID";
+    return false;
+  }
+  if (!navigation["returnMinutes"].isNull() &&
+      (!navigation["returnMinutes"].is<int>() || navigation["returnMinutes"].as<int>() < 0 ||
+       navigation["returnMinutes"].as<int>() > 1440)) {
+    if (err) *err = "pageReturn.returnMinutes must be 0..1440";
+    return false;
+  }
+  cfg.returnMinutes = navigation["returnMinutes"] | 0;
+  cfg.returnPage = (const char*)(navigation["returnPage"] | "");
+
   cfg.ledEntity = (const char*)(doc["led"]["entity"] | "");
   if (cfg.ledEntity.length() && !cfg.ledEntity.startsWith("input_boolean.") &&
       !cfg.ledEntity.startsWith("input_number.") && !cfg.ledEntity.startsWith("light.")) {
@@ -283,7 +301,12 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
     if (!strcmp(type, "metrics")) continue;  // Legacy PC-monitor pages.
     if (!p.id.length()) p.id = "page" + String(cfg.pages.size() + 1);
     if (!parseWhen(pv["when"], p.when, err, "page '" + p.id + "'")) return false;
-    p.autoShow = p.when.kind != WHEN_ALWAYS && (pv["auto"] | false);
+    if (!pv["buttonOnly"].isNull() && !pv["buttonOnly"].is<bool>()) {
+      if (err) *err = "buttonOnly must be a boolean";
+      return false;
+    }
+    p.buttonOnly = pv["buttonOnly"] | false;
+    p.autoShow = !p.buttonOnly && p.when.kind != WHEN_ALWAYS && (pv["auto"] | false);
     parseGrid(pv["layouts"]["landscape"], p.cols[ORIENT_LANDSCAPE], p.rows[ORIENT_LANDSCAPE]);
     parseGrid(pv["layouts"]["portrait"], p.cols[ORIENT_PORTRAIT], p.rows[ORIENT_PORTRAIT]);
     for (JsonVariantConst lv : pv["layers"].as<JsonArrayConst>()) {
@@ -736,6 +759,16 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
 #endif
   if (cfg.pages.empty()) {
     if (err) *err = "no pages";
+    return false;
+  }
+  bool hasHidden = false, hasNormalHome = false;
+  for (const auto& page : cfg.pages) {
+    hasHidden |= page.buttonOnly;
+    hasNormalHome |= !page.buttonOnly && page.when.kind == WHEN_ALWAYS &&
+        page.id != "office_printer" && page.id != "office_ams";
+  }
+  if (hasHidden && !hasNormalHome) {
+    if (err) *err = "Keep at least one always-visible normal page for button-only navigation";
     return false;
   }
   out = cfg;

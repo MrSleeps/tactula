@@ -123,6 +123,12 @@ On the **Screen & light** page, the Sleep card sets the time without touch and w
 - A touch always wakes it; that first touch does nothing else. With a night brightness of 0 a touch lights the screen at 10% until a minute after the last touch.
 - **Night wake brightness** (off by default): during the night schedule, presence lights the screen at its own level, held for the sleep time after presence ends. Manual night from the quick panel is not affected. While it is lit this way, the quick panel's Screen slider sets the night wake level.
 
+## Navigation
+
+In **Pages & tiles**, set **Automatic page return (minutes)** to a value from 1 to 1440 (0 disables it) and select a destination page. The device waits for touch inactivity and time since the last page change, and does not interrupt active dialogs, the photo frame or automatic conditional pages. A missing or unavailable destination falls back to the first available ordinary page. Settings are stored in the saved deck layout and configuration backups.
+
+Set **Page navigation** to **Only when opened by a navigation button** to create a subpage. Add a navigation tile on another page targeting it. The subpage is omitted from normal swipes until opened; while open it occupies a temporary column at the end of the page list, with page dots hidden. Swipe toward the preceding column, use a navigation tile or double-tap empty space to leave. Saving the deck closes an open subpage. Existing entity visibility conditions still apply. Keep at least one always-visible normal page. Button-only pages cannot automatically open from a condition.
+
 ## Wallpapers and microSD
 
 From v2.0.0-beta.4, choose Tactula Companion as a picture source to synchronise galleries from Home Assistant. See [Companion setup](docs/COMPANION.md) for pairing and assignment. On microSD, a gallery can supply dashboard wallpapers, photo frame images or both. Internal flash retains its own storage limits. See [Photo frame](docs/PHOTO_FRAME.md) for the inactivity and clock settings.

@@ -213,6 +213,7 @@ struct PageDef {
   String id, name;
   String group;  // adjacent pages with the same group form one column
   WhenDef when;
+  bool buttonOnly = false; // only built while explicitly opened
   bool autoShow = false;  // "auto": slide here when it appears, back when it goes
   bool shown = true;      // runtime, as for tiles
   uint8_t cols[2] = {4, 3};
@@ -224,6 +225,8 @@ struct PageDef {
 struct DeckConfig {
   uint8_t schema = 1;
   String theme;
+  uint16_t returnMinutes = 0; // zero disables automatic return
+  String returnPage; // empty means first available normal page
   String ledEntity;  // HA entity the LED's day level follows, empty = none
   std::vector<PageDef> pages;
 };

@@ -456,8 +456,10 @@
     }
     if (name !== "hardware") stopLedPreview();
     // Entity suggestions load only when the user focuses a relevant input.
-    if (name === "hardware") loadAudio();
+    if (name === "sounds") { loadAudio(); if (timerCompanionPaired) loadTimerSounds(); }
+    if (name === "notifications") { loadAudio(); if (timerCompanionPaired) loadTimerSounds(); }
     if (name === "clock") {
+      loadAudio();
       if (timerCompanionPaired) loadTimerSounds();
       if (!$("timerLocalRow").classList.contains("hidden")) loadTimerLocalSounds();
     }
@@ -630,14 +632,16 @@
   function updateTimerCompanion(paired) {
     const changed = timerCompanionPaired !== paired;
     timerCompanionPaired = paired;
+    $("companionAudioLibrary").classList.toggle("hidden", !paired);
     $("timerCompanionField").classList.toggle("hidden", !paired || !$("timerRemote").checked);
     if (!paired && changed) {
       ++timerSoundEpoch;
       timerSounds = [];
+      renderCompanionAudio();
       $("timerSoundChoice").replaceChildren(new Option("Custom URL / current sound", ""));
       $("timerSoundStatus").textContent = "";
     }
-    if (changed && paired && document.querySelector(".page.active")?.dataset.page === "clock")
+    if (changed && paired && ["clock","sounds","notifications"].includes(document.querySelector(".page.active")?.dataset.page))
       loadTimerSounds();
   }
   $("timerRemote").addEventListener("change", () => {
@@ -645,11 +649,12 @@
     if (timerCompanionPaired && $("timerRemote").checked) loadTimerSounds();
   });
   async function loadTimerSounds() {
-    if (!timerCompanionPaired || !$("timerRemote").checked || timerSoundBusy) return;
+    if (!timerCompanionPaired || timerSoundBusy) return;
     const epoch = timerSoundEpoch;
     const button = $("timerSoundRefresh"), status = $("timerSoundStatus"), choice = $("timerSoundChoice");
     timerSoundBusy = true;
     button.disabled = true; status.textContent = "Loading Companion sounds...";
+    $("companionAudioStatus").textContent = status.textContent;
     try {
       const result = [];
       for (let page = 0; page < 9; page++) {
@@ -664,20 +669,35 @@
         if (!data.more) break;
       }
       timerSounds = result;
+      renderCompanionAudio();
       choice.replaceChildren(new Option("Custom URL / current sound", ""));
       for (const sound of result) choice.add(new Option(sound.name + " · " + sound.format + (sound.duration_ms ? " · " + (sound.duration_ms/1000).toFixed(2) + " s" : ""), sound.url));
       choice.value = result.some(x => x.url === $("timerMedia").value) ? $("timerMedia").value : "";
       status.textContent = result.length ? result.length + " sounds available" : "No sounds uploaded yet";
+      $("companionAudioStatus").textContent = status.textContent;
     } catch (e) {
-      if (epoch === timerSoundEpoch) status.textContent = e.message + " You can still enter a custom URL.";
+      if (epoch === timerSoundEpoch) { status.textContent = e.message + " You can still enter a custom URL."; $("companionAudioStatus").textContent = status.textContent; }
     } finally {
       timerSoundBusy = false;
       button.disabled = false;
       if (epoch !== timerSoundEpoch && timerCompanionPaired &&
-          document.querySelector(".page.active")?.dataset.page === "clock") loadTimerSounds();
+          ["clock","sounds","notifications"].includes(document.querySelector(".page.active")?.dataset.page)) loadTimerSounds();
     }
   }
   $("timerSoundRefresh").addEventListener("click", loadTimerSounds);
+  $("companionAudioRefresh").addEventListener("click", async () => {
+    try { await getJson("/api/companion/sounds/refresh", {method:"POST"}); } catch (e) { showToast(e.message, true); }
+    loadTimerSounds();
+  });
+  function renderCompanionAudio() {
+    $("companionAudioFiles").innerHTML = timerSounds.map(item =>
+      '<div class="audio-file"><span class="audio-file-name"><b>' + esc(item.name) +
+      '</b><small>' + esc(item.alias || item.format || "") + '</small></span>' +
+      '<button type="button" class="btn" data-audio-remote="' + esc(item.url) + '">Play via HA</button></div>').join("");
+    $("audioRemoteFiles").replaceChildren(
+      ...audioFiles.filter(f => !f.error).map(f => new Option(f.name, f.name)),
+      ...timerSounds.map(f => new Option("Companion: " + f.name, f.url)));
+  }
   $("timerSoundChoice").addEventListener("change", () => {
     const item = timerSounds.find(x => x.url === $("timerSoundChoice").value);
     if (!item) return;
@@ -767,7 +787,7 @@
   });
   ["ledBrightness", "ledPin"].forEach((id) => $(id).addEventListener("input", queueLedPreview));
 
-  // Speaker (Hardware page): sound pickers, Test buttons, WAV files.
+  // Speaker (Sounds page): sound pickers, Test buttons, WAV files.
   function updateTimerLocalFields() {
     $("timerLocalFileField").classList.toggle("hidden", $("timerLocalRow").classList.contains("hidden") || !$("timerLocal").checked);
   }
@@ -790,6 +810,7 @@
   });
   $("timerLocalPick").addEventListener("click", () => $("timerLocalUpload").click());
   $("timerLocalTest").addEventListener("click", () => audioTest("timer", $("timerLocalFile").value));
+  $("notifyLocalTest").addEventListener("click", () => audioTest("timer", $("notifyLocalFile").value));
   $("timerLocalUpload").addEventListener("change", async e => {
     e.stopPropagation();
     const file = e.target.files[0]; e.target.value = "";
@@ -805,7 +826,7 @@
     } catch (err) { showToast(err.message,true); }
     finally { button.disabled = false; }
   });
-  const AUDIO_PICKS = [];
+  const AUDIO_PICKS = ["notifyLocalFile"];
   let audioFiles = [];
   function updateAudioFields() {
     $("audioFields").classList.toggle("hidden", !$("audioEnabled").checked);
@@ -845,7 +866,9 @@
               "</b><small>" +
               esc(audioFileText(f)) +
               '</small></span><span class="audio-file-btns">' +
-              (f.error ? "" : '<button type="button" class="btn" data-audio-play="' + esc(f.name) + '">Play</button>') +
+              (f.error ? "" :
+                (!String(config?.board || "").includes("jc8012p4a1c") ? '<button type="button" class="btn" data-audio-play="' + esc(f.name) + '">Local</button>' : "") +
+                '<button type="button" class="btn" data-audio-remote="' + esc(f.name) + '">Play via HA</button>') +
               '<button type="button" class="btn" data-audio-del="' +
               esc(f.name) +
               '">Delete</button></span></div>',
@@ -858,6 +881,8 @@
       const d = await getJson("/api/audio?t=" + Date.now());
       audioFiles = d.files || [];
       renderAudioFiles();
+      if (timerCompanionPaired && !timerSounds.length && Array.isArray(d.companion)) timerSounds = d.companion;
+      renderCompanionAudio();
       const was = populating;
       populating = true;
       fillAudioPicks(values || audioPickValues());
@@ -876,18 +901,21 @@
     const fd = new URLSearchParams({ kind: kind, vol: $("audioVolume").value });
     if (file) fd.append("file", file);
     try {
-      await getJson("/api/audio/test", { method: "POST", body: fd });
+      const result = await getJson("/api/audio/test", { method: "POST", body: fd });
+      if (kind === "remote") showToast(result.message || "Remote playback requested.", false);
     } catch (e) {
       showToast(e.message, true);
     }
   }
   document.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-audio-test],[data-audio-play],[data-audio-del]");
+    const t = e.target.closest("[data-audio-test],[data-audio-play],[data-audio-remote],[data-audio-del]");
     if (!t) return;
     if (t.dataset.audioTest) {
       const k = t.dataset.audioTest,
         pick = null;
       audioTest(k, pick ? $(pick).value : "");
+    } else if (t.dataset.audioRemote) {
+      audioTest("remote", t.dataset.audioRemote);
     } else if (t.dataset.audioPlay) {
       audioTest("click", t.dataset.audioPlay);
     } else {
@@ -1025,6 +1053,8 @@
     setVal("audioVolume", au.volume == null ? 70 : au.volume);
     setCheck("audioNight", au.nightMute !== false);
     setCheck("audioClick", au.click);
+    setCheck("audioRemoteEnabled", au.remoteEnabled !== false);
+    setVal("audioDefaultPlayer", au.defaultPlayer || "");
 
     updateAudioFields();
     $("audioState").textContent = au.enabled ? "on" : "disabled";
@@ -1051,6 +1081,23 @@
     setCheck("notifyWake", p.notifyWake !== false);
     setCheck("notifyQuiet", p.notifyQuiet !== false);
     setCheck("notifySound", p.notifySound === true);
+    setVal("notifyStyle", String(p.notifyStyle ?? 0));
+    setCheck("notifyLocal", p.notifyLocal !== false);
+    setCheck("notifyRemote", p.notifyRemote === true);
+    setVal("notifyPlayer", p.notifyPlayer || "");
+    $("notifyPlayer").placeholder = au.defaultPlayer || "Use default from Audio";
+    setVal("notifyMedia", p.notifyMedia || "");
+    const notifyFile = p.notifyLocalFile || "";
+    const notifySelect = $("notifyLocalFile");
+    if (notifyFile && !Array.from(notifySelect.options).some(o => o.value === notifyFile))
+      notifySelect.add(new Option(notifyFile, notifyFile));
+    notifySelect.value = notifyFile;
+    const noSpeaker = String(c.board || "").includes("jc8012p4a1c");
+    $("audioCard").classList.toggle("hidden", noSpeaker);
+    $("soundLibrary").classList.remove("hidden");
+    $("notifyLocalRow").classList.toggle("hidden", noSpeaker);
+    $("notifyLocalFileField").classList.toggle("hidden", noSpeaker);
+
     setCheck("timerLocal", p.timerLocal !== false);
     setCheck("timerRemote", p.timerRemote === true);
     updateTimerCompanion(timerCompanionPaired);
@@ -1058,6 +1105,7 @@
     setVal("timerDurationMs", p.timerDurationMs || 0);
     setCheck("timerQuiet", p.timerQuiet === true);
     setVal("timerPlayer", p.timerPlayer || "");
+    $("timerPlayer").placeholder = au.defaultPlayer || "Use default from Audio";
     setVal("timerMedia", p.timerMedia || "");
     $("timerSoundChoice").value = timerSounds.some(x => x.url === $("timerMedia").value) ? $("timerMedia").value : "";
     $("timerLocalRow").classList.toggle("hidden", String(c.board || "").includes("jc8012p4a1c"));

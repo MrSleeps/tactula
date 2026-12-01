@@ -47,7 +47,8 @@ static Countdown s_countdown;
 struct DeckNotification {
   String id, title, message, severity;
   bool persistent = false, sounded = false, wakeTried = false;
-  uint32_t seq = 0;
+  uint32_t seq = 0, remainingMs = 0;
+  NotificationOptions options;
 };
 static constexpr size_t NOTIFY_LIMIT = 8, NOTIFY_HISTORY_LIMIT = 8;
 static std::vector<DeckNotification> s_notifications, s_notificationHistory;
@@ -717,6 +718,13 @@ void refreshWeatherCards(const HaEntity* e) {
 }
 
 void closeModal() {
+  if (s_notificationCard && !s_notificationHistoryCard && !s_notifications.empty()) {
+    auto& n = s_notifications.front();
+    if (n.seq == s_notifyVisibleSeq && !n.persistent) {
+      const uint32_t elapsed = millis() - s_notifyOpened;
+      n.remainingMs = elapsed >= n.remainingMs ? 0 : n.remainingMs - elapsed;
+    }
+  }
   s_notificationCard = s_notificationHistoryCard = false;
   s_notifyProgress = nullptr;
   s_notifyVisibleSeq = s_notifyOpened = 0;
@@ -735,7 +743,7 @@ void closeModal() {
   }
   climateClose();
   resetHaMediaSheet();
-  if (s_modalCard) lv_obj_delete(s_modalCard);
+  if (s_modalCard) { lv_anim_delete(s_modalCard, nullptr); lv_obj_delete(s_modalCard); }
   if (s_modalScrim) lv_obj_delete(s_modalScrim);
   if (s_modalUnder) lv_obj_delete(s_modalUnder);
   s_modalCard = s_modalScrim = s_modalUnder = nullptr;
@@ -785,15 +793,16 @@ static void archiveNotification(const DeckNotification& n) {
   s_notificationHistory.push_back(n);
 }
 
-void notificationReceive(const String& id, const String& title, const String& message,
-                         const String& severity, bool persistent) {
+bool notificationReceive(const String& id, const String& title, const String& message,
+                         const String& severity, bool persistent, const NotificationOptions& options) {
   DeckNotification n;
   n.id = id; n.title = title; n.message = message; n.severity = severity;
   n.persistent = persistent; n.seq = ++s_notifySeq;
+  n.options = options; n.remainingMs = uint32_t(options.seconds) * 1000;
   if (!id.isEmpty()) {
     for (auto& old : s_notifications) {
       if (old.id != id) continue;
-      old = n; debugSerial.println("Notification: updated pending message"); return;
+      old = n; debugSerial.println("Notification: updated pending message"); return true;
     }
   }
   if (s_notifications.size() >= NOTIFY_LIMIT) {
@@ -801,13 +810,14 @@ void notificationReceive(const String& id, const String& title, const String& me
     auto it = std::find_if(s_notifications.begin() + 1, s_notifications.end(),
                            [](const DeckNotification& item) { return !item.persistent; });
     if (it == s_notifications.end()) {
-      debugSerial.println("Notification: queue full; incoming message dropped"); return;
+      debugSerial.println("Notification: queue full; incoming message dropped"); return false;
     }
     archiveNotification(*it);
     s_notifications.erase(it);
   }
   s_notifications.push_back(n);
   debugSerial.printf("Notification: queued (%u pending)\n", (unsigned)s_notifications.size());
+  return true;
 }
 
 void notificationDismiss(const String& id) {
@@ -829,16 +839,33 @@ static void dismissNotification(lv_event_t*) {
 static void notificationSound(DeckNotification& n) {
   if (n.sounded) return;
   n.sounded = true;
-  if (!presenceSettings.notifySound || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+  if (n.options.silent || !presenceSettings.notifySound || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+  const bool custom = n.options.sound.length() != 0;
+  const bool remote = n.options.sound.startsWith("media-source://") || n.options.sound.startsWith("http://") || n.options.sound.startsWith("https://");
 #if !defined(BOARD_IS_JC8012P4A1C)
-  if (presenceSettings.timerLocal) audioTimerDing(presenceSettings.timerLocalFile);
+  if (presenceSettings.notifyLocal && (!custom || !remote) && !n.options.player.length() &&
+      !(audioSettings.nightMute && nightBrightnessActive())) {
+    const String file = custom ? n.options.sound : presenceSettings.notifyLocalFile;
+    if (file.length()) {
+      uint32_t rate, ms; uint8_t channels; String err;
+      if (audioProbe(file, rate, channels, ms, err)) audioTimerDing(file);
+      else debugSerial.printf("Notification: sound unavailable: %s\n", err.c_str());
+    } else audioTimerDing();
+  }
 #endif
-  if (presenceSettings.timerRemote && presenceSettings.timerPlayer.length() && presenceSettings.timerMedia.length()) {
+  const String player = n.options.player.length() ? n.options.player :
+      presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
+  const String media = custom ? n.options.sound : presenceSettings.notifyMedia;
+  if (audioSettings.remoteEnabled && presenceSettings.notifyRemote && player.length() && media.length()) {
+    String url = audioRemoteUrl(media);
+    if (!url.length() && custom && presenceSettings.notifyMedia != media)
+      url = audioRemoteUrl(presenceSettings.notifyMedia);
+    if (!url.length()) { debugSerial.println("Notification: remote sound unavailable"); return; }
     JsonDocument doc;
-    doc["media_content_id"] = presenceSettings.timerMedia;
+    doc["media_content_id"] = url;
     doc["media_content_type"] = "music";
     String data; serializeJson(doc, data);
-    if (!haCallService("media_player","play_media",presenceSettings.timerPlayer,data))
+    if (!haCallService("media_player","play_media",player,data))
       debugSerial.println("Notification: Home Assistant sound unavailable");
   }
 }
@@ -850,25 +877,38 @@ static uint32_t notificationColour(const String& severity) {
   return modernColour(0x89BFFF);
 }
 
+static uint32_t notificationAccent(const DeckNotification& n) {
+  return n.options.color == 0xFFFFFFFFu ? notificationColour(n.severity) : n.options.color;
+}
+
+static void notificationSlideY(void* obj, int32_t value) { lv_obj_set_y((lv_obj_t*)obj, value); }
+
 static void openNotificationCard(bool history) {
   if (modalShown() || (!history && s_notifications.empty())) return;
   const int w = logicalW(), h = logicalH();
   const bool large = std::min(w,h) >= 800;
-  const int cw = std::min(w-12, large ? 760 : 480);
-  const int ch = std::min(h-8, history ? (large ? 580 : 320) : (large ? 380 : 250));
-  const int pad = large ? 24 : 12, bh = large ? 56 : 40;
-  const int radius = large ? 36 : 20;
+  const uint8_t style = history ? 0 : s_notifications.front().options.style;
+  const bool banner = style == 1, full = style == 2, toast = style == 3;
+  const int cw = full ? w : banner ? w-12 : std::min(w-12, large ? 760 : 480);
+  const int ch = full ? h : std::min(h-8, history ? (large ? 580 : 320) :
+      banner ? (large ? 250 : 176) : toast ? (large ? 205 : 150) : (large ? 380 : 250));
+  const int pad = large ? 24 : 12, bh = toast ? 0 : large ? 56 : 40;
+  const int radius = full ? 0 : large ? 36 : 20;
+  const int top = full ? 0 : banner ? 6 : toast ? h-ch-20 : h-ch;
   const auto* titleFont = large ? &deck_font_28 : &deck_font_20;
   const auto* bodyFont = large ? &deck_font_20 : &deck_font_14;
+  // A transparent scrim keeps the existing modal input/priority contract
+  // without darkening the dashboard behind compact notifications.
   s_modalScrim = makeScrim(false);
+  if (banner || toast) lv_obj_set_style_bg_opa(s_modalScrim, LV_OPA_TRANSP, 0);
   auto* c = lv_obj_create(lv_layer_top());
   s_modalCard = c; s_notificationCard = true; s_notificationHistoryCard = history;
   lv_obj_remove_style_all(c);
   lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(c, LV_OBJ_FLAG_FLOATING);
   lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-  lv_obj_set_size(c,cw,ch+radius);
-  lv_obj_set_pos(c,(w-cw)/2,h-ch);
+  lv_obj_set_size(c,cw,ch+(style == 0 ? radius : 0));
+  lv_obj_set_pos(c,(w-cw)/2,top);
   lv_obj_set_style_bg_color(c,lv_color_hex(C_PANEL),0);
   lv_obj_set_style_bg_opa(c,LV_OPA_COVER,0);
   lv_obj_set_style_radius(c,radius,0);
@@ -880,9 +920,11 @@ static void openNotificationCard(bool history) {
     lv_obj_set_style_text_font(l,font,0); lv_obj_set_style_text_color(l,lv_color_hex(colour),0);
     lv_obj_set_width(l,width); lv_obj_set_pos(l,0,y); return l;
   };
-  auto* header = label(c, history ? "Notifications" : "Home Assistant", pad, cw-2*pad, titleFont, C_TEXT);
-  lv_obj_set_x(header,pad);
-  const int contentY = pad+lineH(titleFont)+10;
+  if (history) {
+    auto* header = label(c, "Notifications", pad, cw-2*pad, titleFont, C_TEXT);
+    lv_obj_set_x(header,pad);
+  }
+  const int contentY = history ? pad+lineH(titleFont)+10 : pad;
   const int buttonY = ch-pad-bh;
   auto* content = lv_obj_create(c);
   lv_obj_remove_style_all(content);
@@ -895,8 +937,31 @@ static void openNotificationCard(bool history) {
   int y = 0;
   auto entry = [&](const DeckNotification& n, const char* status) {
     String title = n.title + (status[0] ? String(" · ") + status : "");
-    auto* t = label(content,title.c_str(),y,innerW,bodyFont,notificationColour(n.severity));
-    lv_obj_update_layout(t); y += lv_obj_get_height(t)+5;
+    const bool wantsIcon = n.options.icon.length() != 0;
+    const uint32_t cp = wantsIcon ? iconCodepoint(n.options.icon) : 0;
+    // Reuse dashboard/detail icon font sizes: the cache has only eight slots.
+    int iconPx = large ? 40 : 28;
+    const lv_font_t* font = cp ? iconFont(iconPx, cp) : nullptr;
+    if (cp && !font) {
+      iconPx = 20;
+      font = iconFont(iconPx, cp);
+    }
+    const int inset = wantsIcon ? iconPx+8 : 0;
+    if (font) {
+      char glyph[5]; iconUtf8(cp, glyph);
+      label(content,glyph,y,iconPx+4,font,notificationAccent(n));
+    } else if (wantsIcon) {
+      debugSerial.printf("Notification icon fallback: %s (codepoint=%lu)\n",
+                         n.options.icon.c_str(), (unsigned long)cp);
+      const char* symbol = n.severity == "success" ? LV_SYMBOL_OK :
+                           n.severity == "error" ? LV_SYMBOL_CLOSE :
+                           n.severity == "warning" ? LV_SYMBOL_WARNING : LV_SYMBOL_BELL;
+      label(content,symbol,y,iconPx+4,LV_FONT_DEFAULT,notificationAccent(n));
+    }
+    const auto* headingFont = history ? bodyFont : titleFont;
+    auto* t = label(content,title.c_str(),y,innerW-inset,headingFont,notificationAccent(n));
+    lv_obj_set_x(t,inset);
+    lv_obj_update_layout(t); y += std::max(int(lv_obj_get_height(t)), inset ? iconPx : 0)+5;
     auto* m = label(content,n.message.c_str(),y,innerW,bodyFont,C_TEXT);
     lv_obj_update_layout(m); y += lv_obj_get_height(m)+14;
   };
@@ -917,15 +982,28 @@ static void openNotificationCard(bool history) {
       lv_obj_set_pos(s_notifyProgress,pad,buttonY-7);
       lv_obj_set_size(s_notifyProgress,cw-2*pad,3);
       lv_bar_set_range(s_notifyProgress,0,100);
-      lv_bar_set_value(s_notifyProgress,100,LV_ANIM_OFF);
-      s_notifyProgressValue=100;
+      lv_obj_set_style_bg_color(s_notifyProgress,lv_color_hex(notificationAccent(n)),LV_PART_INDICATOR);
+      const uint32_t total = uint32_t(n.options.seconds)*1000;
+      s_notifyProgressValue = total ? (n.remainingMs*100)/total : 0;
+      lv_bar_set_value(s_notifyProgress,s_notifyProgressValue,LV_ANIM_OFF);
     }
   }
-  auto* button = qpButton(c,pad,buttonY,cw-2*pad,history ? "Close" : "Dismiss",false);
-  lv_obj_set_height(button,bh);
-  lv_obj_set_style_text_font(lv_obj_get_child(button,0),bodyFont,0);
-  if (themeUsesModernLayout(s_theme)) cinematicMediaButtonGradient(button,C_OK);
-  lv_obj_add_event_cb(button,history ? +[](lv_event_t*) { closeModal(); } : dismissNotification,LV_EVENT_SHORT_CLICKED,nullptr);
+  if (!toast) {
+    auto* button = qpButton(c,pad,buttonY,cw-2*pad,history ? "Close" : "Dismiss",false);
+    lv_obj_set_height(button,bh);
+    lv_obj_set_style_text_font(lv_obj_get_child(button,0),bodyFont,0);
+    if (themeUsesModernLayout(s_theme)) cinematicMediaButtonGradient(button,C_OK);
+    lv_obj_add_event_cb(button,history ? +[](lv_event_t*) { closeModal(); } : dismissNotification,LV_EVENT_SHORT_CLICKED,nullptr);
+  } else lv_obj_add_event_cb(c,dismissNotification,LV_EVENT_SHORT_CLICKED,nullptr);
+  if (banner) {
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim,c);
+    lv_anim_set_exec_cb(&anim,notificationSlideY);
+    lv_anim_set_values(&anim,-ch,top);
+    lv_anim_set_duration(&anim,180);
+    lv_anim_start(&anim);
+  }
   setModalOpen(true);
   if (!history) {
     debugSerial.println("Notification: displayed");
@@ -942,7 +1020,7 @@ void notificationTick(bool canShow) {
   // Never resume after an explicit off or night blackout.
   if (manualDisplayOff() || nightScreenOff()) s_notifyFrame = NotificationFrame::None;
   if (s_notificationCard && (!currentBacklightLevel() || manualDisplayOff() || nightScreenOff() || displaySleepingForTouch() || frameActive())) {
-    closeModal(); // keep pending items; restart visible timeout when shown again
+    closeModal(); // keep pending items and remaining visible time
     return;
   }
   if (s_notificationCard && !s_notificationHistoryCard) {
@@ -951,10 +1029,10 @@ void notificationTick(bool canShow) {
     } else {
       auto& n = s_notifications.front();
       if (!n.persistent) {
-        const uint32_t limit = uint32_t(presenceSettings.notifySeconds)*1000;
+        const uint32_t limit = uint32_t(n.options.seconds)*1000;
         const uint32_t elapsed = millis()-s_notifyOpened;
-        if (elapsed >= limit) { dismissNotification(nullptr); return; }
-        const uint32_t value = 100-(elapsed*100)/limit;
+        if (elapsed >= n.remainingMs) { dismissNotification(nullptr); return; }
+        const uint32_t value = limit ? ((n.remainingMs-elapsed)*100)/limit : 0;
         if (s_notifyProgress && value != s_notifyProgressValue) {
           s_notifyProgressValue=value; lv_bar_set_value(s_notifyProgress,value,LV_ANIM_OFF);
         }
@@ -982,11 +1060,14 @@ void notificationTick(bool canShow) {
     return;
   }
   auto& n = s_notifications.front();
+  if (!n.persistent && !n.remainingMs) {
+    archiveNotification(n); s_notifications.erase(s_notifications.begin()); return;
+  }
   const bool quiet = presenceSettings.notifyQuiet && nightBrightnessActive();
   if (frameActive()) {
     // A lit photo frame is already a visible screen, not a wake request.
     if (manualDisplayOff() || nightScreenOff() ||
-        (!currentBacklightLevel() && (!presenceSettings.notifyWake || quiet))) return;
+        (!currentBacklightLevel() && (!n.options.wake || quiet))) return;
     s_notifyFrame = frameManualActive() ? NotificationFrame::Manual : NotificationFrame::Automatic;
     frameAbort();
     presenceWake();
@@ -994,7 +1075,7 @@ void notificationTick(bool canShow) {
     return; // settle compositor before opening the card
   }
   if (!currentBacklightLevel() || manualDisplayOff() || displaySleepingForTouch()) {
-    if (!presenceSettings.notifyWake || quiet || n.wakeTried) return;
+    if (!n.options.wake || quiet || n.wakeTried || manualDisplayOff() || nightScreenOff()) return;
     n.wakeTried=true;
     presenceWake();
     return;
@@ -1565,7 +1646,9 @@ static void sendTimerAlarm(uint64_t now) {
   s_timerPlayerVersion = s_timerPlayerKnown ? player.version : 0;
   s_remoteReplay.requested(s_timerPlayerKnown && timerPlayerIdle(player));
   JsonDocument d;
-  d["media_content_id"] = s_timerSound;
+  const String url = audioRemoteUrl(s_timerSound);
+  if (!url.length()) { s_timerAudio = TimerAudio::Failed; s_remoteReplay.stop(); return; }
+  d["media_content_id"] = url;
   d["media_content_type"] = "music";
   String data; serializeJson(d,data);
   s_timerCallStarted = now;
@@ -1602,12 +1685,18 @@ void countdownTick(bool canShow) {
       }
     }
 #endif
-    if (presenceSettings.timerRemote && !quiet) {
-      s_timerTarget = presenceSettings.timerPlayer;
+    if (audioSettings.remoteEnabled && presenceSettings.timerRemote && !quiet) {
+      s_timerTarget = presenceSettings.timerPlayer.length() ? presenceSettings.timerPlayer : audioSettings.defaultPlayer;
       s_timerSound = presenceSettings.timerMedia;
       debugSerial.printf("Timer: repeat=%d duration=%lu ms\n", (int)presenceSettings.timerRepeat,
                          (unsigned long)presenceSettings.timerDurationMs);
-      s_remoteReplay.begin(presenceSettings.timerDurationMs, presenceSettings.timerRepeat);
+      uint32_t duration = presenceSettings.timerDurationMs;
+      if (!duration) duration = audioCompanionDuration(s_timerSound);
+      if (!duration && audioValidName(s_timerSound)) {
+        uint32_t rate; uint8_t channels; String err;
+        audioProbe(s_timerSound, rate, channels, duration, err);
+      }
+      s_remoteReplay.begin(duration, presenceSettings.timerRepeat);
       sendTimerAlarm(now);
     }
   }

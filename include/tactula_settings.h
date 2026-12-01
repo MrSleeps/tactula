@@ -93,6 +93,9 @@ struct PresenceSettings {
   bool notifyWake = true;
   bool notifyQuiet = true;
   bool notifySound = false;
+  bool notifyLocal = true, notifyRemote = false;
+  String notifyLocalFile, notifyPlayer, notifyMedia;
+  uint8_t notifyStyle = 0; // 0 sheet, 1 banner, 2 fullscreen, 3 toast
   bool timerLocal = true;
   bool timerRemote = false;
   bool timerRepeat = false;
@@ -121,6 +124,8 @@ constexpr uint8_t HAPTIC_MAX_MS = 200;
 // audioDir(), "" = the built-in sound.
 constexpr size_t AUDIO_FILE_LEN = 40;
 struct AudioSettings {
+  bool remoteEnabled = true; // legacy configurations keep remote playback enabled
+  String defaultPlayer;
   bool enabled = false;
   uint8_t volume = 70;     // 0..100
   bool nightMute = true;   // silent while the screen's night schedule is active

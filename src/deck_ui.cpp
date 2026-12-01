@@ -175,6 +175,10 @@ void styleIconChip(lv_obj_t* chip, uint32_t accent) {
 lv_display_t* s_disp = nullptr;
 lv_indev_t* s_indev = nullptr;
 DeckConfig s_cfg;
+static String s_buttonPage, s_buttonRequest;
+static bool s_buttonCleanup = false;
+static uint32_t s_navAt = 0;
+static String s_navLastPage;
 Page s_pages[MAX_PAGES];
 std::vector<TileRt> s_tiles;
 // A web upload/delete can happen while a gesture is active. Refresh when idle.
@@ -368,6 +372,15 @@ String activePageId() {
 }
 
 void goToPage(const String& id) {
+  s_navAt = millis();
+  // Do not destroy LVGL objects inside a navigation tile event callback.
+  for (const auto& pd : s_cfg.pages) {
+    if (pd.id != id || !pd.buttonOnly) continue;
+    if (id == activePageId()) return;
+    if (whenWanted(pd)) s_buttonRequest = id;
+    return;
+  }
+  s_buttonRequest = "";
   if (frameActive() && !s_frameSync) stopGestures();
   for (int i = 0; i < s_count; i++) {
     if (!s_pages[i].def || s_pages[i].def->id != id) continue;
@@ -1116,10 +1129,22 @@ void buildPages() {
   int keep = -1;
   for (const PageDef& pd : s_cfg.pages) {
     if (s_count >= MAX_PAGES) break;
-    if (!pd.shown) continue;
+    if (!pd.shown || pd.buttonOnly) continue;
     if (s_keepPage.length() && pd.id == s_keepPage) keep = s_count;
     addTilesPage(pd);
   }
+  if (s_buttonCleanup) s_buttonPage = "";
+  // Append only the explicitly opened subpage, in its own column.
+  if (s_buttonPage.length() && s_count < MAX_PAGES) {
+    for (const auto& pd : s_cfg.pages) {
+      if (pd.id != s_buttonPage || !pd.buttonOnly || !pd.shown) continue;
+      if (s_keepPage == pd.id) keep = s_count;
+      addTilesPage(pd);
+      break;
+    }
+  }
+  if (s_buttonPage.length() &&
+      (!s_count || s_pages[s_count - 1].def->id != s_buttonPage)) s_buttonPage = "";
   const bool byId = s_keepPage.length() > 0;
   s_keepPage = "";
 
@@ -1132,7 +1157,7 @@ void buildPages() {
   sh.nCols = 0;
   for (int i = 0; i < s_count; i++) {
     const String& g = s_pages[i].def->group;
-    const bool joins = i > 0 && g.length() && g == s_pages[i - 1].def->group;
+    const bool joins = i > 0 && !s_pages[i].def->buttonOnly && g.length() && g == s_pages[i - 1].def->group;
     if (!joins) {
       sh.colFirst[sh.nCols] = i;
       sh.colLen[sh.nCols] = 0;
@@ -1197,6 +1222,10 @@ void buildPages() {
 }
 
 void setPager(int page) {
+  if (s_pages[page].def->buttonOnly) {
+    panelSetPager(1, 0, 1, 0);
+    return;
+  }
   const int c = sh.col[page];
   panelSetPager(sh.nCols, c, sh.colLen[c], page - sh.colFirst[c]);
 }
@@ -1278,12 +1307,16 @@ void switchTo(int page) {
   const int w = logicalW();
   const int old = sh.active;
   if (page == old || page < 0 || page >= s_count) return;
+  s_navAt = millis();
+  if (s_pages[old].def->buttonOnly && !s_pages[page].def->buttonOnly)
+    s_buttonCleanup = true;
   if (s_pinTarget != -1) dismissFirmwareConfirm();
   lockWidgets();
   lv_obj_set_x(s_pages[old].root, w);
   lv_obj_set_x(s_pages[page].root, 0);
   portENTER_CRITICAL(&s_mux);
   sh.active = page;
+  if (s_buttonCleanup) sh.swipeEnabled = false;
   sh.colCur[sh.col[page]] = page;
   portEXIT_CRITICAL(&s_mux);
   setPager(page);
@@ -1653,6 +1686,58 @@ void autoNavTick() {
   if (i >= 0 && i != sh.active) goToPage(s_autoTo);
   s_autoTo = "";
 }
+
+// Runs only on the loop task, never inside an LVGL input callback.
+static void navigationTick() {
+  if (!s_count || getScreenState() != SCREEN_DECK || frameActive() ||
+      displaySleepingForTouch() || manualDisplayOff() || !currentBacklightLevel() ||
+      !canRebuild() || modalShown() || compMode() != COMP_NONE || sh.owned) return;
+  if (s_buttonRequest.length()) {
+    const String target = s_buttonRequest;
+    s_buttonRequest = "";
+    for (const auto& pd : s_cfg.pages) {
+      if (pd.id != target || !pd.buttonOnly || !whenWanted(pd)) continue;
+      s_buttonPage = target;
+      s_buttonCleanup = false;
+      stopGestures();
+      s_keepPage = target;
+      destroyPages(true);
+      buildPages();
+      s_navAt = millis();
+      ++s_gen;
+      lv_obj_invalidate(lv_screen_active());
+      return;
+    }
+  }
+  if (s_buttonCleanup) {
+    s_buttonCleanup = false;
+    s_buttonPage = "";
+    rebuildPages();
+    return;
+  }
+  // A condition-driven rebuild can change the active index without a page
+  // change. Track IDs, not indices, so that does not reset inactivity.
+  const String& activeId = s_pages[sh.active].def->id;
+  if (s_navLastPage != activeId) {
+    s_navLastPage = activeId;
+    s_navAt = millis();
+  }
+  if (!s_cfg.returnMinutes || s_autoTo.length() || s_pages[sh.active].def->autoShow) return;
+  const uint32_t now = millis(), wait = uint32_t(s_cfg.returnMinutes) * 60000UL;
+  if (now - s_navAt < wait || now - touchLastActivity() < wait) return;
+  int target = pageIndexOf(s_cfg.returnPage);
+  if (target < 0 || s_pages[target].def->buttonOnly) {
+    target = -1;
+    for (int i = 0; i < s_count; ++i) {
+      if (!s_pages[i].def->buttonOnly && !s_pages[i].def->autoShow) {
+        target = i;
+        break;
+      }
+    }
+  }
+  if (target >= 0 && target != sh.active) goToPage(s_pages[target].def->id);
+}
+
 
 
 // A page condition rebuilds all pages; tile conditions re-place one page. A page
@@ -2138,7 +2223,7 @@ void deckTick() {
     edClose();
   }
   portENTER_CRITICAL(&s_mux);
-  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm;
+  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm && !s_buttonCleanup;
   portEXIT_CRITICAL(&s_mux);
   p4Trace::run(p4Trace::Stage::SystemScreen, [&] { sysScreenSync(sc); });
   // Once per boot, when the deck is first visible.
@@ -2199,6 +2284,7 @@ void deckTick() {
   });
   p4Trace::run(p4Trace::Stage::Layout, [] {
     whenSync();
+    navigationTick();
     syncSwipeZones();
   });
   p4Trace::run(p4Trace::Stage::Render, [&] { lv_timer_handler(); });
@@ -2323,6 +2409,9 @@ bool deckApplyConfig(const String& text, String& err) {
   s_keepPage = activePageId();
   destroyPages(true);
   s_cfg = std::move(next);
+  s_buttonPage = s_buttonRequest = "";
+  s_buttonCleanup = false;
+  s_navAt = millis();
   buildPages();
   s_deckBootSource = "/deck.json";
   s_deckBootError = "";

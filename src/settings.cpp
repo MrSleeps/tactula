@@ -319,6 +319,7 @@ void loadSettings() {
   presenceSettings.notifyWake = prefs.getBool("nt_wake", true);
   presenceSettings.notifyQuiet = prefs.getBool("nt_quiet", true);
   presenceSettings.notifySound = prefs.getBool("nt_sound", false);
+  presenceSettings.notifyStyle = min<uint8_t>(prefs.getUChar("nt_style", 0), 3);
   presenceSettings.timerLocal = prefs.getBool("tm_local", true);
   presenceSettings.timerLocalFile = prefs.getString("tm_local_file", "");
   presenceSettings.timerRemote = prefs.getBool("tm_remote", false);
@@ -327,6 +328,11 @@ void loadSettings() {
   presenceSettings.timerQuiet = prefs.getBool("tm_quiet", false);
   presenceSettings.timerPlayer = prefs.getString("tm_player", "");
   presenceSettings.timerMedia = prefs.getString("tm_media", "");
+  presenceSettings.notifyLocal = prefs.getBool("nt_local", presenceSettings.timerLocal);
+  presenceSettings.notifyRemote = prefs.getBool("nt_remote", presenceSettings.timerRemote);
+  presenceSettings.notifyLocalFile = prefs.getString("nt_file", presenceSettings.timerLocalFile);
+  presenceSettings.notifyPlayer = prefs.getString("nt_player", presenceSettings.timerPlayer);
+  presenceSettings.notifyMedia = prefs.getString("nt_media", presenceSettings.timerMedia);
   presenceSettings.nightWake = prefs.getBool("pnwake", false);
   presenceSettings.nightWakeLevel = prefs.getUChar("pnwlvl", 128);
   hapticSettings.enabled = prefs.getBool("hapon", false);
@@ -337,6 +343,9 @@ void loadSettings() {
   audioSettings.volume = min<uint8_t>(prefs.getUChar("audvol", 70), 100);
   audioSettings.nightMute = prefs.getBool("audnight", true);
   audioSettings.click = prefs.getBool("audclk", false);
+  audioSettings.remoteEnabled = prefs.getBool("audremote", true);
+  audioSettings.defaultPlayer = prefs.getString("audplayer",
+      presenceSettings.timerPlayer.length() ? presenceSettings.timerPlayer : presenceSettings.notifyPlayer);
   // isKey first: getString logs a missing key.
   // Entity ids, comma-separated.
   const String ids = prefs.getString("pent", "");
@@ -439,6 +448,12 @@ void saveSettings() {
   prefs.putBool("nt_wake", presenceSettings.notifyWake);
   prefs.putBool("nt_quiet", presenceSettings.notifyQuiet);
   prefs.putBool("nt_sound", presenceSettings.notifySound);
+  prefs.putUChar("nt_style", presenceSettings.notifyStyle);
+  prefs.putBool("nt_local", presenceSettings.notifyLocal);
+  prefs.putBool("nt_remote", presenceSettings.notifyRemote);
+  prefs.putString("nt_file", presenceSettings.notifyLocalFile);
+  prefs.putString("nt_player", presenceSettings.notifyPlayer);
+  prefs.putString("nt_media", presenceSettings.notifyMedia);
   prefs.putBool("tm_local", presenceSettings.timerLocal);
   prefs.putString("tm_local_file", presenceSettings.timerLocalFile);
   prefs.putBool("tm_remote", presenceSettings.timerRemote);
@@ -457,6 +472,8 @@ void saveSettings() {
   prefs.putUChar("audvol", audioSettings.volume);
   prefs.putBool("audnight", audioSettings.nightMute);
   prefs.putBool("audclk", audioSettings.click);
+  prefs.putBool("audremote", audioSettings.remoteEnabled);
+  prefs.putString("audplayer", audioSettings.defaultPlayer);
   String ids;
   for (const String& id : presenceSettings.entities)
     if (id.length()) ids += (ids.length() ? "," : "") + id;

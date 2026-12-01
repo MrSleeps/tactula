@@ -1,9 +1,14 @@
 #include "audio.h"
+#include "deck_mqtt.h"
+#include <vector>
+#include <algorithm>
 #include "deck_sd.h"
 #include "display_ui.h"
 #include "tactula_settings.h"
 #include <driver/i2s_std.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
+#include <WiFi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <math.h>
@@ -583,6 +588,112 @@ bool audioValidName(const String& n) {
   for (char ch : n)
     if (!(isalnum((unsigned char)ch) || ch == '-' || ch == '_' || ch == '.')) return false;
   return true;
+}
+
+namespace {
+struct AudioGrant { String name, token; uint32_t issued = 0; };
+AudioGrant audioGrants[12];
+constexpr uint32_t AUDIO_GRANT_MS = 10UL * 60 * 1000;
+}
+
+bool audioRemoteAuthorized(const String& name, const String& token) {
+  if (!audioValidName(name) || token.length() != 32) return false;
+  const uint32_t now = millis();
+  for (const auto& grant : audioGrants)
+    if (grant.name == name && grant.token == token && now - grant.issued < AUDIO_GRANT_MS)
+      return true;
+  return false;
+}
+
+namespace {
+struct CompanionSound { String alias, url, name; uint32_t duration; };
+std::vector<CompanionSound> companionSounds;
+String companionDevice, companionKey;
+bool companionAudioCurrent() {
+  String host, device, key;
+  return mqttCompanionGallery(host, device, key) && device == companionDevice && key == companionKey;
+}
+const CompanionSound* companionFind(const String& sound) {
+  if (!companionAudioCurrent()) return nullptr;
+  const CompanionSound* found = nullptr;
+  for (const auto& item : companionSounds) {
+    if (item.url == sound) return &item;
+    if (item.alias == sound) {
+      if (found) return nullptr; // ambiguous alias: use explicit URI
+      found = &item;
+    }
+  }
+  return found;
+}
+}
+
+bool audioRemoteName(const String& name) {
+  if (name.length() < 5 || name.length() > 80 ||
+      (!name.endsWith(".wav") && !name.endsWith(".mp3"))) return false;
+  for (char ch : name)
+    if (!(isalnum((unsigned char)ch) || ch=='-' || ch=='_' || ch=='.')) return false;
+  return true;
+}
+void audioCompanionClear() {
+  companionSounds.clear(); companionDevice = ""; companionKey = "";
+}
+void audioCompanionReplace(JsonArrayConst sounds, const String& device, const String& key) {
+  std::vector<CompanionSound> next;
+  next.reserve(std::min((size_t)100, sounds.size()));
+  for (JsonObjectConst item : sounds) {
+    if (next.size() >= 100) break;
+    String alias = item["alias"] | "", url = item["url"] | "", name = item["name"] | "";
+    const String prefix = "media-source://media_source/local/tactula-sounds/";
+    if (!url.startsWith(prefix) || !audioRemoteName(url.substring(prefix.length()))) continue;
+    if (!audioRemoteName(alias)) alias = "";
+    next.push_back({alias, url, name, item["duration_ms"] | 0UL});
+  }
+  companionSounds.swap(next); companionDevice = device; companionKey = key;
+}
+uint32_t audioCompanionDuration(const String& sound) {
+  const auto* item = companionFind(sound);
+  return item ? item->duration : 0;
+}
+void audioCompanionJson(JsonArray out) {
+  if (!companionAudioCurrent()) return;
+  for (const auto& item : companionSounds) {
+    JsonObject row = out.add<JsonObject>();
+    row["name"] = item.name; row["alias"] = item.alias;
+    row["url"] = item.url; row["duration_ms"] = item.duration;
+  }
+}
+
+String audioRemoteUrl(const String& sound) {
+  if (!sound.length()) return "";
+  if (const auto* item = companionFind(sound)) return item->url;
+  if (!audioValidName(sound)) return audioRemoteName(sound) ? String() : sound; // existing HA/HTTP media URL
+  if (!audioSettings.remoteEnabled || WiFi.status() != WL_CONNECTED) return "";
+  uint32_t rate, ms; uint8_t channels; String err;
+  if (!audioProbe(sound, rate, channels, ms, err)) return "";
+  const uint32_t now = millis();
+  AudioGrant* slot = nullptr;
+  for (auto& grant : audioGrants) {
+    if (grant.name == sound && grant.token.length() && now - grant.issued < AUDIO_GRANT_MS) {
+      slot = &grant;
+      break;
+    }
+    if (!slot && (!grant.token.length() || now - grant.issued >= AUDIO_GRANT_MS)) slot = &grant;
+  }
+  if (!slot) {
+    slot = &audioGrants[0];
+    for (auto& grant : audioGrants)
+      if (now - grant.issued > now - slot->issued) slot = &grant;
+  }
+  if (slot->name != sound || !slot->token.length() || now - slot->issued >= AUDIO_GRANT_MS) {
+    char token[33];
+    snprintf(token, sizeof(token), "%08lx%08lx%08lx%08lx",
+             (unsigned long)esp_random(), (unsigned long)esp_random(),
+             (unsigned long)esp_random(), (unsigned long)esp_random());
+    slot->token = token;
+    slot->name = sound;
+  }
+  slot->issued = now;
+  return String("http://") + WiFi.localIP().toString() + "/api/audio/play.wav?n=" + sound + "&key=" + slot->token;
 }
 
 bool audioProbe(const String& name, uint32_t& rate, uint8_t& channels, uint32_t& ms, String& err) {

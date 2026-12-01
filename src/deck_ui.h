@@ -28,6 +28,8 @@ bool deckScanoutHoldActive();
 #endif
 // Short message pill above the page dots (loop task only).
 void deckToast(const char* text);
+// Shared MQTT/HTTP notification parser; loop task only.
+bool deckReceiveNotification(const String& payload, String& error);
 // Wake the screen and restart the presence sleep timer (loop task only).
 void deckPresenceWake();
 // presenceSettings changed: follow the new entities, restart the timer.

@@ -370,7 +370,15 @@ void refreshModal();
 void openModal(int tileIdx);
 void openTimerCard();
 void countdownTick(bool canShow);
-void notificationReceive(const String& id, const String& title, const String& message, const String& severity, bool persistent);
+struct NotificationOptions {
+  uint8_t style = 0;
+  uint16_t seconds = 6;
+  bool silent = false, wake = true;
+  String icon, sound, player;
+  uint32_t color = 0xFFFFFFFFu;
+};
+bool notificationReceive(const String& id, const String& title, const String& message,
+                         const String& severity, bool persistent, const NotificationOptions& options);
 void notificationDismiss(const String& id);
 void notificationTick(bool canShow);
 void notificationRequestHistory();

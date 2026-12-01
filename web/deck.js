@@ -2191,6 +2191,18 @@
     if ((p.id === "office_printer" || p.id === "office_ams") && !bambuEnabled)
       h += '<p class="field-hint" style="margin:6px 0 12px">Saved layout · Hidden on the touchscreen while the Bambu printer is disabled. Your edits are preserved and return when the printer is enabled.</p>';
     h += pageWhenField(p);
+    const nav = deck.pageReturn || {};
+    const choices = ps.filter(x => !x.buttonOnly);
+    h += '<div class="field"><label class="field-label" for="dkPButtonOnly">Page navigation</label><select id="dkPButtonOnly">' +
+      opt("normal", "Normal swipe navigation", !p.buttonOnly) +
+      opt("button", "Only when opened by a navigation button", !!p.buttonOnly) +
+      '</select><p class="field-hint">Button-only pages are omitted from normal navigation until opened. Entity conditions still apply.</p></div>';
+    h += '<div class="grid-2"><div class="field"><label class="field-label" for="dkReturnMinutes">Automatic page return (minutes)</label><input id="dkReturnMinutes" type="number" min="0" max="1440" step="1" value="' +
+      esc(String(nav.returnMinutes || 0)) + '"><p class="field-hint">0 disables return. Applies to all pages.</p></div>' +
+      '<div class="field"><label class="field-label" for="dkReturnPage">Return to page</label><select id="dkReturnPage">' +
+      opt("", "First available normal page", !nav.returnPage || !choices.some(x => x.id === nav.returnPage)) +
+      choices.map(x => opt(x.id, x.name || x.id, nav.returnPage === x.id)).join("") +
+      '</select></div></div>';
     h +=
       '<label class="check-row standalone dk-page-stack"><input type="checkbox" id="dkPStack"' +
       (stackedAt(ps, cur) ? " checked" : "") +
@@ -2496,7 +2508,7 @@
     $("dkPDup").title = $("dkPDup").disabled ? "The deck holds at most " + MAX_PAGES + " pages" : "";
     $("dkPDup").onclick = () => {
       const copy = JSON.parse(JSON.stringify(p));
-      ["group", "when", "auto"].forEach((k) => delete copy[k]);
+      ["group", "when", "auto", "buttonOnly"].forEach((k) => delete copy[k]);
       copy.id = "p" + Date.now().toString(36);
       copy.name = (p.name || p.id) + " copy";
       let end = cur + 1;
@@ -2511,6 +2523,7 @@
     $("dkPDel").onclick = () => {
       if (!confirm('Delete the page "' + (p.name || p.id) + '"?')) return;
       deck.pages.splice(deck.pages.indexOf(p), 1);
+      if (deck.pageReturn?.returnPage === p.id) delete deck.pageReturn.returnPage;
       cur = 0;
       setDirty(true);
       render();
@@ -3054,6 +3067,32 @@
     };
     $("dkAddTemperature").onclick = () => { dom = ""; openPicker(-5); };
     $("dkAddWeather").onclick = () => { dom = "weather"; openPicker(-6); };
+    $("dkPButtonOnly").onchange = (e) => {
+      if (e.target.value === "button") {
+        if (!ps.some(x => x !== p && !x.buttonOnly && !x.when &&
+            x.id !== "office_printer" && x.id !== "office_ams")) {
+          alert("Keep at least one always-visible normal page.");
+          e.target.value = "normal";
+          return;
+        }
+        p.buttonOnly = true;
+        delete p.auto;
+        if (deck.pageReturn?.returnPage === p.id) delete deck.pageReturn.returnPage;
+      } else delete p.buttonOnly;
+      setDirty(true);
+      renderPage();
+    };
+    $("dkReturnMinutes").onchange = (e) => {
+      deck.pageReturn = deck.pageReturn || {};
+      deck.pageReturn.returnMinutes = Math.max(0, Math.min(1440, Math.floor(Number(e.target.value) || 0)));
+      e.target.value = deck.pageReturn.returnMinutes;
+      setDirty(true);
+    };
+    $("dkReturnPage").onchange = (e) => {
+      deck.pageReturn = deck.pageReturn || {};
+      deck.pageReturn.returnPage = e.target.value;
+      setDirty(true);
+    };
     $("dkPWh").onchange = (e) => {
       const v = e.target.value;
       if (!v) {
@@ -3083,6 +3122,11 @@
     }
     if ($("dkPAuto"))
       $("dkPAuto").onchange = (e) => {
+        if (e.target.checked && p.buttonOnly) {
+          e.target.checked = false;
+          alert("Button-only pages cannot open automatically.");
+          return;
+        }
         if (e.target.checked) p.auto = true;
         else delete p.auto;
         setDirty(true);
@@ -4350,6 +4394,15 @@
       bambuAvailable = r.bambu_available === true;
       ori = r.rotation != null && r.rotation % 2 === 0 ? "portrait" : "landscape";
       deck = r.deck;
+      // Migrate the early beta's object without touching unrelated legacy
+      // navigation values (e.g. a mode string).
+      if (!deck.pageReturn || typeof deck.pageReturn !== "object" || Array.isArray(deck.pageReturn)) {
+        const old = deck.navigation;
+        deck.pageReturn = old && typeof old === "object" && !Array.isArray(old)
+          ? { returnMinutes: Number.isInteger(old.returnMinutes) ? old.returnMinutes : 0,
+              returnPage: typeof old.returnPage === "string" ? old.returnPage : "" }
+          : { returnMinutes: 0, returnPage: "" };
+      }
       // The GET endpoint reads the saved file, which may differ from what the
       // firmware loaded at boot. Make that discrepancy obvious before editing.
       const bootWarning = $("dkBootWarning");

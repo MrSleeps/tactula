@@ -3664,7 +3664,7 @@
     try {
       const s = await api("/api/deck/icons");
       icStatus(s);
-      if (s.loaded && !mdi) loadMdi(s.size);
+      if (s.loaded && !mdi) await loadMdi(s.size);
     } catch (e) {
       $("dkIcState").textContent = "status unavailable";
     }
@@ -4037,9 +4037,12 @@
     brButtons();
   }
   async function loadBrand(size) {
-    const responses = await Promise.all([fetch("/cbi.otf?v=" + size), fetch("/cbi.names?v=" + size)]);
-    for (const r of responses) if (!r.ok) throw new Error("HTTP " + r.status);
-    const [buf, text] = await Promise.all([responses[0].arrayBuffer(), responses[1].text()]);
+    const fontResponse = await fetch("/cbi.otf?v=" + size);
+    if (!fontResponse.ok) throw new Error("HTTP " + fontResponse.status);
+    const buf = await fontResponse.arrayBuffer();
+    const namesResponse = await fetch("/cbi.names?v=" + size);
+    if (!namesResponse.ok) throw new Error("HTTP " + namesResponse.status);
+    const text = await namesResponse.text();
     const lines = text.split("\n"), header = lines.shift();
     if (lines[lines.length - 1] === "") lines.pop();
     if (!header.startsWith("#") || !brandVersion.test(header.slice(1)) || !lines.length || lines.length > 20000 ||
@@ -4384,7 +4387,7 @@
     }
   });
 
-  (async function init() {
+  async function initDeck() {
     try {
       const r = await api("/api/deck");
       maxGridCols = Number(r.grid_max_cols) || 6;
@@ -4426,21 +4429,41 @@
     } catch (e) {
       $("dkPage").innerHTML = '<p class="dk-empty">' + esc(e.message) + "</p>";
     }
-    haStatus();
-    icRefresh();
-    brRefresh();
-    try {
-      const listing = await api("/api/bedroom/icons");
-      if (!bedroomIconsFromGallery) {
-        bedroomIcons = [...new Set((listing.files || []).map((f) => f.name).filter(Boolean))].sort();
-        bedroomIconsMounted = !!listing.mounted;
+  }
+  let deckInitialised = false, iconInfoLoaded = false, pageRequest = null;
+  window.tactulaDeckPage = async function () {
+    if (pageRequest) return pageRequest;
+    pageRequest = (async () => {
+      const page = document.querySelector(".page.active")?.dataset.page;
+      if (page === "homeassistant") { await haStatus(); return; }
+      if (page !== "deck" && page !== "icons") return;
+      if (page === "deck" && !deckInitialised) {
+        await initDeck();
+        deckInitialised = !!deck;
       }
-    } catch (e) {}
-    setInterval(() => {
-      if (visible()) haStatus();
-    }, 3000);
-    // Do not download the full entity catalogue on portal startup.
-    // openPicker() loads it on demand; Update from HA explicitly refreshes it.
-  })();
+      if (!iconInfoLoaded) {
+        await icRefresh();
+        await brRefresh();
+        iconInfoLoaded = true;
+      }
+      if (page === "deck" && !bedroomIconsFromGallery) {
+        try {
+          const listing = await api("/api/bedroom/icons");
+          bedroomIcons = [...new Set((listing.files || []).map(f => f.name).filter(Boolean))].sort();
+          bedroomIconsMounted = !!listing.mounted;
+          bedroomIconsFromGallery = true;
+          if (deck) renderPage();
+        } catch (e) {}
+      }
+      if (page === "deck") await haStatus();
+    })();
+    try { await pageRequest; } finally { pageRequest = null; }
+  };
+  let haPollBusy = false;
+  setInterval(async () => {
+    if (document.hidden || !visible() || pageRequest || haPollBusy) return;
+    haPollBusy = true;
+    try { await haStatus(); } finally { haPollBusy = false; }
+  }, 5000);
+  // Full entity catalogue remains on-demand.
 })();
-

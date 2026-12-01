@@ -2,6 +2,9 @@
   "use strict";
   const $ = (id) => document.getElementById(id),
     qa = (s, r = document) => Array.from(r.querySelectorAll(s));
+  let portalReady = false, pageLoading = false, deckScript = null;
+  let lastPreview = 0, lastOverviewBambu = 0;
+  const activePage = () => document.querySelector(".page.active")?.dataset.page;
   let printerAvailable = false;
   let printerConfigLoaded = false;
   let config = null,
@@ -229,7 +232,7 @@
   });
 
   async function readDebugLogs() {
-    if (!debugModeEnabled || !debugLogsAvailable || debugLogsPaused || debugLogsReading || document.hidden ||
+    if (!portalReady || !debugModeEnabled || !debugLogsAvailable || debugLogsPaused || debugLogsReading || document.hidden ||
         document.querySelector(".page.active")?.dataset.page !== "debug") return;
     debugLogsReading = true;
     try {
@@ -461,42 +464,50 @@
     $("saveMeta").classList.toggle("clean", !dirty);
     $("saveMeta").querySelector(".txt").textContent = dirty ? "Unsaved changes" : "All saved";
   }
-  async function showPage(name) {
-    const current = document.querySelector(".page.active")?.dataset.page;
-    if (current === name) {
-      // Overview is already active in the initial HTML. Its first refresh
-      // must still run after loadConfig has established printerAvailable.
-      if (name === "overview") refreshOverviewBambuConnection();
-      document.documentElement.classList.remove("nav-open");
-      $("navToggle").setAttribute("aria-expanded", "false");
-      return true;
+  async function ensureDeckScript() {
+    if (!config?.deck) return false;
+    if (!deckScript) {
+      deckScript = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "/deck.js";
+        script.onload = resolve;
+        script.onerror = () => { script.remove(); reject(new Error("Could not load dashboard editor. Open this page again to retry.")); };
+        document.head.appendChild(script);
+      }).catch(error => { deckScript = null; throw error; });
     }
-    if (dirty) {
+    await deckScript;
+    if (window.tactulaDeckPage) await window.tactulaDeckPage();
+    return true;
+  }
+  async function loadPageData(name) {
+    if (["deck", "icons", "homeassistant"].includes(name)) await ensureDeckScript();
+    if (activePage() !== name) return;
+    if (name === "overview") {
+      if (!document.hidden && !awaitingOtaRestart) await refreshPreview(true);
+      if (activePage() === name) await refreshOverviewBambuConnection(true);
+    } else if (name === "debug") await loadDebugStatus();
+    else if (name === "maintenance") await refreshFirmwareUpdateStatus();
+    else if (name === "wallpapers") { await dailyStatus(); if (activePage() === name) await wallStatus(); }
+    else if (name === "icons") await loadBedroomIcons();
+    else if (name === "storage") await loadStorageStatus();
+    else if (name === "security") await loadAuthStatus();
+    else if (name === "printer") await refreshPrinter();
+    else if (["sounds", "notifications", "clock"].includes(name)) {
+      await loadAudio();
+      if (timerCompanionPaired) await loadTimerSounds();
+      if (name === "clock" && !$("timerLocalRow").classList.contains("hidden")) await loadTimerLocalSounds();
+    }
+  }
+  async function showPage(name, initialLoad = false) {
+    if ((!portalReady && !initialLoad) || pageLoading) return false;
+    if (name === "printer" && !printerAvailable) return false;
+    const current = document.querySelector(".page.active")?.dataset.page;
+    if (current !== name && dirty) {
       if (!confirm("Discard unsaved changes on this page?")) return false;
       if (!(await loadConfig())) return false;
     }
     if (name !== "hardware") stopLedPreview();
-    // Entity suggestions load only when the user focuses a relevant input.
-    if (name === "sounds") { loadAudio(); if (timerCompanionPaired) loadTimerSounds(); }
-    if (name === "notifications") { loadAudio(); if (timerCompanionPaired) loadTimerSounds(); }
-    if (name === "clock") {
-      loadAudio();
-      if (timerCompanionPaired) loadTimerSounds();
-      if (!$("timerLocalRow").classList.contains("hidden")) loadTimerLocalSounds();
-    }
-    if (name === "printer") {
-      if (!printerAvailable) return false;
-      refreshPrinter();
-    }
-    if (name === "storage") loadStorageStatus();
-    if (name === "icons") loadBedroomIcons();
-    if (name === "security") loadAuthStatus();
     qa(".page").forEach((p) => p.classList.toggle("active", p.dataset.page === name));
-    if (name === "overview") refreshOverviewBambuConnection();
-    if (name === "debug") {
-      readDebugLogs();
-      updateDebugVisibility();
-    }
     qa(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.nav === name));
     const button = document.querySelector('.nav-item[data-nav="' + name + '"]');
     $("crumb").textContent = button ? button.textContent.replace(/\s+/g, " ").trim() : "tactula";
@@ -506,6 +517,10 @@
     try {
       localStorage.setItem("sn_page", name);
     } catch (e) {}
+    pageLoading = true;
+    try { await loadPageData(name); }
+    catch (e) { showToast(e.message, true); }
+    finally { pageLoading = false; }
     return true;
   }
   qa(".nav-item").forEach((b) =>
@@ -1193,7 +1208,6 @@
     $("setupDeviceInfo").textContent = "Device: " + (c.network?.hostname || "Tactula") +
       " | IP: " + (c.ip || "") + " | Timezone: " + (c.clock?.timezone || "not configured");
     renderSetupEntities();
-    if (!setupBusy) checkSetupConnection(true);
   }
 
   function fillConfig(c) {
@@ -1239,7 +1253,6 @@
     setVal("dailyCount", c.display.dailyCount ?? 12);
     setVal("dailyHour", c.display.dailyHour ?? 3);
     updateDailyFields();
-    dailyStatus();
     setVal("tactulaRadius", c.display.tactulaRadius ?? 22);
     setVal("tactulaPadding", c.display.tactulaPadding ?? 9);
     setVal("glassTint", c.display.glassTint);
@@ -1254,12 +1267,6 @@
       if (nd) nd.classList.toggle("hidden", !c.deck);
       const ni = $("navIcons");
       if (ni) ni.classList.toggle("hidden", !c.deck);
-      if (c.deck && !window.snDeck) {
-        window.snDeck = 1;
-        const s = document.createElement("script");
-        s.src = "/deck.js";
-        document.head.appendChild(s);
-      }
     }
     const b = c.backlight || {};
     setCheck("nightEnabled", b.nightEnabled);
@@ -1440,6 +1447,7 @@
       }
       fillConfig(c);
       fillSetup(c);
+      if (c.onboarding_available === true && !setupBusy) await checkSetupConnection(true);
       printerAvailable = c.bambu_available === true;
       $("navPrinter").classList.toggle("hidden", !printerAvailable);
       return true;
@@ -1508,11 +1516,12 @@
     connectionState("factBambuAvailability", "Printer: Unknown", "neutral");
     $("factBambuError").textContent = "Unable to retrieve connection status";
   }
-  async function refreshOverviewBambuConnection() {
-    if (!printerAvailable || overviewBambuPolling ||
+  async function refreshOverviewBambuConnection(force = false) {
+    if ((!force && (!portalReady || pageLoading || previewBusy || statusBusy)) || awaitingOtaRestart || !printerAvailable || overviewBambuPolling ||
         document.hidden ||
         document.querySelector(".page.active")?.dataset.page !== "overview") return;
     overviewBambuPolling = true;
+    lastOverviewBambu = Date.now();
     try {
       const p = await getJson("/api/office/bambu?t=" + Date.now());
       // An error/overflow response is not proof that configuration was removed.
@@ -1550,11 +1559,10 @@
       overviewBambuPolling = false;
     }
   }
-  setInterval(refreshOverviewBambuConnection, 15000);
 
   let statusBusy = false, lastStatusPoll = 0;
-  async function pollStatus() {
-    if (statusBusy || (document.hidden && !awaitingOtaRestart)) return;
+  async function pollStatus(force = false) {
+    if ((!force && (!portalReady || pageLoading)) || statusBusy || previewBusy || overviewBambuPolling || (document.hidden && !awaitingOtaRestart)) return;
     statusBusy = true;
     lastStatusPoll = Date.now();
     try {
@@ -1668,30 +1676,43 @@
     }
   }
 
-  function refreshPreview() {
-    if (previewBusy) return;
+  let previewObjectUrl = null;
+  async function refreshPreview(force = false) {
+    if ((!force && (!portalReady || pageLoading)) || awaitingOtaRestart || document.hidden || activePage() !== "overview" || previewBusy || statusBusy || overviewBambuPolling) return;
     previewBusy = true;
-    const img = new Image();
-    img.onload = () => {
-      const target = $("screenPreview"),
-        size = $("previewSize");
-      target.src = img.src;
+    lastPreview = Date.now();
+    let nextUrl = null;
+    try {
+      let response = await fetch("/screen_live.jpg?t=" + Date.now(), { cache: "no-store" });
+      // Fall back only if JPEG is unavailable, not after a truncated transfer.
+      // A transport failure should leave the last good image visible.
+      if (response.status === 404 || response.status === 503)
+        response = await fetch("/screen_live.bmp?t=" + Date.now(), { cache: "no-store" });
+      if (!response.ok) throw new Error("Preview HTTP " + response.status);
+      nextUrl = URL.createObjectURL(await response.blob());
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = nextUrl;
+      });
+      const target = $("screenPreview"), size = $("previewSize");
+      target.src = nextUrl;
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = nextUrl;
+      nextUrl = null;
       const sh = target.closest(".screen-shell");
       if (sh && img.naturalWidth && img.naturalHeight)
         sh.style.setProperty("--shell-ar", img.naturalWidth + "/" + img.naturalHeight);
       if (img.naturalWidth) size.textContent = img.naturalWidth + " x " + img.naturalHeight;
+    } catch (e) {
+      // Preserve the last successful image; the next scheduled refresh retries.
+    } finally {
+      if (nextUrl) URL.revokeObjectURL(nextUrl);
       previewBusy = false;
-    };
-    img.onerror = () => {
-      previewBusy = false;
-    };
-    img.src = "/screen_live.bmp?t=" + Date.now();
+    }
   }
-  $("previewNow").addEventListener("click", refreshPreview);
-  setInterval(() => {
-    if (!document.hidden && $("previewAuto").checked && document.querySelector(".page.active")?.dataset.page === "overview")
-      refreshPreview();
-  }, 5000);
+  $("previewNow").addEventListener("click", () => refreshPreview());
 
 
   // Firmware release checks are independent of the manual OTA upload.
@@ -1810,9 +1831,8 @@
       button.disabled = false;
     }
   });
-  refreshFirmwareUpdateStatus();
   setInterval(() => {
-    if (!document.hidden && document.querySelector(".page.active")?.dataset.page === "maintenance")
+    if (portalReady && !pageLoading && !document.hidden && activePage() === "maintenance")
       refreshFirmwareUpdateStatus();
   }, 15000);
 
@@ -2442,7 +2462,7 @@
       walls[o].selected.clear();
       wallRender(o);
     }
-    wallStatus();
+    if (portalReady && activePage() === "wallpapers") wallStatus();
   }
   function setWallSource(source) {
     $("wallBrowseField").classList.toggle("hidden", source !== 2);
@@ -2833,12 +2853,11 @@
       showToast(e.message, true);
     }
   };
-  wallStatus();
   setInterval(() => {
-    if (!document.hidden && !wallBusy && $("wallGrid_l").offsetParent !== null) wallStatus();
+    if (portalReady && !pageLoading && !statusBusy && !document.hidden && !wallBusy && activePage() === "wallpapers") wallStatus();
   }, 5000);
   setInterval(() => {
-    if (document.hidden || $("wallGrid_l").offsetParent === null) return;
+    if (!portalReady || pageLoading || statusBusy || wallRefreshing || document.hidden || activePage() !== "wallpapers") return;
     if (wallSource === 3 || dailyRunning || ++dailyTick % 5 === 0) dailyStatus();
   }, 2000);
 
@@ -2967,7 +2986,7 @@
       const data = await getJson("/api/office/bambu/discover");
       const found = data.printers || [];
       $("prMessage").textContent = found.map(p => p.name + ": " + p.serial)
-        .join(" · ") || "No Bambu printers found in Home Assistant";
+        .join(" · ") || "No Bambu printers found in Home Assistant. Switch on your printer, wait for it to become available in Home Assistant, then try again.";
       if (found.length === 1) {
         $("prSerial").value = found[0].serial;
         $("prSource").value = "ha";
@@ -3013,25 +3032,30 @@
       initHelpTips();
     });
   }).observe(document.body, { childList: true, subtree: true });
-  loadDebugStatus();
   (async () => {
-    const config = loadConfig();
-    if (initial !== "debug") await config;
-    if (document.querySelector(".page.active")?.dataset.page !== "overview") return;
-    if (!$('welcomeSetup').classList.contains('hidden')) initial = "overview";
-    if (initial === "printer" && !printerAvailable) initial = "overview";
-    await showPage(initial);
+    try {
+      await loadConfig();
+      if (!$("welcomeSetup").classList.contains("hidden")) initial = "overview";
+      if (initial === "printer" && !printerAvailable) initial = "overview";
+      if (["deck", "icons"].includes(initial) && !config?.deck) initial = "overview";
+      await pollStatus(true);
+      await showPage(initial, true);
+    } finally { portalReady = true; }
   })();
-  pollStatus();
-  if (initial === "overview" && !document.hidden) refreshPreview();
-  setInterval(() => {
-    const interval = p4DiagnosticsAvailable && !awaitingOtaRestart ? 10000 : 2000;
-    if (Date.now() - lastStatusPoll >= interval) pollStatus();
-  }, 2000);
+  // One scheduler for the Overview traffic. Never launch another status,
+  // preview or Bambu request until the previous response has been consumed.
+  async function backgroundTick() {
+    if (!portalReady || pageLoading || statusBusy || previewBusy || overviewBambuPolling ||
+        (document.hidden && !awaitingOtaRestart)) return;
+    const now = Date.now();
+    const interval = awaitingOtaRestart ? 2000 : p4DiagnosticsAvailable ? 10000 : 5000;
+    if (now - lastStatusPoll >= interval) { await pollStatus(); return; }
+    if (awaitingOtaRestart || activePage() !== "overview") return;
+    if ($("previewAuto").checked && now - lastPreview >= 5000) { await refreshPreview(); return; }
+    if (printerAvailable && now - lastOverviewBambu >= 15000) await refreshOverviewBambuConnection();
+  }
+  setInterval(backgroundTick, 1000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      pollStatus();
-      refreshOverviewBambuConnection();
-    }
+    if (!document.hidden) backgroundTick();
   });
 })();

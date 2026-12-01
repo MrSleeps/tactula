@@ -49,6 +49,7 @@
 #include <time.h>
 #include <algorithm>
 #include <new>
+#include <JPEGENC.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
@@ -73,20 +74,30 @@ static String otaError = "";
 // ---------------------------------------------------------------------------
 //  Portal assets and JSON helpers
 // ---------------------------------------------------------------------------
-static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len) {
+static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len,
+                           uint32_t stallMs = 500, uint32_t deadlineMs = 1500) {
   p4Trace::HttpScope trace(p4Trace::HttpPhase::Write);
   // A 100 ms absolute deadline truncated valid responses on congested
   // Wi-Fi. Allow short TCP backpressure, but bound each chunk so a stalled
   // browser cannot monopolise the UI task indefinitely.
-  constexpr uint32_t STALL_MS = 500, CHUNK_DEADLINE_MS = 1500;
   const int fd = client.fd();
   if (fd < 0) return false;
   const uint32_t started = millis();
   uint32_t lastProgress = started;
   const size_t requested = len;
+  unsigned partialWrites = 0, retries = 0;
+  int lastError = 0;
   while (len > 0) {
-    const int sent = lwip_send(fd, data, len, MSG_DONTWAIT);
+#if defined(BOARD_IS_JC8012P4A1C)
+    const size_t attempt = len;
+#else
+    // Avoid repeatedly splitting a preview row at the TCP segment boundary.
+    const size_t attempt = min(len, (size_t)1024);
+#endif
+    const int sent = lwip_send(fd, data, attempt, MSG_DONTWAIT);
+    lastError = sent < 0 ? errno : 0;
     if (sent > 0) {
+      if ((size_t)sent < attempt) ++partialWrites;
       data += sent;
       len -= sent;
       lastProgress = millis();
@@ -94,12 +105,15 @@ static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len) 
       debugSerial.printf("HTTP write failed: errno=%d, remaining=%u/%u\n", errno, (unsigned)len, (unsigned)requested);
       return false;
     } else {
+      ++retries;
+      esp_task_wdt_reset();
       delay(1);
     }
     const uint32_t now = millis();
-    if (len && (now - lastProgress >= STALL_MS || now - started >= CHUNK_DEADLINE_MS)) {
-      debugSerial.printf("HTTP write stalled: remaining=%u/%u, elapsed=%lu ms\n",
-                         (unsigned)len, (unsigned)requested, (unsigned long)(now - started));
+    if (len && (now - lastProgress >= stallMs || now - started >= deadlineMs)) {
+      debugSerial.printf("HTTP write stalled: remaining=%u/%u, elapsed=%lu ms, idle=%lu ms, errno=%d, partial=%u, retries=%u\n",
+                         (unsigned)len, (unsigned)requested, (unsigned long)(now - started),
+                         (unsigned long)(now - lastProgress), lastError, partialWrites, retries);
       return false;
     }
   }
@@ -120,18 +134,28 @@ static void streamAsset(const void* data, size_t len, const char* contentType,
   server.setContentLength(len);
   server.send(200, contentType, "");
   WiFiClient client = server.client();
+#if !defined(BOARD_IS_JC8012P4A1C)
+  client.setNoDelay(true);
+#endif
 
-  bool ok = true;
-  for (size_t offset = 0; offset < len && ok; offset += CHUNK_SIZE) {
-    size_t count = min(CHUNK_SIZE, len - offset);
+  // Portal HTML and JS are larger than a preview row; allow TCP to recover
+  // from transient Wi-Fi stalls without cutting a valid response short.
+  // Keep both a per-chunk and an overall deadline.
+  const uint32_t started = millis();
+  size_t offset = 0;
+  while (offset < len && millis() - started < 20000) {
+    const size_t count = min(CHUNK_SIZE, len - offset);
     memcpy_P(chunk, (const uint8_t*)data + offset, count);
-    ok = writeClientAll(client, chunk, count);
-    esp_task_wdt_reset();   // large asset + slow client can outlast the WDT
+    if (!writeClientAll(client, chunk, count, 3000, 5000)) break;
+    offset += count;
+    esp_task_wdt_reset();
     delay(0);
   }
   free(chunk);
-  if (!ok) {
-    debugSerial.printf("HTTP asset transfer incomplete (%s, %u bytes)\n", contentType, (unsigned)len);
+  if (offset != len) {
+    debugSerial.printf("HTTP asset transfer incomplete (%s, %u/%u bytes in %lu ms)\n",
+                       contentType, (unsigned)offset, (unsigned)len,
+                       (unsigned long)(millis() - started));
     client.stop();
   }
 }
@@ -2051,8 +2075,21 @@ static void handleLiveScreenshot() {
   server.setContentLength(fileBytes);
   server.send(200, "image/bmp", "");
   WiFiClient client = server.client();
-  bool ok = writeClientAll(client, hdr, sizeof(hdr));
+#if !defined(BOARD_IS_JC8012P4A1C)
+  client.setNoDelay(true);
+#endif
+  const uint32_t started = millis();
+#if defined(BOARD_IS_JC8012P4A1C)
+  constexpr uint32_t previewStallMs = 500, previewChunkMs = 1500;
+#else
+  constexpr uint32_t previewStallMs = 2000, previewChunkMs = 2500;
+#endif
+  bool ok = writeClientAll(client, hdr, sizeof(hdr), previewStallMs, previewChunkMs);
+  uint32_t completed = ok ? sizeof(hdr) : 0;
   for (int y = h - 1; y >= 0 && ok; y--) {
+#if !defined(BOARD_IS_JC8012P4A1C)
+    if (millis() - started >= 10000) { ok = false; break; }
+#endif
     const uint16_t* src = fb + (size_t)y * w;
     for (int x = 0; x < w; x++) {
       const uint16_t c = src[x];
@@ -2060,14 +2097,97 @@ static void handleLiveScreenshot() {
       row[x * 3 + 1] = (uint8_t)((((c >> 5) & 0x3F) * 255) / 63);
       row[x * 3 + 2] = (uint8_t)((((c >> 11) & 0x1F) * 255) / 31);
     }
-    ok = writeClientAll(client, row, rowBytes);
+    ok = writeClientAll(client, row, rowBytes, previewStallMs, previewChunkMs);
+    if (ok) completed += rowBytes;
     esp_task_wdt_reset();
   }
   if (!ok) {
-    debugSerial.println("HTTP live screenshot transfer incomplete");
+    debugSerial.printf("HTTP live screenshot transfer incomplete: completed chunks=%lu/%lu bytes in %lu ms\n",
+                       (unsigned long)completed, (unsigned long)fileBytes, (unsigned long)(millis() - started));
     client.stop();
   }
   free(row);
+}
+
+// JPEG preview uses the same native little-endian RGB565 frame as BMP.
+// Encode before sending headers so Content-Length is exact and failures can
+// return a normal HTTP error. Keep the output and encoder state in PSRAM.
+static void handleLiveJpeg() {
+  const uint16_t* fb = deck::panelLatestLvFrame();
+  const int w = deck::logicalW(), h = deck::logicalH();
+  // All supported panel orientations are multiples of the 16x16 MCU size.
+  if (!fb || w <= 0 || h <= 0 || (w % 16) || (h % 16)) {
+    server.send(503, "text/plain", "JPEG frame unavailable");
+    return;
+  }
+  const size_t capacity = (size_t)w * h * 2 + 4096;
+  // Leave extra physical headroom for the encoder's final MCU before its
+  // high-water check; only the declared capacity is available to the encoder.
+  uint8_t* output = (uint8_t*)heap_caps_malloc(capacity + 4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  void* state = heap_caps_malloc(sizeof(JPEGENC), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!output || !state) {
+    free(output);
+    free(state);
+    server.send(503, "text/plain", "Not enough PSRAM for JPEG");
+    return;
+  }
+  JPEGENC* encoder = new (state) JPEGENC;
+  JPEGENCODE position = {};
+  const uint32_t started = millis();
+  int rc = encoder->open(output, (int)capacity);
+  if (rc == JPEGE_SUCCESS)
+    rc = encoder->encodeBegin(&position, w, h, JPEGE_PIXEL_RGB565,
+                              JPEGE_SUBSAMPLE_420, JPEGE_Q_HIGH);
+  for (int y = 0; y < h && rc == JPEGE_SUCCESS; y += 16) {
+    for (int x = 0; x < w && rc == JPEGE_SUCCESS; x += 16) {
+      // addMCU takes a non-const pointer but only reads the source pixels.
+      rc = encoder->addMCU(&position, (uint8_t*)(fb + (size_t)y * w + x), w * 2);
+    }
+    esp_task_wdt_reset();
+    delay(0);
+  }
+  const int bytes = rc == JPEGE_SUCCESS ? encoder->close() : 0;
+  const int error = encoder->getLastError();
+  encoder->~JPEGENC();
+  free(state);
+  const uint32_t encodeMs = millis() - started;
+  if (rc != JPEGE_SUCCESS || error != JPEGE_SUCCESS || bytes < 4 ||
+      (size_t)bytes > capacity || output[0] != 0xff || output[1] != 0xd8 ||
+      output[bytes - 2] != 0xff || output[bytes - 1] != 0xd9) {
+    debugSerial.printf("JPEG preview encode failed: rc=%d error=%d bytes=%d\n", rc, error, bytes);
+    free(output);
+    server.send(503, "text/plain", "JPEG encode failed");
+    return;
+  }
+
+  server.setContentLength((size_t)bytes);
+  server.send(200, "image/jpeg", "");
+  WiFiClient client = server.client();
+#if !defined(BOARD_IS_JC8012P4A1C)
+  client.setNoDelay(true);
+  constexpr uint32_t stallMs = 2000, chunkMs = 2500;
+#else
+  constexpr uint32_t stallMs = 500, chunkMs = 1500;
+#endif
+  const uint32_t transferStarted = millis();
+  size_t offset = 0;
+  while (offset < (size_t)bytes && millis() - transferStarted < 10000) {
+    const size_t count = min((size_t)2048, (size_t)bytes - offset);
+    if (!writeClientAll(client, output + offset, count, stallMs, chunkMs)) break;
+    offset += count;
+    esp_task_wdt_reset();
+    delay(0);
+  }
+  free(output);
+  if (offset != (size_t)bytes) {
+    debugSerial.printf("HTTP JPEG preview incomplete: completed chunks=%u/%d\n",
+                       (unsigned)offset, bytes);
+    client.stop();
+  }
+  debugSerial.printf("JPEG preview: %dx%d, %d bytes, encode=%lu ms, send=%lu ms, complete=%d, internal free=%u\n",
+                     w, h, bytes, (unsigned long)encodeMs,
+                     (unsigned long)(millis() - transferStarted), offset == (size_t)bytes,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
 // POST /api/deck/swipe?dir=1|-1[&axis=v] - bench hook, one full page slide.
@@ -3986,6 +4106,7 @@ void initWebServer() {
   authOn("/api/factory-reset", HTTP_POST, handleFactoryReset);
   authOn("/api/status", HTTP_GET, handleApiStatus);
   authOn("/screen_live.bmp", HTTP_GET, handleLiveScreenshot);
+  authOn("/screen_live.jpg", HTTP_GET, handleLiveJpeg);
   authOn("/api/deck/swipe", HTTP_POST, handleDeckSwipe);
   authOn("/api/deck/panel", HTTP_POST, handleDeckPanel);
   authOn("/api/deck/card", HTTP_POST, handleDeckCard);

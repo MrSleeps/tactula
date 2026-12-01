@@ -161,8 +161,9 @@ void mqttUiSnapshot(MqttSnapshot& out) {
   out.pages = pageNames();
   const int active = sh.active;
   if (active >= 0 && active < (int)out.pages.size()) out.state[MQ_PAGE] = out.pages[active];
-  out.state[MQ_NIGHT] = manualNightActive() ? "ON" : "OFF";
+  out.state[MQ_NIGHT] = nightBrightnessActive() ? "ON" : "OFF";
   // Match the 0-100% web slider while storing full 8-bit PWM in NVS.
+  out.state[MQ_SCREEN_BRIGHTNESS] = String((brightness * 100U + 127U) / 255U);
   out.state[MQ_NIGHT_BRIGHTNESS] = String((backlightSettings.nightBrightness * 100U + 127U) / 255U);
   const uint32_t touch = touchLastActivity();
   out.state[MQ_TOUCH] = touch && millis() - touch < 60000 ? "ON" : "OFF";
@@ -188,7 +189,7 @@ void mqttUiCommand(MqttObject object, const String& payload) {
     setManualNight(payload == "ON");
     updateBacklightControl();
     qpSyncValues();
-  } else if (object == MQ_NIGHT_BRIGHTNESS) {
+  } else if (object == MQ_NIGHT_BRIGHTNESS || object == MQ_SCREEN_BRIGHTNESS) {
     // MQTT number command: accept only a whole percentage from 0 to 100.
     // Reject partial strings such as "13foo" instead of silently applying 13.
     if (payload.isEmpty() || payload.length() > 3) return;
@@ -198,10 +199,11 @@ void mqttUiCommand(MqttObject object, const String& payload) {
       if (c < '0' || c > '9') return;
       percent = percent * 10 + (c - '0');
     }
-    if (percent > 100) return;
+    if (percent > 100 || (object == MQ_SCREEN_BRIGHTNESS && percent == 0)) return;
     const uint8_t level = (uint8_t)((percent * 255U + 50U) / 100U);
-    if (backlightSettings.nightBrightness == level) return;
-    backlightSettings.nightBrightness = level;
+    uint8_t& storedLevel = object == MQ_SCREEN_BRIGHTNESS ? brightness : backlightSettings.nightBrightness;
+    if (storedLevel == level) return;
+    storedLevel = level;
     refreshBacklightControl();
     updateBacklightControl();
     qpSyncValues();

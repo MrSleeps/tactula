@@ -200,19 +200,22 @@ struct NetworkSettings {
   char subnet[16];
   char dns[16];
   bool showIPAtStartup;   // show the IP screen for a moment after WiFi connects
-  uint8_t timezoneIndex;  // unused
+  uint8_t timezoneIndex;  // persisted timezone mode (legacy byte, unchanged layout)
   char timezoneStr[64];   // POSIX TZ string
   bool use24h;            // top bar clock: 24h (default) or 12h
   uint8_t dateFormat;     // unused
   bool mdnsEnabled;       // advertise <hostname>.local over mDNS
-  char hostname[32];      // sanitized [a-z0-9-], default "tactula-<MAC4>"
+  char hostname[32];      // sanitized [a-z0-9-], default "tactula-<MAC6>"
 };
 
 extern char wifiSSID[33];
 extern char wifiPass[65];
 extern uint8_t brightness;
 extern bool manualNightSetting;
+extern uint32_t nightOverrideUntil;
 void saveManualNightSetting();
+extern bool manualDisplayOffSetting;
+void saveManualDisplayOffSetting();
 extern DisplaySettings dispSettings;
 extern NetworkSettings netSettings;
 extern BacklightSettings backlightSettings;
@@ -237,6 +240,8 @@ void defaultLedSettings(LedSettings& ls);
 // Normalize a string into a valid mDNS/DNS label: lowercase, keep only
 // [a-z0-9-], strip leading/trailing hyphens; ensure the name starts with
 // "tactula" (e.g. "office" -> "tactula-office").
+constexpr uint8_t TZ_MODE_AUTO = 0xA1, TZ_MODE_MANUAL = 0xA2;
+void deviceIdentitySuffix(char out[7]);
 void sanitizeHostname(const char* in, char* out, size_t outSize);
 
 #endif // SETTINGS_H

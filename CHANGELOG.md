@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.0.0-beta.8
+
+- Native Home Assistant TTS on S3 and P4, with optional custom voice, language, caching, media player and test speech.
+- Sound only, speech only or chime followed by speech; custom spoken text, spoken titles and per-message tts/chime overrides.
+- Independent bounded announcement queue, player state subscriptions, duration-aware sequencing and completion timeouts.
+- Persist TTS and notification audio preferences in settings and backups. Companion is optional; volume restoration and music resumption are not implemented.
+
+## v2.0.0-beta.7
+
+- Four notification styles, individual timeouts, silent/wake overrides, MDI icons, custom colours and authenticated REST notifications.
+- Dedicated Audio page, independent timer and notification outputs, shared default HA player, remote playback of uploaded WAVs and Companion sound aliases (Companion v0.8.7).
+- Configurable idle page return and button-only pages; improved HTTP asset and live-screen transfer reliability.
+
 ## v2.0.0-beta.5
 
 ### Countdown timer

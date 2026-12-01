@@ -77,7 +77,7 @@ These animation examples also originate from Keralots' TouchDeck documentation. 
 - **Photo frame:** display photographs with an optional clock and weather when idle. [Setup](docs/PHOTO_FRAME.md)
 - **Companion:** manage images, crops, remote sources and separate wallpaper/photo frame galleries in Home Assistant. [Setup](docs/COMPANION.md)
 - **Countdown timer:** configurable local and Home Assistant alarms with optional Companion sounds. [Setup](docs/COUNTDOWN_TIMER.md)
-- **Notifications:** Home Assistant messages, persistent alerts, automatic dismissal and recent history. [Setup](docs/NOTIFICATIONS.md)
+- **Notifications:** Home Assistant messages in four presentation styles, persistent alerts, custom sounds, recent history and native text-to-speech with custom voices (beta.8). [Setup](docs/NOTIFICATIONS.md)
 - **Security:** optional widget and firmware PINs and web portal authentication. [Setup](docs/SECURITY.md)
 - **Screen sleep** on Home Assistant presence, night schedules for the backlight and the status LED. [More](GUIDE.md#screen-sleep)
 - **MQTT discovery:** the deck shows up in Home Assistant with its screen, page, night mode and a message toast. [More](GUIDE.md#mqtt-home-assistant-discovery)

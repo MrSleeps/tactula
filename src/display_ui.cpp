@@ -28,10 +28,10 @@ static bool g_night_active = false;
 static bool g_led_night = false;
 static bool g_time_valid = false;
 static bool g_backlight_refresh = true;
-static bool g_manual_display_off = false;
 static bool g_idle_sleep = false;
 static uint8_t g_idle_level = 0;  // backlight cap while idle-asleep, 0 = off
 static bool g_night_window = false;
+static bool inNightWindow(uint16_t minute, uint16_t start, uint16_t end);
 static bool g_wake_presence = false;
 static uint32_t g_last_backlight_check_ms = 0;
 
@@ -63,12 +63,12 @@ uint8_t currentBacklightLevel() { return lastAppliedBrightness; }
 bool nightBrightnessActive() { return g_night_active; }
 bool ledNightActive() { return g_led_night; }
 bool backlightTimeValid() { return g_time_valid; }
-bool manualDisplayOff() { return g_manual_display_off; }
+bool manualDisplayOff() { return manualDisplayOffSetting; }
 bool manualNightActive() { return manualNightSetting; }
-bool displaySleepingForTouch() { return g_manual_display_off || g_idle_sleep || g_target == 0; }
+bool displaySleepingForTouch() { return manualDisplayOffSetting || g_idle_sleep || g_target == 0; }
 bool idleSleepActive() { return g_idle_sleep; }
 bool nightWakeActive() {
-  return presenceSettings.nightWake && g_wake_presence && g_night_window && !manualNightSetting;
+  return presenceSettings.nightWake && g_wake_presence && g_night_active && g_night_window && !manualNightSetting;
 }
 bool nightScreenOff() {
   return g_night_active && !backlightSettings.nightBrightness &&
@@ -82,16 +82,44 @@ void setNightWakePresence(bool present) {
   refreshBacklightControl();
 }
 
+// Calculate the current scheduled interval's end in local time, including
+// overnight schedules. An explicit OFF suppresses only this interval.
+static uint32_t scheduledNightEnd(time_t epoch) {
+  if (epoch < 1609459200 || !backlightSettings.nightEnabled) return 0;
+  struct tm local;
+  localtime_r(&epoch, &local);
+  const uint16_t minute = local.tm_hour * 60 + local.tm_min;
+  const uint16_t start = backlightSettings.nightStartMinute;
+  const uint16_t end = backlightSettings.nightEndMinute;
+  if (!inNightWindow(minute, start, end)) return 0;
+  if (start > end && minute >= start) ++local.tm_mday;
+  local.tm_hour = end / 60;
+  local.tm_min = end % 60;
+  local.tm_sec = 0;
+  local.tm_isdst = -1;
+  const time_t until = mktime(&local);
+  return until > epoch && uint64_t(until) <= UINT32_MAX ? uint32_t(until) : 0;
+}
+
 void setManualNight(bool on) {
-  if (manualNightSetting != on) {
-    manualNightSetting = on;
+  const uint32_t end = scheduledNightEnd(time(nullptr));
+  // ON within the schedule resumes scheduled behaviour, not a permanent
+  // forced-on state. Outside the schedule, retain the existing manual mode.
+  const bool manual = on && (manualNightSetting || !end);
+  const uint32_t overrideUntil = on ? 0 : end;
+  if (manualNightSetting != manual || nightOverrideUntil != overrideUntil) {
+    manualNightSetting = manual;
+    nightOverrideUntil = overrideUntil;
     saveManualNightSetting();
   }
   refreshBacklightControl();
 }
 
 void setManualDisplayOff(bool off) {
-  g_manual_display_off = off;
+  if (manualDisplayOffSetting != off) {
+    manualDisplayOffSetting = off;
+    saveManualDisplayOffSetting();
+  }
   refreshBacklightControl();
 }
 
@@ -104,7 +132,7 @@ void setIdleSleep(bool sleep, uint8_t level) {
 }
 
 void wakeDisplay() {
-  g_manual_display_off = false;
+  setManualDisplayOff(false);
   setIdleSleep(false, 0);
   refreshBacklightControl();
 }
@@ -172,7 +200,12 @@ void updateBacklightControl() {
                   inNightWindow(minute, ledSettings.nightStartMinute, ledSettings.nightEndMinute);
   }
   g_night_window = nightWindow;
-  g_night_active = nightWindow || manualNightSetting;
+  if (nightOverrideUntil && g_time_valid &&
+      (!nightWindow || epoch >= time_t(nightOverrideUntil))) {
+    nightOverrideUntil = 0;
+    saveManualNightSetting();
+  }
+  g_night_active = manualNightSetting || (nightWindow && !nightOverrideUntil);
 
   uint8_t target = g_night_active ? backlightSettings.nightBrightness : brightness;
   if (nightWakeActive()) target = max(target, presenceSettings.nightWakeLevel);
@@ -187,7 +220,7 @@ void updateBacklightControl() {
     }
   }
   if (g_idle_sleep) target = min(target, g_idle_level);
-  if (g_manual_display_off) target = 0;
+  if (manualDisplayOffSetting) target = 0;
 #if defined(BOARD_IS_JC8012P4A1C)
   const uint16_t fade = g_target < 0 && target > 0 ? 300 : g_next_fade_ms;
 #else

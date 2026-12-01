@@ -2530,6 +2530,7 @@ void openConfirm(int tileIdx, bool hold) {
 
 // A confirmation-only development dialog. No credential is installed.
 bool companionPrompt(uint32_t remainingMs, const String& code) {
+  if (dashboardIsLocked()) return false;
   // Pairing must not be blocked by a persistent notification. Keep it queued.
   if (remainingMs && s_notificationCard && !s_ed.root && !s_qp.open &&
       !sh.owned && compMode() == COMP_NONE && !touchIsDown() &&

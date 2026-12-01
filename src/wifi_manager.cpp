@@ -67,9 +67,9 @@ static void startAP() {
   MDNS.end();  // tear down any responder bound to the now-dead STA interface
 
   // Build SSID from MAC
-  uint32_t mac = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
-  char ssidBuf[32];
-  snprintf(ssidBuf, sizeof(ssidBuf), "%s%04x", WIFI_AP_PREFIX, mac);
+  char suffix[7], ssidBuf[32];
+  deviceIdentitySuffix(suffix);
+  snprintf(ssidBuf, sizeof(ssidBuf), "%s%s", WIFI_AP_PREFIX, suffix);
   apSSID = ssidBuf;
 
   // Use AP+STA so we can probe STA while serving the config portal

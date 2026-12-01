@@ -53,6 +53,7 @@
   </main>
   <script>
     (function () {
+      {{include:timezone-rules.js}}
       const form = document.getElementById('wifiSetupForm');
       const btn = document.getElementById('connectBtn');
       const status = document.getElementById('setupStatus');
@@ -121,6 +122,8 @@
         failures = 0;
         try {
           const body = new URLSearchParams(new FormData(form));
+          const detected = browserTimezone();
+          if (detected.rule) body.set('detectedTimezone', detected.rule);
           const response = await fetch('/save/wifi', {method:'POST',body,cache:'no-store'});
           const result = await response.json();
           if (!response.ok) throw new Error(result.message || 'Could not start WiFi connection');

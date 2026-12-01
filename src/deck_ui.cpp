@@ -326,6 +326,7 @@ static void trackHomeTap(const TouchPoint& p) {
   }
 }
 
+static bool dashboardPinVisible();
 void indevRead(lv_indev_t* indev, lv_indev_data_t* data) {
 #if defined(BOARD_IS_JC8012P4A1C)
   if (s_displayTest == DeckDisplayTest::RenderOnly) {
@@ -334,6 +335,11 @@ void indevRead(lv_indev_t* indev, lv_indev_data_t* data) {
   }
 #endif
   const TouchPoint p = touchForLvgl();
+  if (dashboardIsLocked() && !dashboardPinVisible()) {
+    lv_indev_reset(indev, nullptr);
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
   trackHomeTap(p);
   // Drop the press before LVGL handles the release from a swipe.
   if (p.cancel) lv_indev_reset(indev, nullptr);
@@ -406,10 +412,16 @@ static char s_updatePin[9] = {};
 static char s_confirmVersion[40] = {};
 static uint8_t s_pinLength = 0;
 static uint32_t s_pinOpened = 0;
-// -1 = firmware, -2 = editor, >=0 = index of one protected widget.
+// -1 = firmware, -2 = editor, -3 = quick settings, -4 = dashboard unlock; >=0 = widget.
 static int s_pinTarget = -1, s_pinPage = -1;
 static int s_widgetUnlocked = -1, s_editorGrant = -1;
 static uint32_t s_widgetAt = 0, s_widgetRevision = 0, s_editorRevision = 0;
+static bool s_quickSession = false;
+static uint32_t s_quickActivity = 0, s_quickPinRevision = 0, s_quickPolicyRevision = 0;
+static bool s_quickGrant = false, s_dashboardLocked = false, s_securityLoaded = false;
+static uint32_t s_securityRevision = 0, s_securityPinRevision = 0, s_securitySince = 0;
+bool dashboardIsLocked() { return s_dashboardLocked; }
+static bool dashboardPinVisible() { return s_firmwareConfirm && s_pinTarget == -4; }
 static constexpr uint32_t WIDGET_UNLOCK_MS = 30000;
 static void openUpdatePin(int target = -1, int page = -1);
 static void lockWidgets();
@@ -422,10 +434,11 @@ static bool widgetPinGranted(const TileRt& r) {
       millis() - s_widgetAt < WIDGET_UNLOCK_MS);
 }
 bool tilePinAccess(const TileRt& r, bool prompt) {
+  if (s_dashboardLocked) return false;
   if (widgetPinGranted(r)) return true;
   if (!prompt || r.off || r.page != sh.active || s_firmwareConfirm) return false;
   if (!deckAuth::widgetPinEnabled()) {
-    deckToastShow("Set a widget PIN in Security", 2200);
+    deckToastShow("Set a dashboard PIN in Security", 2200);
     return false;
   }
   const int idx = int(&r - s_tiles.data());
@@ -434,25 +447,46 @@ bool tilePinAccess(const TileRt& r, bool prompt) {
   return false; // never replay a tap/drag after PIN entry
 }
 static bool editorNeedsPin() {
-  if (deckAuth::widgetPinEnabled()) return true;
+  const auto policy = deckAuth::editorPolicy();
+  if (policy == deckAuth::RequirePin || (policy == deckAuth::Legacy && deckAuth::widgetPinEnabled())) return true;
+  // Editing a protected widget must not provide a PIN bypass.
   for (const auto& page : s_cfg.pages)
     for (const auto& tile : page.tiles) if (tile.requirePin) return true;
   return false;
 }
 bool editorPinAccess(int page) {
+  if (s_dashboardLocked || deckAuth::editorPolicy() == deckAuth::Disabled) return false;
   if (!editorNeedsPin()) return true;
   if (s_editorGrant == page && s_editorRevision == deckAuth::widgetPinRevision()) {
     s_editorGrant = -1;
     return true;
   }
   if (!deckAuth::widgetPinEnabled()) {
-    deckToastShow("Set a widget PIN in Security", 2200);
+    deckToastShow("Set a dashboard PIN in Security", 2200);
     return false;
   }
   if (!s_firmwareConfirm && page == sh.active) {
     lockWidgets();
     openUpdatePin(-2, page);
   }
+  return false;
+}
+bool quickPanelPinAccess() {
+  if (s_dashboardLocked || deckAuth::quickPolicy() == deckAuth::Disabled) return false;
+  if (deckAuth::quickPolicy() != deckAuth::RequirePin) return true;
+  if (s_quickGrant) { s_quickGrant = false; return true; }
+  const uint32_t grace = uint32_t(deckAuth::quickGraceSeconds()) * 1000U;
+  if (s_quickSession && grace && deckAuth::widgetPinEnabled() &&
+      s_quickPinRevision == deckAuth::widgetPinRevision() &&
+      s_quickPolicyRevision == deckAuth::dashboardPolicyRevision() &&
+      !displaySleepingForTouch() && !frameActive() &&
+      millis() - s_quickActivity < grace) return true;
+  s_quickSession = false;
+  if (!deckAuth::widgetPinEnabled()) {
+    deckToastShow("Set a dashboard PIN in Security", 2200);
+    return false;
+  }
+  if (!s_firmwareConfirm) { lockWidgets(); openUpdatePin(-3, sh.active); }
   return false;
 }
 static void clearUpdatePin() {
@@ -499,6 +533,18 @@ static void submitUpdatePin() {
         s_editorGrant = page;
         edOpen(page);
         s_editorGrant = -1;
+      } else if (target == -3 && !s_dashboardLocked && deckAuth::quickPolicy() == deckAuth::RequirePin) {
+        s_quickSession = deckAuth::quickGraceSeconds() != 0;
+        s_quickActivity = millis();
+        s_quickPinRevision = deckAuth::widgetPinRevision();
+        s_quickPolicyRevision = deckAuth::dashboardPolicyRevision();
+        s_quickGrant = true;
+        showPanel(true);
+        s_quickGrant = false;
+      } else if (target == -4) {
+        s_dashboardLocked = false;
+        s_securitySince = millis();
+        if (touchIsDown()) touchSuppressUntilRelease();
       } else if (target >= 0 && size_t(target) < s_tiles.size() &&
                  !s_tiles[target].off && s_tiles[target].page == page &&
                  s_tiles[target].def->requirePin) {
@@ -510,7 +556,7 @@ static void submitUpdatePin() {
     }
     updatePinMask();
     if (s_pinStatus) lv_label_set_text(s_pinStatus, result == deckAuth::PinResult::Locked ?
-        "Too many attempts. Wait 30s." : "Incorrect widget PIN.");
+        "Too many attempts. Wait 30s." : "Incorrect dashboard PIN.");
     return;
   }
   using R = firmwareUpdate::TouchInstallResult;
@@ -580,7 +626,7 @@ static void openUpdatePin(int target, int page) {
   lv_obj_t* title = lv_label_create(card);
   lv_obj_set_style_text_font(title, labelFont, 0);
   lv_obj_set_style_text_color(title, lv_color_hex(C_TEXT), 0);
-  lv_label_set_text(title, target == -1 ? "Firmware update PIN" : target == -2 ? "Editor PIN" : "Widget PIN");
+  lv_label_set_text(title, target == -1 ? "Firmware update PIN" : target == -2 ? "Editor PIN" : target == -3 ? "Quick settings PIN" : target == -4 ? "Dashboard locked" : "Widget PIN");
   lv_obj_set_pos(title, pad, pad + (headH - lv_font_get_line_height(labelFont))/2);
   auto button = [&](int x, int y, int bw, int bh, const char* label, const lv_font_t* font,
                     bool primary, lv_event_cb_t cb, void* data) {
@@ -628,9 +674,36 @@ static void openUpdatePin(int target, int page) {
   lv_obj_set_pos(s_pinStatus,pad,y);
   lv_obj_set_style_text_font(s_pinStatus,labelFont,0);
   lv_obj_set_style_text_color(s_pinStatus,lv_color_hex(C_DIM),0);
-  lv_label_set_text(s_pinStatus,target == -1 ? "Enter firmware PIN to install." : "Enter widget PIN to unlock.");
+  lv_label_set_text(s_pinStatus,target == -1 ? "Enter firmware PIN to install." : "Enter dashboard PIN to unlock.");
 }
 
+// Keep the live dashboard readable until someone asks to unlock it.
+static void openDashboardLockCover() {
+  if (s_firmwareConfirm) return;
+  s_pinTarget = -4;
+  s_pinPage = sh.active;
+  setModalOpen(true);
+  s_firmwareConfirm = lv_obj_create(lv_layer_top());
+  lv_obj_remove_style_all(s_firmwareConfirm);
+  lv_obj_set_size(s_firmwareConfirm, logicalW(), logicalH());
+  lv_obj_center(s_firmwareConfirm);
+  lv_obj_add_flag(s_firmwareConfirm, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(s_firmwareConfirm, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_opa(s_firmwareConfirm, LV_OPA_TRANSP, 0);
+  auto* label = lv_label_create(s_firmwareConfirm);
+  lv_label_set_text(label, "Locked - tap to unlock");
+  lv_obj_set_style_text_font(label, logicalW() >= 800 ? &deck_font_20 : &deck_font_14, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(C_TEXT), 0);
+  lv_obj_set_style_bg_color(label, lv_color_hex(C_PANEL), 0);
+  lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(label, 8, 0);
+  lv_obj_set_style_pad_all(label, 8, 0);
+  lv_obj_align(label, LV_ALIGN_BOTTOM_MID, 0, -12);
+  lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(s_firmwareConfirm, [](lv_event_t*) {
+    if (s_dashboardLocked) openUpdatePin(-4, sh.active);
+  }, LV_EVENT_SHORT_CLICKED, nullptr);
+}
 static void refreshPinShields() {
   for (auto& r : s_tiles) {
     if (!r.pinShield) continue;
@@ -688,7 +761,7 @@ static void downloadFirmwareFromTouch(lv_event_t*) {
   closeFirmwareConfirm(nullptr);
 }
 static void openFirmwareConfirmation(lv_event_t*) {
-  if (s_firmwareConfirm) return;
+  if (s_firmwareConfirm || s_dashboardLocked) return;
   const auto st = firmwareUpdate::snapshot();
   snprintf(s_confirmVersion,sizeof(s_confirmVersion),"%s",st.version);
   if (!st.allowTouchUpdates && !(st.staged && st.webConfirmationAuthorized)) return;
@@ -1596,7 +1669,7 @@ void updateHeaders() {
   if (s_pinTarget == -1 && !updateState.allowTouchUpdates &&
       !updateState.webConfirmationAuthorized && s_firmwareConfirm)
     dismissFirmwareConfirm();
-  if (firmwareUpdate::takeTouchConfirmationRequest()) {
+  if (!s_dashboardLocked && firmwareUpdate::takeTouchConfirmationRequest()) {
     dismissFirmwareConfirm();
     openFirmwareConfirmation(nullptr);
   }
@@ -1605,7 +1678,7 @@ void updateHeaders() {
   // optional header update badge (or the whole header) is disabled.
   if (!updateState.staged) {
     s_firmwarePrompted = false;
-  } else if (updateState.allowTouchUpdates && !s_firmwarePrompted && updateState.promptOnStage) {
+  } else if (!s_dashboardLocked && updateState.allowTouchUpdates && !s_firmwarePrompted && updateState.promptOnStage) {
     // Only a manual Download OTA request interrupts the touchscreen.
     // Automatic downloads advertise readiness through the header icon.
     s_firmwarePrompted = true;
@@ -2203,13 +2276,70 @@ void deckTick() {
   }
   const bool screenLocked = displaySleepingForTouch() || manualDisplayOff() ||
       frameActive() || getScreenState() != SCREEN_DECK;
+  // Check expiry before extending a session: the first touch after a long
+  // idle period must never renew an expired authorization.
+  if (s_quickSession) {
+    const uint32_t now = millis();
+    const uint32_t grace = uint32_t(deckAuth::quickGraceSeconds()) * 1000U;
+    if (screenLocked || s_dashboardLocked || !grace ||
+        s_quickPinRevision != deckAuth::widgetPinRevision() ||
+        s_quickPolicyRevision != deckAuth::dashboardPolicyRevision() ||
+        now - s_quickActivity >= grace) {
+      s_quickSession = false;
+      if (!compOwnsScreen() && !sh.owned && deckAuth::quickPolicy() == deckAuth::RequirePin) hidePanelNow();
+    } else {
+      const uint32_t last = touchLastActivity();
+      if (int32_t(last - s_quickActivity) > 0) s_quickActivity = last;
+    }
+  }
   if (s_widgetUnlocked >= 0 && (screenLocked ||
       size_t(s_widgetUnlocked) >= s_tiles.size() || !widgetPinGranted(s_tiles[s_widgetUnlocked])))
     lockWidgets();
   if (s_pinTarget != -1 && screenLocked) dismissFirmwareConfirm();
-  if (s_ed.root && editorNeedsPin() &&
-      (screenLocked || s_editorRevision != deckAuth::widgetPinRevision() ||
-       millis() - touchLastActivity() >= 120000)) edClose();
+  if (s_ed.root && (deckAuth::editorPolicy() == deckAuth::Disabled ||
+      (editorNeedsPin() && (screenLocked || s_editorRevision != deckAuth::widgetPinRevision() ||
+       millis() - touchLastActivity() >= 120000)))) edClose();
+
+  // Local-only lock: never stop MQTT, HA polling or rendering.
+  if (!compOwnsScreen() && !sh.owned) {
+    const uint32_t now = millis();
+    const uint32_t policyRev = deckAuth::dashboardPolicyRevision();
+    const uint32_t pinRev = deckAuth::widgetPinRevision();
+    if (policyRev != s_securityRevision || pinRev != s_securityPinRevision) {
+      s_securityRevision = policyRev;
+      s_securityPinRevision = pinRev;
+      s_securitySince = now;
+      s_quickGrant = false;
+      s_quickSession = false;
+      s_editorGrant = -1;
+      if (s_pinTarget != -1) dismissFirmwareConfirm();
+      hidePanelNow();
+      edClose();
+      lockWidgets();
+      // An enabled lock also protects against bypass by power cycling.
+      if (!s_securityLoaded && policyRev) {
+        s_securityLoaded = true;
+        s_dashboardLocked = deckAuth::lockSeconds() != 0;
+      }
+      if (!deckAuth::lockSeconds()) s_dashboardLocked = false;
+    }
+    const uint32_t timeout = uint32_t(deckAuth::lockSeconds()) * 1000U;
+    if (!timeout) s_dashboardLocked = false;
+    if (timeout && !s_dashboardLocked && !touchIsDown() &&
+        now - s_securitySince >= timeout && now - touchLastActivity() >= timeout) {
+      s_dashboardLocked = true;
+      s_quickSession = false;
+      hidePanelNow();
+      edClose();
+      closeModal();
+      lockWidgets();
+      if (s_firmwareConfirm) closeFirmwareConfirm(nullptr);
+    }
+    if (s_dashboardLocked && !screenLocked && !s_firmwareConfirm && sh.active >= 0) {
+      openDashboardLockCover();
+      if (touchIsDown()) touchSuppressUntilRelease();
+    }
+  }
 
   // System screens (splash, WiFi setup, OTA) cover the pages: no gestures,
   // no panel or card under them.
@@ -2223,7 +2353,7 @@ void deckTick() {
     edClose();
   }
   portENTER_CRITICAL(&s_mux);
-  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm && !s_buttonCleanup;
+  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm && !s_dashboardLocked && !s_buttonCleanup;
   portEXIT_CRITICAL(&s_mux);
   p4Trace::run(p4Trace::Stage::SystemScreen, [&] { sysScreenSync(sc); });
   // Once per boot, when the deck is first visible.
@@ -2233,14 +2363,14 @@ void deckTick() {
     deckToastShow("microSD card not working, using internal storage", 6000);
   }
 
-  if (!renderOnly) countdownTick(!systemScreen && !s_firmwareConfirm && !s_ed.root &&
+  if (!renderOnly) countdownTick(!systemScreen && !s_dashboardLocked && !s_firmwareConfirm && !s_ed.root &&
       !touchIsDown() && !compOwnsScreen() && compMode() == COMP_NONE &&
       !manualDisplayOff() && !nightScreenOff());
   if (compOwnsScreen()) return;  // LVGL stays frozen during a drag or slide
 
   p4Trace::run(p4Trace::Stage::Mqtt, [&] { mqttTick(); });
   if (compOwnsScreen()) return;
-  if (!renderOnly) notificationTick(!systemScreen && !s_firmwareConfirm && !s_ed.root &&
+  if (!renderOnly) notificationTick(!systemScreen && !s_dashboardLocked && !s_firmwareConfirm && !s_ed.root &&
       !touchIsDown() && compMode() == COMP_NONE && !sh.owned);
 
   if (frameActive()) {
@@ -2598,7 +2728,7 @@ bool deckTestConfirm(bool ok) {
 }
 
 bool deckTestEdit(const String& op, int tile, int x, int y, int w, int h) {
-  if (editorNeedsPin()) return false;
+  if (editorNeedsPin() || deckAuth::editorPolicy() == deckAuth::Disabled || s_dashboardLocked) return false;
   if (frameActive()) return false;
   if (!s_disp) return false;
   if (op == "open") {
@@ -2647,7 +2777,7 @@ bool deckTestSwipe(int dir, bool vertical) {
 }
 
 bool deckTestPanel(bool open) {
-  if (!s_disp || open == s_qp.open) return false;
+  if (!s_disp || open == s_qp.open || (open && (deckAuth::quickPolicy() != deckAuth::Allow || s_dashboardLocked))) return false;
   if (open && !s_qp.snap && getScreenState() == SCREEN_DECK && !frameActive() && !s_modalCard && !s_ed.root) {
     showPanel(true);
     return true;
@@ -2775,7 +2905,8 @@ bool uiTryBeginPanel(bool opening, Src& panel, Src& page, int& startOff, int& pa
   bool ok = false;
   portENTER_CRITICAL(&s_mux);
   const int a = sh.active;
-  if (sh.swipeEnabled && !sh.owned && !sh.modalOpen && sh.panelValid && !sh.panelBusy &&
+  if ((!opening || deckAuth::quickPolicy() == deckAuth::Allow) &&
+      sh.swipeEnabled && !sh.owned && !sh.modalOpen && sh.panelValid && !sh.panelBusy &&
       sh.panelOpen != opening) {
     if (opening) {
       page = {nullptr, 0, true};  // the live LVGL frame, no panel in it yet
@@ -2801,7 +2932,7 @@ bool uiRequestLivePanel(bool opening) {
   portENTER_CRITICAL(&s_mux);
   if (sh.swipeEnabled && !sh.owned && !sh.modalOpen && !sh.panelBusy &&
       sh.panelOpen != opening &&
-      (!sh.panelValid || (!opening && !sh.valid[sh.active]))) {
+      (!sh.panelValid || (opening && deckAuth::quickPolicy() != deckAuth::Allow) || (!opening && !sh.valid[sh.active]))) {
     s_livePanelRequest = opening ? 1 : -1;
     ok = true;
   }

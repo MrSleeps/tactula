@@ -253,6 +253,8 @@ bool deckEnsureBambuStarterPages(String& err);
 bool deckConfigStore(const String& text, DeckConfig& out, String& err);
 // LittleFS mounted (mounts on first call).
 bool deckFsReady();
+// True only when storage is available and no saved or recoverable deck exists.
+bool deckConfigIsFactory();
 // Explicit recovery/first-use operation. Formats only on user request when
 // the internal filesystem cannot mount. WARNING: erases its old contents.
 bool deckFsInitialize(String& err);

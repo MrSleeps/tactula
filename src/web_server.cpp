@@ -36,6 +36,7 @@
 #include "psram_json.h"
 #include "crash_log.h"
 #include <LittleFS.h>
+#include <Preferences.h>
 #include "web_pool.h"
 #include <errno.h>
 #include <ArduinoJson.h>
@@ -301,6 +302,60 @@ static bool validTimerOutput(const PresenceSettings& p, const AudioSettings& aud
   return !p.timerRemote || ((p.timerPlayer.length() || audio.defaultPlayer.length()) && p.timerMedia.length());
 }
 
+// Onboarding completion is device-local, not a browser cookie. Existing saved
+// dashboards (even damaged ones) are never eligible for starter replacement.
+static bool onboardingDismissed() {
+  Preferences prefs;
+  if (!prefs.begin("deckui", true)) return false;
+  const bool done = prefs.getBool("setupdone", false);
+  prefs.end();
+  return done;
+}
+static bool onboardingAvailable() {
+  return deck::deckConfigIsFactory() && deckBootConfigSource() == "built-in" &&
+      !deckBootConfigError().length() && !onboardingDismissed();
+}
+static void handleOnboardingStatus() {
+  JsonDocument doc;
+  doc["available"] = onboardingAvailable();
+  doc["has_token"] = deck::haHasToken();
+  doc["url"] = deck::haUrl();
+  doc["link"] = deck::haLinkName(deck::haLink());
+  doc["error"] = deck::haLastError();
+  String out;
+  serializeJson(doc, out);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", out);
+}
+static void handleOnboardingDismiss() {
+  Preferences prefs;
+  if (!prefs.begin("deckui", false)) {
+    sendJsonMessage(500, false, "Could not save setup status."); return;
+  }
+  const bool ok = prefs.putBool("setupdone", true) == 1;
+  prefs.end();
+  if (!ok) { sendJsonMessage(500, false, "Could not save setup status."); return; }
+  sendJsonMessage(200, true, "Setup finished.");
+}
+static void handleOnboardingStarter() {
+  // Recheck on the firmware, not just in the browser: a concurrent editor,
+  // restore or printer setup must never be overwritten by this endpoint.
+  if (!onboardingAvailable()) {
+    sendJsonMessage(409, false, "A dashboard already exists or setup was skipped. Use Pages & tiles."); return;
+  }
+  if (deck::haLink() != deck::HA_CONNECTED) {
+    sendJsonMessage(409, false, "Connect Home Assistant before creating a starter dashboard."); return;
+  }
+  if (!server.hasArg("plain") || server.arg("plain").length() > 8192) {
+    sendJsonMessage(400, false, "Invalid starter dashboard."); return;
+  }
+  String error;
+  if (!deckApplyConfig(server.arg("plain"), error)) {
+    sendJsonMessage(400, false, error.c_str()); return;
+  }
+  sendJsonMessage(200, true, "Starter dashboard saved.");
+}
+
 static void handleApiConfig() {
   JsonDocument doc(psramJson());
   doc["product"] = PRODUCT_NAME;
@@ -308,6 +363,7 @@ static void handleApiConfig() {
   doc["board"] = BOARD_VARIANT;
   doc["ip"] = WiFi.localIP().toString();
   doc["deck"] = true;
+  doc["onboarding_available"] = onboardingAvailable();
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   doc["bambu_available"] = true;
 #else
@@ -386,6 +442,7 @@ static void handleApiConfig() {
   JsonObject clock = doc["clock"].to<JsonObject>();
   clock["use24h"] = netSettings.use24h;
   clock["timezone"] = netSettings.timezoneStr;
+  clock["timezoneMode"] = netSettings.timezoneIndex == TZ_MODE_AUTO ? "auto" : "manual";
 
   JsonObject network = doc["network"].to<JsonObject>();
   network["ssid"] = wifiSSID;
@@ -483,6 +540,7 @@ static void handleConfigExport() {
   JsonObject clock = doc["clock"].to<JsonObject>();
   clock["use24h"] = netSettings.use24h;
   clock["timezone"] = netSettings.timezoneStr;
+  clock["timezoneMode"] = netSettings.timezoneIndex == TZ_MODE_AUTO ? "auto" : "manual";
 
   JsonObject network = doc["network"].to<JsonObject>();
   network["hostname"] = netSettings.hostname;
@@ -777,6 +835,15 @@ static void handleConfigImport() {
     return;
   }
   strlcpy(nextNetwork.timezoneStr, textValue, sizeof(nextNetwork.timezoneStr));
+  nextNetwork.timezoneIndex = nextNetwork.timezoneStr[0] ? TZ_MODE_MANUAL : TZ_MODE_AUTO;
+  if (clock["timezoneMode"].is<const char*>()) {
+    const String mode = clock["timezoneMode"].as<const char*>();
+    if (mode != "auto" && mode != "manual") {
+      sendJsonMessage(400, false, "Invalid clock.timezoneMode.");
+      return;
+    }
+    nextNetwork.timezoneIndex = mode == "auto" ? TZ_MODE_AUTO : TZ_MODE_MANUAL;
+  }
 
   READ_BOOL(network, "mdns", nextNetwork.mdnsEnabled);
   READ_BOOL(network, "showIp", nextNetwork.showIPAtStartup);
@@ -1645,7 +1712,44 @@ static void handleSaveNotifications() {
   sendJsonMessage(200, true, "Notification settings saved.");
 }
 
+// Browser detection is local, once per unconfigured device. Never overwrite
+// a stored timezone or manual override from a visiting browser.
+static bool validTimezoneRule(const String& rule) {
+  if (!rule.length() || rule.length() >= sizeof(netSettings.timezoneStr)) return false;
+  for (size_t i = 0; i < rule.length(); ++i) {
+    const char c = rule[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '+' || c == '-' || c == ':' ||
+          c == ',' || c == '.' || c == '/' || c == '<' || c == '>')) return false;
+  }
+  return true;
+}
+static void handleAutoTimezone() {
+  if (netSettings.timezoneIndex != TZ_MODE_AUTO || netSettings.timezoneStr[0]) {
+    sendJsonMessage(200, true, "Timezone already configured.");
+    return;
+  }
+  const String rule = server.arg("timezone");
+  if (!validTimezoneRule(rule)) {
+    sendJsonMessage(400, false, "Invalid timezone rule.");
+    return;
+  }
+  strlcpy(netSettings.timezoneStr, rule.c_str(), sizeof(netSettings.timezoneStr));
+  saveSettings();
+  configTzTime(netSettings.timezoneStr, "pool.ntp.org", "time.nist.gov");
+  refreshBacklightControl();
+  sendJsonMessage(200, true, "Timezone detected.");
+}
 static void handleSaveClock() {
+  const String rule = server.hasArg("timezone") ? server.arg("timezone") : String(netSettings.timezoneStr);
+  const String mode = server.hasArg("timezoneMode") ? server.arg("timezoneMode") :
+      server.hasArg("timezone") ? (rule.length() ? "manual" : "auto") :
+      (netSettings.timezoneIndex == TZ_MODE_AUTO ? "auto" : "manual");
+  if ((mode != "auto" && mode != "manual") ||
+      (rule.length() && !validTimezoneRule(rule)) || (mode == "manual" && !rule.length() && (server.hasArg("timezoneMode") || server.hasArg("timezone")))) {
+    sendJsonMessage(400, false, "Choose a valid timezone rule or automatic detection.");
+    return;
+  }
   if (server.hasArg("timerSettings")) {
     PresenceSettings nextPresence = presenceSettings;
     nextPresence.timerLocal = server.hasArg("timerLocal");
@@ -1687,9 +1791,10 @@ static void handleSaveClock() {
     presenceSettings.timerMedia = nextPresence.timerMedia;
   }
   if (server.hasArg("timeFormat")) netSettings.use24h = server.arg("timeFormat") != "12";
-  if (server.hasArg("timezone"))
-    strlcpy(netSettings.timezoneStr, server.arg("timezone").c_str(),
-            sizeof(netSettings.timezoneStr));
+  if (server.hasArg("timezone") || server.hasArg("timezoneMode")) {
+    netSettings.timezoneIndex = mode == "auto" ? TZ_MODE_AUTO : TZ_MODE_MANUAL;
+    strlcpy(netSettings.timezoneStr, rule.c_str(), sizeof(netSettings.timezoneStr));
+  }
   saveSettings();
   configTzTime(netSettings.timezoneStr, "pool.ntp.org", "time.nist.gov");
   refreshBacklightControl();
@@ -1761,6 +1866,10 @@ static void handleSaveWifiLegacy() {
   strlcpy(wifiSSID, ssid.c_str(), sizeof(wifiSSID));
   if (server.hasArg("pass") && server.arg("pass").length() > 0)
     strlcpy(wifiPass, server.arg("pass").c_str(), sizeof(wifiPass));
+  const String detected = server.arg("detectedTimezone");
+  if (netSettings.timezoneIndex == TZ_MODE_AUTO && !netSettings.timezoneStr[0] &&
+      validTimezoneRule(detected))
+    strlcpy(netSettings.timezoneStr, detected.c_str(), sizeof(netSettings.timezoneStr));
   saveSettings();
   sendJsonMessage(200, true, "WiFi settings saved. Device is restarting.", true);
   scheduleRestart(1500);
@@ -3655,6 +3764,10 @@ static void handleAuthStatus() {
   doc["username"] = "admin";
   doc["devicePinEnabled"] = deckAuth::devicePinEnabled();
   doc["widgetPinEnabled"] = deckAuth::widgetPinEnabled();
+  doc["editorPolicy"] = deckAuth::editorPolicy();
+  doc["quickPolicy"] = deckAuth::quickPolicy();
+  doc["lockSeconds"] = deckAuth::lockSeconds();
+  doc["quickGraceSeconds"] = deckAuth::quickGraceSeconds();
   String output;
   serializeJson(doc, output);
   server.sendHeader("Cache-Control", "no-store");
@@ -3662,6 +3775,28 @@ static void handleAuthStatus() {
 }
 
 static void handleAuthSave() {
+  if (server.arg("action") == "set_dashboard_policy") {
+    const String editor = server.arg("editorPolicy"), quick = server.arg("quickPolicy"), timeout = server.arg("lockSeconds");
+    const String grace = server.hasArg("quickGraceSeconds") ? server.arg("quickGraceSeconds") : String(deckAuth::quickGraceSeconds());
+    if ((grace != "0" && grace != "30" && grace != "60" && grace != "120" && grace != "300" && grace != "600") ||
+        (editor != "0" && editor != "1" && editor != "2" && editor != "3") ||
+        (quick != "1" && quick != "2" && quick != "3") ||
+        (timeout != "0" && timeout != "30" && timeout != "60" && timeout != "120" &&
+         timeout != "300" && timeout != "600" && timeout != "900" && timeout != "1800")) {
+      sendJsonMessage(400, false, "Invalid dashboard security settings.");
+      return;
+    }
+    if ((editor == "2" || quick == "2" || timeout != "0") && !deckAuth::widgetPinEnabled()) {
+      sendJsonMessage(400, false, "Set a dashboard PIN first.");
+      return;
+    }
+    if (!deckAuth::saveDashboardPolicy(editor.toInt(), quick.toInt(), timeout.toInt(), grace.toInt())) {
+      sendJsonMessage(500, false, "Could not save dashboard security settings.");
+      return;
+    }
+    sendJsonMessage(200, true, "Dashboard security saved.");
+    return;
+  }
   if (server.arg("action") == "set_widget_pin") {
     const String pin = server.arg("pin");
     if (!deckAuth::validDevicePin(pin.c_str()) || pin != server.arg("confirmPin")) {
@@ -3669,18 +3804,22 @@ static void handleAuthSave() {
       return;
     }
     if (!deckAuth::setWidgetPin(pin.c_str())) {
-      sendJsonMessage(500, false, "Could not save widget PIN.");
+      sendJsonMessage(500, false, "Could not save dashboard PIN.");
       return;
     }
-    sendJsonMessage(200, true, "Widget PIN saved.");
+    sendJsonMessage(200, true, "Dashboard PIN saved.");
     return;
   }
   if (server.arg("action") == "clear_widget_pin") {
-    if (!deckAuth::clearWidgetPin()) {
-      sendJsonMessage(500, false, "Could not remove widget PIN.");
+    if (deckAuth::editorPolicy() == deckAuth::RequirePin || deckAuth::quickPolicy() == deckAuth::RequirePin || deckAuth::lockSeconds()) {
+      sendJsonMessage(400, false, "Disable explicit PIN requirements and inactivity locking before removing the dashboard PIN.");
       return;
     }
-    sendJsonMessage(200, true, "Widget PIN removed.");
+    if (!deckAuth::clearWidgetPin()) {
+      sendJsonMessage(500, false, "Could not remove dashboard PIN.");
+      return;
+    }
+    sendJsonMessage(200, true, "Dashboard PIN removed.");
     return;
   }
   if (server.arg("action") == "set_device_pin") {
@@ -3828,6 +3967,7 @@ void initWebServer() {
   authOn("/save/notifications", HTTP_POST, handleSaveNotifications);
   authOn("/api/deck/notify", HTTP_POST, handleNotify);
   authOn("/save/clock", HTTP_POST, handleSaveClock);
+  authOn("/api/clock/detect", HTTP_POST, handleAutoTimezone);
   authOn("/save/network", HTTP_POST, handleSaveNetwork);
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   authOn("/api/office/bambu", HTTP_GET, handleOfficePrinterStatus);
@@ -3918,6 +4058,9 @@ void initWebServer() {
   authOn("/api/storage/initialize", HTTP_POST, handleFlashStorageInitialize);
   authOn("/api/deck", HTTP_GET, handleDeckGet);
   authOn("/api/deck", HTTP_POST, handleDeckPost);
+  authOn("/api/onboarding", HTTP_GET, handleOnboardingStatus);
+  authOn("/api/onboarding/dismiss", HTTP_POST, handleOnboardingDismiss);
+  authOn("/api/onboarding/starter", HTTP_POST, handleOnboardingStarter);
   authOn("/api/ha/status", HTTP_GET, handleHaStatus);
   authOn("/api/ha/config", HTTP_POST, handleHaConfig);
   authOn("/api/ha/forget", HTTP_POST, handleHaForget);

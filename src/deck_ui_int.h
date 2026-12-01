@@ -229,6 +229,7 @@ struct QuickPanel {
   bool open;
   bool stale;
   uint32_t lastStatus;
+  bool lastNight, lastNightWake;
 };
 
 constexpr int NAME_LINE_SP = -2;  // Montserrat's line height has room for accents
@@ -333,6 +334,8 @@ const char* actionVerb(const TileRt& r, const TileAction& a);
 void requestAction(TileRt& r, bool hold);
 bool tilePinAccess(const TileRt& r, bool prompt = true);
 bool editorPinAccess(int page);
+bool quickPanelPinAccess();
+bool dashboardIsLocked();
 void tileEvent(lv_event_t* e);
 void sliderEvent(lv_event_t* e);
 

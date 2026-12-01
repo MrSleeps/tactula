@@ -27,8 +27,16 @@ def read(root, name):
         return f.read().replace(b"\r\n", b"\n")  # same bytes whatever the checkout's line endings
 
 
+def expanded(root, name):
+    return re.sub(
+        rb"\{\{include:([\w.-]+)\}\}",
+        lambda m: read(root, m.group(1).decode()),
+        read(root, name),
+    )
+
+
 def version(root, name):
-    return hashlib.sha1(read(root, name)).hexdigest()[:8]
+    return hashlib.sha1(expanded(root, name)).hexdigest()[:8]
 
 
 def build(root):
@@ -39,15 +47,7 @@ def build(root):
         "",
     ]
     for name, cname in ASSETS:
-        data = read(root, name)
-        if name in ("index.html", "wifi-setup.html"):
-            # Build the shared Network form markup into each entrypoint.
-            # Keep this in web/ so all display editions use the same fields.
-            data = re.sub(
-                rb"\{\{include:([\w.-]+)\}\}",
-                lambda m: read(root, m.group(1).decode()),
-                data,
-            )
+        data = expanded(root, name)
         if name == "index.html":
             data = re.sub(rb"\{\{v:([\w.-]+)\}\}", lambda m: version(root, m.group(1).decode()).encode(), data)
         gz = gzip.compress(data, compresslevel=9, mtime=0)

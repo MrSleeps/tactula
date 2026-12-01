@@ -17,9 +17,9 @@
 #include <esp_heap_caps.h>
 
 namespace {
-const char* const OBJECTS[] = {"screen", "page", "night", "touch", "message", "led", "rssi", "ip", "restart", "night_brightness", "firmware"};
-const char* const COMPONENTS[] = {"light", "select", "switch", "binary_sensor", "notify", "light", "sensor", "sensor", "button", "number", "update"};
-const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED", "RSSI", "IP", "Restart", "Night Brightness", "Firmware"};
+const char* const OBJECTS[] = {"screen", "page", "night", "touch", "message", "led", "rssi", "ip", "restart", "night_brightness", "firmware", "screen_brightness"};
+const char* const COMPONENTS[] = {"light", "select", "switch", "binary_sensor", "notify", "light", "sensor", "sensor", "button", "number", "update", "number"};
+const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED", "RSSI", "IP", "Restart", "Night Brightness", "Firmware", "Screen Brightness"};
 struct Command { MqttObject object; String payload; uint32_t generation; };
 MqttSettings s_settings, s_workerSettings;
 MqttSnapshot s_snapshot;
@@ -160,10 +160,9 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
     } else if (i == MQ_PAGE) {
       JsonArray options = doc["options"].to<JsonArray>();
       for (const String& name : snap.pages) options.add(name);
-    } else if (i == MQ_NIGHT_BRIGHTNESS) {
-      // Night mode itself is toggled by the separate switch. This number
-      // configures the stored level, independently of any local schedule.
-      doc["min"] = 0;
+    } else if (i == MQ_NIGHT_BRIGHTNESS || i == MQ_SCREEN_BRIGHTNESS) {
+      // Stored daytime and night levels are independent of screen power.
+      doc["min"] = i == MQ_SCREEN_BRIGHTNESS ? 1 : 0;
       doc["max"] = 100;
       doc["step"] = 1;
       doc["mode"] = "slider";

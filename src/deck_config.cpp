@@ -786,6 +786,7 @@ bool deckActionParse(const char* json, size_t len, TileAction& out, String* err)
 }
 
 bool deckFsReady() { return mountFs(); }
+bool deckConfigIsFactory() { return mountFs() && !LittleFS.exists(CONFIG_PATH) && !LittleFS.exists("/deck.json.tmp"); }
 
 bool deckFsInitialize(String& err) {
   // Never format an already mounted filesystem (which may contain the user's

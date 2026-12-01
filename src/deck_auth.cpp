@@ -7,6 +7,7 @@
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
 #include <cstring>
+#include <atomic>
 
 namespace deckAuth {
 namespace {
@@ -41,6 +42,9 @@ Record widgetStored = {};
 bool widgetActive = false, widgetValid = false;
 uint8_t widgetFailures = 0;
 uint32_t widgetLockedAt = 0, widgetRevision = 0;
+// One atomic word for both policies and timeout; touch task only reads it.
+std::atomic<uint32_t> dashboardPolicy{uint32_t(Allow) << 2};
+uint32_t dashboardRevision = 0;
 constexpr uint32_t PIN_LOCK_MS = 30000;
 constexpr uint8_t PIN_MAX_ATTEMPTS = 5;
 
@@ -97,8 +101,16 @@ void begin() {
   widgetFailures = 0;
   widgetLockedAt = 0;
   ++widgetRevision;
+  dashboardPolicy.store(uint32_t(Allow) << 2);
+  ++dashboardRevision;
   Preferences prefs;
   if (!openOptionalPreferences(prefs, NAMESPACE)) return;
+  const uint32_t policy = prefs.getUInt("dashPolicy", uint32_t(Allow) << 2);
+  const uint8_t quick = (policy >> 2) & 3;
+  const uint32_t seconds = (policy >> 4) & 0x7ff;
+  const uint32_t grace = policy >> 15;
+  if (quick >= Allow && quick <= Disabled && seconds <= 1800 &&
+      (seconds == 0 || seconds >= 30) && grace <= 601) dashboardPolicy.store(policy);
   active = prefs.isKey(KEY);
   if (active && prefs.getBytesLength(KEY) == sizeof(Record) &&
       prefs.getBytes(KEY, &stored, sizeof(Record)) == sizeof(Record) &&
@@ -115,6 +127,26 @@ void begin() {
       widgetStored.version == VERSION && widgetStored.iterations == ITERATIONS;
   prefs.end();
   // An unknown/corrupt record fails closed rather than disabling protection.
+}
+
+uint8_t editorPolicy() { return dashboardPolicy.load() & 3; }
+uint8_t quickPolicy() { return (dashboardPolicy.load() >> 2) & 3; }
+uint16_t lockSeconds() { return (dashboardPolicy.load() >> 4) & 0x7ff; }
+// Zero encoded means an older record: default to two minutes. Otherwise store seconds + 1.
+uint16_t quickGraceSeconds() { const uint32_t v = dashboardPolicy.load() >> 15; return v ? v - 1 : 120; }
+uint32_t dashboardPolicyRevision() { return dashboardRevision; }
+bool saveDashboardPolicy(uint8_t editor, uint8_t quick, uint16_t seconds, uint16_t grace) {
+  if (editor > Disabled || quick < Allow || quick > Disabled ||
+      seconds > 1800 || (seconds && seconds < 30) || grace > 600) return false;
+  if ((editor == RequirePin || quick == RequirePin || seconds) && !widgetPinEnabled()) return false;
+  const uint32_t value = editor | (uint32_t(quick) << 2) | (uint32_t(seconds) << 4) | (uint32_t(grace + 1) << 15);
+  if (value == dashboardPolicy.load()) return true;
+  Preferences prefs;
+  if (!prefs.begin(NAMESPACE, false)) return false;
+  const bool ok = prefs.putUInt("dashPolicy", value) == sizeof(uint32_t);
+  prefs.end();
+  if (ok) { dashboardPolicy.store(value); ++dashboardRevision; }
+  return ok;
 }
 
 bool enabled() { return active; }

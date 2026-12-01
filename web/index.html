@@ -203,21 +203,71 @@
                 <p class="field-hint">Set the firmware PIN here and choose whether to require it under Maintenance. By default, a configured PIN is required for every physical firmware installation, including web-requested touchscreen confirmations. Explicitly enabled Home Assistant installation and manual web firmware uploads are unchanged. Protect this portal with a password to prevent others changing the PIN. The PIN is never shown or included in backups.</p>
               </div>
               <div class="card">
-                <h2 class="card-title">Widget PIN</h2>
-                <p class="field-hint" id="widgetPinState" role="status">Checking widget PIN...</p>
+                <h2 class="card-title">Dashboard PIN</h2>
+                <p class="field-hint" id="widgetPinState" role="status">Checking dashboard PIN...</p>
                 <div class="field">
-                  <label class="field-label" for="widgetPin">New widget PIN</label>
+                  <label class="field-label" for="widgetPin">New dashboard PIN</label>
                   <input type="password" id="widgetPin" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" placeholder="4 to 8 digits" />
                 </div>
                 <div class="field">
-                  <label class="field-label" for="widgetPinConfirm">Confirm widget PIN</label>
+                  <label class="field-label" for="widgetPinConfirm">Confirm dashboard PIN</label>
                   <input type="password" id="widgetPinConfirm" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" />
                 </div>
                 <div class="maintenance-actions">
                   <button type="button" class="btn primary" id="widgetPinSet">Set PIN</button>
                   <button type="button" class="btn btn-danger hidden" id="widgetPinClear">Remove PIN</button>
                 </div>
-                <p class="field-hint">Used by widgets marked Require PIN and the on-device editor. Each widget unlock lasts 30 seconds; it locks on page change or sleep. Removing the PIN leaves protected widgets locked until a new PIN is set. Separate from firmware installation. Enable web authentication to protect changes.</p>
+                <p class="field-hint">Shared by protected widgets, the editor, quick settings and automatic locking. Widget unlocks last 30 seconds. Separate from firmware installation. Enable web authentication to protect changes.</p>
+              </div>
+              <div class="card">
+                <h2 class="card-title">Dashboard security</h2>
+                <div class="field">
+                  <label class="field-label" for="editorPolicy">On-screen editing</label>
+                  <select id="editorPolicy">
+                    <option value="0">Automatic (existing behaviour)</option>
+                    <option value="1">Allow without PIN</option>
+                    <option value="2">Require dashboard PIN</option>
+                    <option value="3">Disable completely</option>
+                  </select>
+                  <p class="field-hint">Dashboards containing protected widgets always require the PIN to edit.</p>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="quickPolicy">Quick settings</label>
+                  <select id="quickPolicy">
+                    <option value="1">Allow without PIN</option>
+                    <option value="2">Require dashboard PIN</option>
+                    <option value="3">Disable completely</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="quickGraceSeconds">Quick settings PIN grace period</label>
+                  <select id="quickGraceSeconds">
+                    <option value="0">Ask every time</option>
+                    <option value="30">30 seconds</option>
+                    <option value="60">1 minute</option>
+                    <option value="120">2 minutes</option>
+                    <option value="300">5 minutes</option>
+                    <option value="600">10 minutes</option>
+                  </select>
+                  <p class="field-hint">Reopen quick settings without entering the PIN again until this much time has passed without touching the screen. Sleep and dashboard locking end the grace period immediately.</p>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="lockSeconds">Automatic dashboard locking</label>
+                  <select id="lockSeconds">
+                    <option value="0">Disabled</option>
+                    <option value="30">30 seconds</option>
+                    <option value="60">1 minute</option>
+                    <option value="120">2 minutes</option>
+                    <option value="300">5 minutes</option>
+                    <option value="600">10 minutes</option>
+                    <option value="900">15 minutes</option>
+                    <option value="1800">30 minutes</option>
+                  </select>
+                  <p class="field-hint">Require the dashboard PIN after inactivity or restart. Home Assistant and MQTT continue operating.</p>
+                </div>
+                <div class="maintenance-actions">
+                  <button type="button" class="btn primary" id="dashboardSecuritySave">Save dashboard security</button>
+                </div>
               </div>
             </section>
 
@@ -227,6 +277,33 @@
                 <p class="page-lede">
                   Live device screen, connection statuses and firmware diagnostics.
                 </p>
+              </div>
+              <div class="card hidden" id="welcomeSetup">
+                <h2 class="card-title">Welcome to Tactula</h2>
+                <p class="field-hint">Your device is connected to Wi-Fi. Complete setup here in your browser; the touchscreen can stay on its clock dashboard.</p>
+                <p id="setupDeviceInfo" class="field-hint"></p>
+                <div class="card-head"><h3 class="card-title">1. Connect Home Assistant</h3></div>
+                <p class="field-hint">In Home Assistant, open your profile, then Security, and create a long-lived access token. Use your local server address, including port 8123 if required.</p>
+                <div class="grid-2">
+                  <div class="field"><label class="field-label" for="setupHaUrl">Home Assistant address</label><input type="text" id="setupHaUrl" placeholder="http://192.168.1.10:8123" autocomplete="off" /></div>
+                  <div class="field"><label class="field-label" for="setupHaToken">Long-lived access token</label><input type="password" id="setupHaToken" autocomplete="new-password" placeholder="Paste token" /></div>
+                </div>
+                <div class="maintenance-actions"><button class="btn btn-accent" type="button" id="setupHaConnect">Save and connect</button><button class="btn" type="button" id="setupHaCheck">Check connection</button></div>
+                <p class="field-hint" id="setupHaStatus" role="status" aria-live="polite">Checking connection...</p>
+                <div class="hidden" id="setupStarterStep">
+                  <div class="card-head"><h3 class="card-title">2. Create your dashboard</h3></div>
+                  <p class="field-hint">Choose optional weather and up to four controls or sensors. A clock is included automatically. Nothing is selected for you.</p>
+                  <div class="maintenance-actions"><button class="btn" type="button" id="setupFetchEntities">Load entities from Home Assistant</button></div>
+                  <div class="field"><label class="field-label" for="setupWeather">Weather</label><select id="setupWeather"><option value="">Clock only (no weather)</option></select></div>
+                  <div class="field"><label class="field-label" for="setupEntitySearch">Find entities</label><input id="setupEntitySearch" type="search" placeholder="Search by name or entity ID" /></div>
+                  <p class="field-hint" id="setupEntityCount">0 of 4 selected</p>
+                  <div id="setupEntityList" style="max-height:300px;overflow:auto"></div>
+                  <div class="maintenance-actions"><button class="btn btn-accent" type="button" id="setupCreateDashboard">Create starter dashboard</button></div>
+                  <p class="field-hint" id="setupStarterStatus" role="status" aria-live="polite"></p>
+                </div>
+                <div class="card-head"><h3 class="card-title">3. Optional integrations</h3></div>
+                <p class="field-hint">Configure <a href="#" data-page="homeassistant">MQTT</a> to expose device controls, then pair from the Tactula Companion App in Home Assistant if you use it. <span id="setupBambuHint" class="hidden">You can also configure your <a href="#" data-page="printer">Bambu printer</a>.</span> None is required for dashboard tiles.</p>
+                <div class="maintenance-actions"><button class="btn" type="button" id="setupSkip">Skip setup / use standalone clock</button></div>
               </div>
               <div class="overview-grid">
                 <div class="card preview-card">
@@ -1397,6 +1474,15 @@
                 <div class="card">
                   <h2 class="card-title">Timezone</h2>
                   <div class="field">
+                    <label class="field-label" for="timezoneMode">Timezone selection</label>
+                    <select id="timezoneMode" name="timezoneMode">
+                      <option value="auto">Automatic (browser timezone)</option>
+                      <option value="manual">Manual override</option>
+                    </select>
+                    <p class="field-hint" id="timezoneDetected">Detect the timezone from this browser; saved settings stay on the device.</p>
+                    <button type="button" class="btn" id="timezoneDetect">Detect from browser</button>
+                  </div>
+                  <div class="field">
                     <label class="field-label" for="timezonePreset">Timezone preset</label>
                     <div class="select-wrap">
                       <select id="timezonePreset">
@@ -1422,7 +1508,7 @@
                       placeholder="CET-1CEST,M3.5.0/2,M10.5.0/3"
                     />
                     <p class="field-hint">
-                      Use a preset or enter a POSIX timezone rule. Leave empty for the firmware default.
+                      Use a preset or enter a POSIX timezone rule in manual mode. Automatic mode stores the detected rule, including daylight-saving transitions where supported.
                     </p>
                   </div>
                 </div>

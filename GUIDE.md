@@ -14,7 +14,7 @@ Full reference for **Tactula**, the ESP32-S3 and ESP32-P4 touchscreen firmware. 
 - [Screen sleep](#screen-sleep)
 - [Photo frame settings](docs/PHOTO_FRAME.md)
 - [Countdown timer](docs/COUNTDOWN_TIMER.md)
-- [Home Assistant notifications](docs/NOTIFICATIONS.md)
+- [Home Assistant notifications, custom sounds and text-to-speech (complete examples)](docs/NOTIFICATIONS.md)
 - [Tactula Companion](docs/COMPANION.md)
 - [Security and PINs](docs/SECURITY.md)
 - [Wallpapers and microSD](#wallpapers-and-microsd)
@@ -68,6 +68,8 @@ If the partition is **not blank**, or a flash read fails, tactula will **never a
 
 Open the device IP (or `http://<hostname>.local`) in a browser:
 
+On a new device with no saved dashboard, Overview displays **Welcome to Tactula**. Connect Home Assistant using a local URL and long-lived access token (entered in the browser only), check the connection, and optionally load the entity catalogue. Choose a weather entity and up to four lights, switches or sensors, then create the starter dashboard. The clock is always included; both orientations have explicit layouts. Skip setup to keep the standalone clock. MQTT and Companion are optional, as is Bambu support where available. Saved dashboards are never replaced by onboarding, and skipping is remembered on the device until factory reset.
+
 - **Overview:** live picture of the screen, Home Assistant link and device diagnostics.
 - **Home Assistant:** connection address and token, connection status, plus optional MQTT discovery and broker settings.
 - **Pages & tiles:** pages (Duplicate copies one as a plain page), tiles, entity and icon pickers (None leaves a tile without an icon; a name of just a space leaves it without a name, `"label": ""`), columns, and a grid editor: drag tiles to move them (dropped onto another tile, that tile jumps to the dragged one's old place if it fits there), resize from the corner (half-cell steps), separately for landscape and portrait.
@@ -75,7 +77,7 @@ Open the device IP (or `http://<hostname>.local`) in a browser:
 - **Icons:** install, update or remove the MDI and Brand Icons packs, and manage custom PNG icons on microSD. See [Tiles & Cards](docs/TILES_AND_CARDS.md).
 - **Wallpapers:** use your own uploads, daily Windows Spotlight downloads, both together, or a Tactula feed. See [Wallpapers and microSD](#wallpapers-and-microsd).
 - **Screen & light:** day brightness and the night schedule, screen sleep and presence, the status LED and its Home Assistant entity.
-- **Time:** 12/24 h clock and timezone.
+- **Time:** 12/24 h clock and timezone. New devices automatically detect a supported browser timezone during WiFi setup or the first portal visit, using a local IANA-to-POSIX mapping with recurring daylight-saving rules. The detected rule is saved on the device and is not changed by later browser visits. Use **Detect from browser** to update it, or **Manual override** to choose a preset or enter your own rule. Existing explicit timezone rules are retained. Zones with irregular transitions may require manual configuration; until a rule is set, the clock uses UTC.
 - **Network:** WiFi, hostname / mDNS, static IP.
 - **Advanced:** configure MQTT discovery.
 - **Storage:** internal flash status and initialization, plus microSD setup and formatting.
@@ -166,7 +168,7 @@ Under **Home Assistant → Optional MQTT integration**, enable **Connect to an M
 
 - **Screen (light):** wake or turn off the display, and set the current day/night brightness.
 - **Page (select):** choose a currently visible page; duplicate names get numbered suffixes.
-- **Night (switch):** turn manual night mode on or off.
+- **Night (switch):** reports effective night mode, including the schedule. Switching off during scheduled night mode restores normal brightness until the current interval ends; the next scheduled night starts normally. Switching on during an overridden interval resumes the schedule. Outside the schedule, manual night mode remains on until switched off. Manual settings and current interval overrides survive reboot.
 - **Touch (occupancy):** on for 60 seconds after the last touch.
 - **Message ([MQTT notify](https://www.home-assistant.io/integrations/notify.mqtt/)):** wake and show a wrapped toast for 6 seconds, up to 200 bytes; punctuation is cleaned for the fonts.
 - **LED (light):** control the day level; available only when the LED is enabled with a valid pin. Night and follow-display rules still apply.
@@ -330,7 +332,7 @@ pio run -e jc8012p4a1c_bambu
 
 The resulting app-only OTA image is `.pio/build/<environment>/firmware.bin`. To produce a complete installation image, use the firmware packaging scripts described in the repository rather than assuming `firmware.bin` is flashable at `0x0`. The versioned release packaging process also produces full and OTA images for each edition with checksums.
 
-The product/splash-screen name is **Tactula**. New devices default to `tactula-XXXX.local` hostnames and `tactula-XXXX` setup hotspots. Legacy `touchdeck` and `bedroomdeck` settings, NVS storage namespaces, microSD paths and MQTT identifiers are retained where required for compatibility with existing installations; these are **not** directions to install upstream TouchDeck firmware. The Wi-Fi hostname can be changed under **Network**.
+The product/splash-screen name is **Tactula**. New devices default to `tactula-XXXXXX.local` hostnames and `tactula-XXXXXX` setup hotspots, derived from the last three bytes of their stable factory MAC identity. Bare product names and four- or six-digit hexadecimal generated names are reserved for this automatic naming; old generated names are migrated, including on backup restore. Descriptive custom hostnames are preserved. Legacy `touchdeck` and `bedroomdeck` settings, NVS storage namespaces, microSD paths and MQTT identifiers are retained where required for compatibility with existing installations; these are **not** directions to install upstream TouchDeck firmware. The Wi-Fi hostname can be changed under **Network**.
 
 ## Firmware builds and release process
 

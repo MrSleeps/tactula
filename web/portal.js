@@ -290,13 +290,34 @@
       $("devicePinState").textContent = info.devicePinEnabled ? "Device PIN is set." : "Device PIN is not set (default).";
       $("devicePinSet").textContent = info.devicePinEnabled ? "Change PIN" : "Set PIN";
       $("devicePinClear").classList.toggle("hidden", !info.devicePinEnabled);
-      $("widgetPinState").textContent = info.widgetPinEnabled ? "Widget PIN is set." : "Widget PIN is not set.";
+      $("widgetPinState").textContent = info.widgetPinEnabled ? "Dashboard PIN is set." : "Dashboard PIN is not set.";
       $("widgetPinSet").textContent = info.widgetPinEnabled ? "Change PIN" : "Set PIN";
       $("widgetPinClear").classList.toggle("hidden", !info.widgetPinEnabled);
+      $("editorPolicy").value = String(info.editorPolicy ?? 0);
+      $("quickPolicy").value = String(info.quickPolicy ?? 1);
+      $("lockSeconds").value = String(info.lockSeconds ?? 0);
+      $("quickGraceSeconds").value = String(info.quickGraceSeconds ?? 120);
     } catch (e) {
       showToast("Could not load security settings: " + e.message, true);
     }
   }
+
+  $("dashboardSecuritySave").addEventListener("click", async () => {
+    $("dashboardSecuritySave").disabled = true;
+    try {
+      await getJson("/api/auth", {method:"POST",body:new URLSearchParams({
+        action:"set_dashboard_policy", editorPolicy:$("editorPolicy").value,
+        quickPolicy:$("quickPolicy").value, lockSeconds:$("lockSeconds").value,
+        quickGraceSeconds:$("quickGraceSeconds").value
+      })});
+      showToast("Dashboard security saved.");
+      await loadAuthStatus();
+    } catch (e) {
+      showToast(e.message, true);
+    } finally {
+      $("dashboardSecuritySave").disabled = false;
+    }
+  });
 
   $("authSet").addEventListener("click", async () => {
     const password = $("authPassword").value;
@@ -380,7 +401,7 @@
     try {
       await getJson("/api/auth", {method:"POST",body:new URLSearchParams({action:"set_widget_pin",pin,confirmPin})});
       await loadAuthStatus();
-      showToast("Widget PIN saved.");
+      showToast("Dashboard PIN saved.");
     } catch (e) { showToast(e.message, true); }
     finally {
       $("widgetPin").value = $("widgetPinConfirm").value = "";
@@ -388,12 +409,12 @@
     }
   });
   $("widgetPinClear").addEventListener("click", async () => {
-    if (!confirm("Remove the widget PIN? Protected widgets and the editor will remain locked until a new PIN is configured.")) return;
+    if (!confirm("Remove the dashboard PIN? Protected widgets and the editor will remain locked until a new PIN is configured.")) return;
     $("widgetPinClear").disabled = true;
     try {
       await getJson("/api/auth", {method:"POST",body:new URLSearchParams({action:"clear_widget_pin"})});
       await loadAuthStatus();
-      showToast("Widget PIN removed.");
+      showToast("Dashboard PIN removed.");
     } catch (e) { showToast(e.message, true); }
     finally {
       $("widgetPin").value = $("widgetPinConfirm").value = "";
@@ -967,6 +988,214 @@
     }
   });
 
+
+  {{include:timezone-rules.js}}
+  function syncTimezoneFields() {
+    const automatic = $("timezoneMode").value === "auto";
+    $("timezone").readOnly = automatic;
+    $("timezonePreset").disabled = automatic;
+    const detected = browserTimezone();
+    $("timezoneDetected").textContent = automatic
+      ? (detected.rule ? "Browser timezone: " + detected.name + ". Saved rule is kept until you detect again." :
+          "Browser timezone not supported automatically. Select Manual override to set a timezone.")
+      : "Manual override is retained across reboots and browser visits.";
+  }
+
+
+  // First-run setup is entirely browser-side. The firmware guards creation
+  // against replacing any saved dashboard, including a damaged saved file.
+  let setupEntities = [], setupSelected = new Set(), setupBusy = false;
+  let setupPollGeneration = 0, setupCatalogueUrl = null, setupConnected = false;
+  const setupDomains = new Set(["light", "switch", "input_boolean", "sensor", "binary_sensor"]);
+  const setupDomain = e => String(e.id || "").split(".")[0];
+  function setupStatus(message) { $("setupHaStatus").textContent = message; }
+  function setupResetEntities() {
+    setupEntities = [];
+    setupSelected.clear();
+    setupCatalogueUrl = null;
+    $("setupWeather").replaceChildren(new Option("Clock only (no weather)", ""));
+    $("setupEntitySearch").value = "";
+    renderSetupEntities();
+  }
+  function renderSetupEntities() {
+    const q = $("setupEntitySearch").value.trim().toLowerCase();
+    const matching = setupEntities.filter(e => setupDomains.has(setupDomain(e)) &&
+      (String(e.name || "") + " " + e.id).toLowerCase().includes(q));
+    const selected = matching.filter(e => setupSelected.has(e.id));
+    const others = matching.filter(e => !setupSelected.has(e.id));
+    const list = $("setupEntityList");
+    list.replaceChildren();
+    for (const e of selected.concat(others).slice(0, 80)) {
+      const row = document.createElement("label");
+      row.className = "check-row standalone";
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = setupSelected.has(e.id);
+      check.disabled = !check.checked && setupSelected.size >= 4;
+      const box = document.createElement("span"); box.className = "check-box";
+      const label = document.createElement("span"); label.className = "check-text";
+      const name = document.createElement("strong"); name.textContent = e.name || e.id;
+      const id = document.createElement("span"); id.className = "ct-hint"; id.textContent = e.id;
+      label.append(name, id); row.append(check, box, label); list.append(row);
+      check.addEventListener("change", () => {
+        if (check.checked && setupSelected.size < 4) setupSelected.add(e.id);
+        else setupSelected.delete(e.id);
+        // Keep scroll position and focus when updating selection limits.
+        $("setupEntityCount").textContent = setupSelected.size + " of 4 selected";
+        for (const input of list.querySelectorAll("input")) input.disabled = !input.checked && setupSelected.size >= 4;
+      });
+    }
+    if (!matching.length) {
+      const hint = document.createElement("p"); hint.className = "field-hint";
+      hint.textContent = setupEntities.length ? "No matching entities." : "Load entities to choose controls, or create a clock-only dashboard.";
+      list.append(hint);
+    } else if (matching.length > 80) {
+      const hint = document.createElement("p"); hint.className = "field-hint";
+      hint.textContent = "Showing 80 of " + matching.length + " matches. Search to narrow the list.";
+      list.append(hint);
+    }
+    $("setupEntityCount").textContent = setupSelected.size + " of 4 selected";
+  }
+  function applySetupConnection(info, populate) {
+    if (!info.available) {
+      $("welcomeSetup").classList.add("hidden");
+      ++setupPollGeneration;
+      return false;
+    }
+    if (populate) $("setupHaUrl").value = info.url || "";
+    $("setupHaToken").placeholder = info.has_token ? "Saved - leave blank to keep" : "Paste token";
+    setupConnected = info.link === "connected";
+    $("setupStarterStep").classList.toggle("hidden", !setupConnected);
+    setupStatus((setupConnected ? "Connected to Home Assistant." : (info.link || "Not connected")) +
+      (info.error ? " - " + info.error : ""));
+    if (setupCatalogueUrl !== null && setupCatalogueUrl !== info.url) setupResetEntities();
+    return setupConnected;
+  }
+  async function checkSetupConnection(populate = false) {
+    try { return applySetupConnection(await getJson("/api/onboarding", {cache:"no-store"}), populate); }
+    catch (e) { setupStatus(e.message); return false; }
+  }
+  async function waitSetupConnection(generation) {
+    // Poll only while explicitly connecting, without a permanent second poller.
+    for (let i = 0; i < 20 && generation === setupPollGeneration; ++i) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      if (generation !== setupPollGeneration) return;
+      try {
+        const info = await getJson("/api/onboarding", {cache:"no-store"});
+        if (generation !== setupPollGeneration) return;
+        const ready = applySetupConnection(info, false);
+        // Wait at least two polls for the HA worker to consume changed credentials.
+        if (!info.available || (i >= 1 && (ready || info.link === "token rejected"))) return;
+      } catch (e) { setupStatus(e.message); }
+    }
+    if (generation === setupPollGeneration && !setupConnected) setupStatus("Still not connected. Check the address, token and network, then retry.");
+  }
+  $("setupHaConnect").addEventListener("click", async () => {
+    if (setupBusy) return;
+    const url = $("setupHaUrl").value.trim(), token = $("setupHaToken").value.trim();
+    if (!/^http:\/\/[^\s/]+/i.test(url)) { setupStatus("Enter the local Home Assistant HTTP address, for example http://192.168.1.10:8123. HTTPS is not supported by the device."); return; }
+    setupBusy = true;
+    $("setupHaConnect").disabled = true;
+    const generation = ++setupPollGeneration;
+    try {
+      const info = await getJson("/api/onboarding", {cache:"no-store"});
+      if (!info.available) { applySetupConnection(info, false); return; }
+      if (!token && !info.has_token) { setupStatus("Paste a long-lived access token first."); return; }
+      setupResetEntities();
+      setupConnected = false;
+      $("setupStarterStep").classList.add("hidden");
+      await getJson("/api/ha/config", {method:"POST", body:new URLSearchParams({url,token})});
+      $("setupHaToken").value = "";
+      setupStatus("Saved. Connecting...");
+      await waitSetupConnection(generation);
+    } catch (e) { setupStatus(e.message); }
+    finally { setupBusy = false; $("setupHaConnect").disabled = false; }
+  });
+  $("setupHaCheck").addEventListener("click", () => { if (!setupBusy) checkSetupConnection(); });
+  $("setupEntitySearch").addEventListener("input", renderSetupEntities);
+  $("setupFetchEntities").addEventListener("click", async () => {
+    if (setupBusy) return;
+    setupBusy = true;
+    $("setupFetchEntities").disabled = true;
+    $("setupStarterStatus").textContent = "Loading Home Assistant entities...";
+    try {
+      const info = await getJson("/api/onboarding", {cache:"no-store"});
+      if (!applySetupConnection(info, false)) throw new Error("Home Assistant is not connected.");
+      const result = await getJson("/api/ha/entities?refresh=1", {cache:"no-store"});
+      if (!Array.isArray(result.entities)) throw new Error("No entity catalogue received.");
+      setupEntities = result.entities.filter(e => e && typeof e.id === "string" &&
+        /^[a-z_][a-z0-9_]*\.[a-z0-9_]+$/.test(e.id))
+        .sort((a,b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+      setupCatalogueUrl = info.url;
+      const existing = new Set(setupEntities.map(e => e.id));
+      setupSelected = new Set([...setupSelected].filter(id => existing.has(id)));
+      const weather = $("setupWeather"), old = weather.value;
+      weather.replaceChildren(new Option("Clock only (no weather)", ""),
+        ...setupEntities.filter(e => setupDomain(e) === "weather").map(e => new Option((e.name || e.id) + " (" + e.id + ")", e.id)));
+      weather.value = existing.has(old) ? old : "";
+      renderSetupEntities();
+      $("setupStarterStatus").textContent = setupEntities.length + " entities loaded. Choose the ones you want.";
+    } catch (e) { $("setupStarterStatus").textContent = e.message; }
+    finally { setupBusy = false; $("setupFetchEntities").disabled = false; }
+  });
+  function makeStarterDashboard(weather, ids) {
+    const clock = {id:"clock", type:weather ? "weather-clock" : "clock", label:"", box:false,
+      pos:{landscape:{x:0,y:0,w:4,h:2},portrait:{x:0,y:0,w:4,h:2}}};
+    if (weather) { clock.entity = weather; clock.weatherIcons = "meteocons-fill"; }
+    else clock.date = "always";
+    const tiles = [clock];
+    ids.slice(0,4).forEach((id,i) => {
+      const domain = id.split(".")[0];
+      const type = ["light","switch","input_boolean"].includes(domain) ? "toggle" : "sensor";
+      tiles.push({id:"starter"+(i+1),type,entity:id,
+        pos:{landscape:{x:i,y:2,w:1,h:1},portrait:{x:(i%2)*2,y:2+Math.floor(i/2),w:2,h:1}}});
+    });
+    return {schema:1,theme:"glass",pages:[{id:"home",name:"Home",
+      layouts:{landscape:{cols:4,rows:3},portrait:{cols:4,rows:4}},tiles}]};
+  }
+  $("setupCreateDashboard").addEventListener("click", async () => {
+    if (setupBusy) return;
+    setupBusy = true;
+    $("setupCreateDashboard").disabled = true;
+    try {
+      const info = await getJson("/api/onboarding", {cache:"no-store"});
+      if (!applySetupConnection(info,false)) throw new Error("Connect Home Assistant first.");
+      const weather = $("setupWeather").value;
+      const ids = [...setupSelected];
+      if ((weather || ids.length) && setupCatalogueUrl !== info.url) throw new Error("Reload entities from the connected server.");
+      const deck = makeStarterDashboard(weather,ids);
+      await getJson("/api/onboarding/starter", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(deck)});
+      $("setupStarterStatus").textContent = "Dashboard created.";
+      showToast("Starter dashboard created. Reloading portal...");
+      // The deck editor caches its configuration at script initialization.
+      // Reload rather than allowing a stale editor to overwrite the new deck.
+      try { localStorage.setItem("sn_page","overview"); } catch (_) {}
+      location.reload();
+    } catch (e) { $("setupStarterStatus").textContent = e.message; }
+    finally { setupBusy = false; $("setupCreateDashboard").disabled = false; }
+  });
+  $("setupSkip").addEventListener("click", async () => {
+    if (setupBusy || !confirm("Skip guided setup? You can still configure everything from the portal.")) return;
+    setupBusy = true;
+    try {
+      await getJson("/api/onboarding/dismiss", {method:"POST"});
+      ++setupPollGeneration;
+      $("setupHaToken").value = "";
+      $("welcomeSetup").classList.add("hidden");
+    } catch (e) { showToast(e.message,true); }
+    finally { setupBusy = false; }
+  });
+  function fillSetup(c) {
+    const available = c.onboarding_available === true;
+    $("welcomeSetup").classList.toggle("hidden", !available);
+    if (!available) return;
+    $("setupBambuHint").classList.toggle("hidden", c.bambu_available !== true);
+    $("setupDeviceInfo").textContent = "Device: " + (c.network?.hostname || "Tactula") +
+      " | IP: " + (c.ip || "") + " | Timezone: " + (c.clock?.timezone || "not configured");
+    renderSetupEntities();
+    if (!setupBusy) checkSetupConnection(true);
+  }
+
   function fillConfig(c) {
     config = c;
     populating = true;
@@ -1148,9 +1377,11 @@
     setVal("mqttPrefix", mqtt.prefix || "homeassistant");
     setVal("mqttDeviceName", mqtt.deviceName || "tactula");
     setVal("timeFormat", c.clock.use24h ? "24" : "12");
+    setVal("timezoneMode", c.clock.timezoneMode || (c.clock.timezone ? "manual" : "auto"));
     setVal("timezone", c.clock.timezone || "");
     const tz = qa("#timezonePreset option").find((o) => o.value === (c.clock.timezone || ""));
     setVal("timezonePreset", tz ? tz.value : "");
+    syncTimezoneFields();
     setVal("wifiSsid", c.network.ssid || "");
     setVal("wifiPass", "");
     setVal("hostname", c.network.hostname || "tactula");
@@ -1171,6 +1402,25 @@
   $("ipMode").addEventListener("change", () =>
     $("staticFields").classList.toggle("hidden", $("ipMode").value !== "static"),
   );
+  $("timezoneMode").addEventListener("change", () => {
+    if ($("timezoneMode").value === "auto") {
+      const detected = browserTimezone();
+      if (detected.rule) setVal("timezone", detected.rule);
+      else showToast("Timezone not supported automatically. Use manual override.", true);
+    } else if (!$("timezone").value) setVal("timezone", "UTC0");
+    syncTimezoneFields();
+    markDirty();
+  });
+  $("timezoneDetect").addEventListener("click", () => {
+    const detected = browserTimezone();
+    if (!detected.rule) { showToast("Timezone not supported automatically. Use manual override.", true); return; }
+    setVal("timezoneMode", "auto");
+    setVal("timezone", detected.rule);
+    const preset = qa("#timezonePreset option").find(o => o.value === detected.rule);
+    setVal("timezonePreset", preset ? preset.value : "");
+    syncTimezoneFields();
+    markDirty();
+  });
   $("timezonePreset").addEventListener("change", () => {
     if ($("timezonePreset").value) setVal("timezone", $("timezonePreset").value);
     markDirty();
@@ -1178,8 +1428,18 @@
 
   async function loadConfig() {
     try {
-      const c = await getJson("/api/config?t=" + Date.now());
+      let c = await getJson("/api/config?t=" + Date.now());
+      if (c.clock && c.clock.timezoneMode === "auto" && !c.clock.timezone) {
+        const detected = browserTimezone();
+        if (detected.rule) {
+          try {
+            await getJson("/api/clock/detect", {method:"POST",body:new URLSearchParams({timezone:detected.rule})});
+            c = await getJson("/api/config?t=" + Date.now());
+          } catch (e) { showToast("Timezone detection: " + e.message, true); }
+        }
+      }
       fillConfig(c);
+      fillSetup(c);
       printerAvailable = c.bambu_available === true;
       $("navPrinter").classList.toggle("hidden", !printerAvailable);
       return true;
@@ -2758,6 +3018,7 @@
     const config = loadConfig();
     if (initial !== "debug") await config;
     if (document.querySelector(".page.active")?.dataset.page !== "overview") return;
+    if (!$('welcomeSetup').classList.contains('hidden')) initial = "overview";
     if (initial === "printer" && !printerAvailable) initial = "overview";
     await showPage(initial);
   })();

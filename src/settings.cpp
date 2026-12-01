@@ -4,12 +4,15 @@
 #include "led.h"       // sanitizeLedPin()
 #include "haptic.h"    // sanitizeHapticPin()
 #include <Preferences.h>
+#include <esp_mac.h>
 #include "settings_nvs_migration.h"
 
 char wifiSSID[33] = "";
 char wifiPass[65] = "";
 uint8_t brightness = 200;
 bool manualNightSetting = false;
+uint32_t nightOverrideUntil = 0;
+bool manualDisplayOffSetting = false;
 DisplaySettings dispSettings;
 String dailyFeedId;
 String dailyFeedBase = DEFAULT_DAILY_FEED_BASE;
@@ -199,6 +202,16 @@ void defaultLedSettings(LedSettings& ls) {
   ls.nightEndMinute = 7 * 60;
 }
 
+void deviceIdentitySuffix(char out[7]) {
+  uint8_t mac[6] = {};
+#if defined(BOARD_IS_JC8012P4A1C)
+  esp_efuse_mac_get_default(mac);
+#else
+  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) esp_efuse_mac_get_default(mac);
+#endif
+  snprintf(out, 7, "%02x%02x%02x", (unsigned)mac[3], (unsigned)mac[4], (unsigned)mac[5]);
+}
+
 void defaultNetworkSettings(NetworkSettings& ns) {
   memset(&ns, 0, sizeof(ns));
   ns.useDHCP = true;
@@ -207,10 +220,8 @@ void defaultNetworkSettings(NetworkSettings& ns) {
   ns.mdnsEnabled = true;
   // Default includes a stable device-specific suffix so multiple tactula devices
   // do not advertise the same DHCP and mDNS hostname.
-  char defaultHost[32];
-  snprintf(defaultHost, sizeof(defaultHost), "tactula-%04x",
-           (unsigned)(ESP.getEfuseMac() & 0xFFFF));
-  sanitizeHostname(defaultHost, ns.hostname, sizeof(ns.hostname));
+  ns.timezoneIndex = TZ_MODE_AUTO;
+  sanitizeHostname("", ns.hostname, sizeof(ns.hostname));
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +308,8 @@ void loadSettings() {
   prefs.getString("pass", wifiPass, sizeof(wifiPass));
   brightness = prefs.getUChar("bright", 200);
   manualNightSetting = prefs.getBool("manualnight", false);
+  nightOverrideUntil = prefs.getUInt("nightoverride", 0);
+  manualDisplayOffSetting = prefs.getBool("manualoff", false);
   presenceSettings.sleepMin = min<uint16_t>(prefs.getUShort("psleep", 0), 1440);
   presenceSettings.dimPct = min<uint8_t>(prefs.getUChar("pdim", 0), 100);
   presenceSettings.frame = prefs.getBool("pframe", false);
@@ -378,6 +391,9 @@ void loadSettings() {
   sanitizeHostname(netSettings.hostname, normalizedHost, sizeof(normalizedHost));
   strlcpy(netSettings.hostname, normalizedHost, sizeof(netSettings.hostname));
   netSettings.timezoneStr[sizeof(netSettings.timezoneStr) - 1] = '\0';
+  // Old firmware did not use timezoneIndex. Keep explicitly configured rules.
+  if (netSettings.timezoneIndex != TZ_MODE_AUTO && netSettings.timezoneIndex != TZ_MODE_MANUAL)
+    netSettings.timezoneIndex = netSettings.timezoneStr[0] ? TZ_MODE_MANUAL : TZ_MODE_AUTO;
   sanitizeLedPin();
   sanitizeHapticPin();
 }
@@ -390,7 +406,20 @@ void saveManualNightSetting() {
   }
   if (!nightPrefs.putBool("manualnight", manualNightSetting))
     debugSerial.println("Display: could not save manual night mode");
+  if (nightPrefs.putUInt("nightoverride", nightOverrideUntil) != sizeof(uint32_t))
+    debugSerial.println("Display: could not save night override");
   nightPrefs.end();
+}
+
+void saveManualDisplayOffSetting() {
+  Preferences displayPrefs;
+  if (!displayPrefs.begin(s_settingsNamespace, false)) {
+    debugSerial.println("Display: could not open settings for manual screen state");
+    return;
+  }
+  if (!displayPrefs.putBool("manualoff", manualDisplayOffSetting))
+    debugSerial.println("Display: could not save manual screen state");
+  displayPrefs.end();
 }
 
 void saveSettings() {
@@ -541,6 +570,18 @@ void sanitizeHostname(const char* in, char* out, size_t outSize) {
     clean = String("tactula-") + clean.substring(strlen("touchdeck-"));
   else if (!clean.startsWith("tactula"))
     clean = clean.length() ? String("tactula-") + clean : String("tactula");
+  // Bare product names and generated hexadecimal names are reserved defaults.
+  // This also regenerates the default when restoring a backup to another unit.
+  bool generated = clean.startsWith("tactula-") && (clean.length() == 12 || clean.length() == 14);
+  for (size_t i = 8; generated && i < clean.length(); ++i) {
+    const char c = clean[i];
+    generated = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+  }
+  if (clean == "tactula" || generated) {
+    char suffix[7];
+    deviceIdentitySuffix(suffix);
+    clean = String("tactula-") + suffix;
+  }
   clean.toCharArray(out, outSize);
   size_t n = strlen(out);
   while (n && out[n - 1] == '-') out[--n] = '\0';

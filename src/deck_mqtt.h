@@ -21,7 +21,7 @@ bool mqttSaveSettings(const MqttSettings& settings);
 void mqttConfigJson(JsonObject out, bool includeHasPass);
 void mqttStatusJson(JsonObject out);
 
-enum MqttObject { MQ_SCREEN, MQ_PAGE, MQ_NIGHT, MQ_TOUCH, MQ_MESSAGE, MQ_LED, MQ_RSSI, MQ_IP, MQ_RESTART, MQ_NIGHT_BRIGHTNESS, MQ_FIRMWARE, MQ_COUNT };
+enum MqttObject { MQ_SCREEN, MQ_PAGE, MQ_NIGHT, MQ_TOUCH, MQ_MESSAGE, MQ_LED, MQ_RSSI, MQ_IP, MQ_RESTART, MQ_NIGHT_BRIGHTNESS, MQ_FIRMWARE, MQ_SCREEN_BRIGHTNESS, MQ_COUNT };
 struct MqttSnapshot {
   String state[MQ_COUNT];
   std::vector<String> pages;

@@ -39,6 +39,8 @@ uint8_t& lightLevelRef() {
 void qpSyncValues() {
   if (!s_qp.box) return;
   const bool night = nightBrightnessActive();
+  s_qp.lastNight = night;
+  s_qp.lastNightWake = nightWakeActive();
   lv_label_set_text(s_qp.screenLbl, nightWakeActive() ? "Screen (wake)" : night ? "Screen (night)" : (logicalW() < 400 ? "Screen" : "Screen brightness"));
   lv_slider_set_value(s_qp.screenSlider, screenLevelRef(), LV_ANIM_OFF);
   lv_label_set_text_fmt(s_qp.screenVal, "%d%%", (screenLevelRef() * 100 + 127) / 255);
@@ -53,7 +55,7 @@ void qpSyncValues() {
     lv_slider_set_value(s_qp.lightSlider, 0, LV_ANIM_OFF);
     lv_label_set_text(s_qp.lightVal, "off");
   }
-  if (manualNightActive()) lv_obj_add_state(s_qp.nightBtn, LV_STATE_CHECKED);
+  if (night) lv_obj_add_state(s_qp.nightBtn, LV_STATE_CHECKED);
   else lv_obj_remove_state(s_qp.nightBtn, LV_STATE_CHECKED);
   qpMarkStale();
 }
@@ -73,6 +75,8 @@ void qpUpdateStatus(bool force) {
   const uint32_t now = millis();
   if (!force && now - s_qp.lastStatus < 2000) return;
   s_qp.lastStatus = now;
+  if (!touchIsDown() && (s_qp.lastNight != nightBrightnessActive() ||
+      s_qp.lastNightWake != nightWakeActive())) qpSyncValues();
   const bool wifi = WiFi.status() == WL_CONNECTED;
   const int rssi = wifi ? (WiFi.RSSI() / 5) * 5 : 0;
   setChip(s_qp.wifi, wifi ? String(LV_SYMBOL_WIFI " ") + rssi + " dBm" : String(LV_SYMBOL_WIFI " offline"), wifi);
@@ -607,6 +611,7 @@ void destroyQuickPanel() {
 // Put LVGL in the open or closed state the compositor just animated to.
 void showPanel(bool open) {
   if (!s_qp.box) return;
+  if (open && !quickPanelPinAccess()) return;
   s_qp.open = open;
   if (open) {
     lv_obj_set_y(s_qp.box, -QP_LIP);

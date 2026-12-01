@@ -155,6 +155,10 @@ struct TileRt {
   // Original TouchDeck-inspired printer renderer: LVGL references for
   // hero badges/time/ETA, temperature targets and filament swatches.
   lv_obj_t* bambuParts[8] = {};
+  lv_obj_t* bambuCompactFill = nullptr;
+  lv_obj_t* bambuCompactHead = nullptr;
+  lv_obj_t* bambuModel = nullptr;
+  bool bambuCompactHero = false;
   // Glass auto text: the colour picked from the picture under the tile.
   uint32_t autoText;
   bool hasAuto;

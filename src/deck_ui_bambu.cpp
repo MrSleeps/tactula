@@ -246,6 +246,21 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
   if (cinematicBambu(*r.def)) {
     // Absolute geometry is fitted to each tile, with a compact text-only fallback.
     lv_obj_set_layout(parent, LV_LAYOUT_NONE);
+    // Compact cards animate across the tile, independently of camera availability.
+    r.bambuCompactFill = lv_obj_create(parent);
+    r.bambuCompactHead = lv_obj_create(parent);
+    for (auto* o : {r.bambuCompactFill, r.bambuCompactHead}) {
+      lv_obj_remove_style_all(o);
+      lv_obj_remove_flag(o, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+      toggleVisible(o, false);
+    }
+    lv_obj_set_style_radius(r.bambuCompactFill, 8, 0);
+    lv_obj_set_style_bg_opa(r.bambuCompactFill, LV_OPA_30, 0);
+    lv_obj_set_size(r.bambuCompactHead, 9, 9);
+    lv_obj_set_style_radius(r.bambuCompactHead, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(r.bambuCompactHead, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(r.bambuCompactHead, 1, 0);
+    lv_obj_set_style_border_color(r.bambuCompactHead, lv_color_white(), 0);
     r.chip = lv_obj_create(parent);
     lv_obj_remove_style_all(r.chip);
     lv_obj_remove_flag(r.chip, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
@@ -270,6 +285,9 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
     r.detail = camera;
     r.name = label(parent, &deck_font_20);
     r.sub = label(parent, &deck_font_20);
+    r.bambuModel = label(parent, &deck_font_12, LV_OPA_70);
+    lv_label_set_text(r.bambuModel, "P1S");
+    toggleVisible(r.bambuModel, false);
     r.bambuParts[0] = label(parent, &deck_font_14);
     lv_label_set_text(r.bambuParts[0], "Time remaining");
     r.bambuParts[2] = label(parent, &deck_font_14);
@@ -713,6 +731,64 @@ void fitBambu(TileRt& r, int cw, int ch) {
   if (r.detail && !(kind == "hero" && cinematicBambu(*r.def))) lv_obj_set_style_text_font(r.detail, large ? &deck_font_20 :
                                          temperature ? &deck_font_14 : &deck_font_12, 0);
   if (kind == "hero" && cinematicBambu(*r.def)) {
+    r.bambuCompactHero = ch < 170;
+    if (r.bambuCompactHero) {
+      const bool full = cw >= 225 && ch >= 72;
+      const bool preview = full && cw >= 280 && ch >= 90 && officeBambuCamera().length();
+      const int barY = LV_MAX(0, ch - 5);
+      const int bottomY = LV_MAX(0, barY - 34);
+      const int modelW = full ? 38 : 0;
+      const int badgeW = LV_MIN(cw, 86);
+      auto place = [&](lv_obj_t* o, int x, int y, int w, int h, const lv_font_t* f) {
+        lv_obj_set_style_text_font(o, f, 0);
+        lv_obj_set_pos(o, x, y);
+        lv_obj_set_size(o, LV_MAX(1, w), LV_MAX(1, h));
+      };
+      const int badgeH = lv_font_get_line_height(&deck_font_12) + 6;
+      place(r.name, 0, 0, badgeW, badgeH, &deck_font_12);
+      lv_obj_set_style_radius(r.name, 6, 0);
+      lv_obj_set_style_pad_hor(r.name, 4, 0);
+      lv_obj_set_style_pad_ver(r.name, 2, 0);
+      lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_set_style_bg_opa(r.name, LV_OPA_COVER, 0);
+      place(r.sub, badgeW + 5, 2, cw - badgeW - modelW - 10, badgeH, &deck_font_14);
+      toggleVisible(r.sub, cw > badgeW + modelW + 30);
+      place(r.bambuModel, cw - modelW, 2, modelW, badgeH, &deck_font_12);
+      lv_obj_set_style_text_align(r.bambuModel, LV_TEXT_ALIGN_RIGHT, 0);
+      toggleVisible(r.bambuModel, full);
+      for (int i : {0, 1, 2, 6}) toggleVisible(r.bambuParts[i], false);
+      place(r.bambuParts[3], 0, bottomY, 108, 32, &deck_font_28);
+      place(r.bambuParts[4], 110, bottomY + 10, LV_MAX(1, cw - 166), 22, &deck_font_12);
+      lv_obj_set_style_text_color(r.bambuParts[4], lv_color_hex(C_DIM), 0);
+      toggleVisible(r.bambuParts[3], full);
+      toggleVisible(r.bambuParts[4], full);
+      place(r.bambuParts[5], full ? cw - 55 : 0, full ? bottomY + 6 : badgeH + 2,
+            full ? 55 : cw, 26, &deck_font_20);
+      lv_obj_set_style_text_align(r.bambuParts[5], full ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
+      place(r.bambuParts[7], LV_MAX(0, cw - 115), badgeH + 2, 115, 18, &deck_font_12);
+      lv_obj_set_pos(r.viz, 0, barY);
+      lv_obj_set_size(r.viz, cw, 5);
+      toggleVisible(r.chip, preview);
+      if (preview) {
+        const int artW = LV_MIN(112, cw / 3);
+        lv_obj_set_pos(r.chip, cw - artW, badgeH + 3);
+        lv_obj_set_size(r.chip, artW, LV_MAX(32, bottomY - badgeH - 5));
+        lv_obj_set_style_clip_corner(r.chip, true, 0);
+      }
+      lv_obj_set_pos(r.bambuCompactFill, 0, 0);
+      lv_obj_set_size(r.bambuCompactFill, (int)(cw * r.frac), ch);
+      toggleVisible(r.bambuCompactFill, r.frac > 0);
+      toggleVisible(r.bambuCompactHead, r.on);
+      s_bambuSeen = UINT32_MAX;
+      return;
+    }
+    toggleVisible(r.bambuCompactFill, false);
+    toggleVisible(r.bambuCompactHead, false);
+    toggleVisible(r.bambuModel, false);
+    lv_obj_set_style_bg_opa(r.name, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_all(r.name, 0, 0);
+    lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_align(r.bambuParts[5], LV_TEXT_ALIGN_LEFT, 0);
     const bool art = (cw >= 340 && ch >= 170) || (officeBambuCamera().length() && cw >= 240 && ch >= 120);
     const bool detail = ch >= 135;
     const bool spacious = ch >= 220 && cw >= 300;
@@ -947,9 +1023,13 @@ void applyBambu(TileRt& r) {
       status == "FAILED" ? PRN_ERROR :
       status == "DONE" ? (dashboardBambu(*r.def) ? dashboardAccent(*r.def) : PRN_BLUE) : PRN_IDLE;
     const bool cinematic = cinematicBambu(*r.def);
+    const bool compactHero = cinematic && r.bambuCompactHero;
     const bool hasJob = online && state->job[0] && status != "READY";
-    setText(r.name, (hasError ? String("ERROR") : status) + (cinematic && (hasJob || (hasError && state->err[0])) ? ":" : ""));
-    if (cinematicBambu(*r.def)) {
+    setText(r.name, (hasError ? String("ERROR") : status) + (cinematic && !compactHero && (hasJob || (hasError && state->err[0])) ? ":" : ""));
+    if (compactHero) {
+      lv_obj_set_style_bg_color(r.name, lv_color_hex(statusColor), 0);
+      lv_obj_set_style_text_color(r.name, lv_color_white(), 0);
+    } else if (cinematicBambu(*r.def)) {
       lv_obj_set_style_text_color(r.name, lv_color_hex(status == "PRINTING" && !hasError ? 0x71DFB6 : statusColor), 0);
     } else lv_obj_set_style_bg_color(r.name, lv_color_hex(statusColor), 0);
     setText(r.sub, cinematic ? (hasJob ? String(state->job) : String("")) : online ? (state->job[0] ? String(state->job) : "Printer ready") : "Waiting for printer");
@@ -974,7 +1054,7 @@ void applyBambu(TileRt& r) {
           const bool otherDay = today.tm_year != local.tm_year || today.tm_yday != local.tm_yday;
           char day[16] = "";
           if (otherDay) strftime(day, sizeof(day), "%a ", &local);
-          eta = String(day) + tm;
+          eta = (compactHero ? String("ETA ") : String("")) + day + tm;
         } else eta = String("ETA ") + tm;
       }
     }
@@ -993,11 +1073,19 @@ void applyBambu(TileRt& r) {
       r.on = online && status == "PRINTING";
       auto* tint = lv_obj_get_child(r.chip, 1);
       auto* head = lv_obj_get_child(r.chip, 3);
-      toggleVisible(tint, fill > 0);
+      toggleVisible(tint, !compactHero && fill > 0);
       lv_obj_set_size(tint, lv_pct(fill), lv_pct(100));
-      toggleVisible(head, r.on);
+      toggleVisible(head, !compactHero && r.on);
+      toggleVisible(r.bambuCompactFill, compactHero && fill > 0);
+      toggleVisible(r.bambuCompactHead, compactHero && r.on);
+      if (compactHero) {
+        lv_obj_set_style_bg_color(r.bambuCompactFill, lv_color_hex(statusColor), 0);
+        lv_obj_set_size(r.bambuCompactFill, lv_pct(fill), lv_pct(100));
+        lv_obj_set_style_text_color(r.bambuParts[5], lv_color_hex(statusColor), 0);
+      }
       const PrinterTray* spool = activeTray(*state);
       lv_obj_set_style_bg_color(head, lv_color_hex(spool ? spool->rgb & 0xFFFFFF : PRN_BLUE), 0);
+      lv_obj_set_style_bg_color(r.bambuCompactHead, lv_color_hex(spool ? spool->rgb & 0xFFFFFF : PRN_BLUE), 0);
       delete state;
       markPageStale(r.page);
       return;
@@ -1219,6 +1307,15 @@ void cameraSync() {
     cameraClear();
     s_cameraEntity = entity;
     s_cameraLast = 0;
+    // Pages can be fitted before officeBambuBegin loads the saved camera.
+    // Refit existing hero tiles when the configured entity becomes available.
+    for (auto& tile : s_tiles) {
+      if (!tile.def || tile.def->type != TILE_BAMBU || tile.def->sub != "hero" ||
+          !cinematicBambu(*tile.def) || !tile.obj) continue;
+      const int w = lv_obj_get_content_width(tile.obj);
+      const int h = lv_obj_get_content_height(tile.obj);
+      if (w > 0 && h > 0) fitBambu(tile, w, h);
+    }
   }
   TileRt* target = nullptr;
   for (auto& tile : s_tiles) {
@@ -1381,6 +1478,17 @@ void bambuSync() {
     if (!tile.def || tile.def->type != TILE_BAMBU || tile.def->sub != "hero" ||
         !tile.on || !tile.bambuParts[6]) continue;
     if (cinematicBambu(*tile.def)) {
+      if (tile.bambuCompactHero) {
+        if (!lv_obj_is_visible(tile.bambuCompactHead)) continue;
+        const int width = lv_obj_get_content_width(tile.obj);
+        const int height = lv_obj_get_content_height(tile.obj);
+        const int travel = LV_MAX(1, height - 11);
+        const uint32_t phase = (millis() / 12) % (uint32_t)(travel * 2);
+        lv_obj_set_pos(tile.bambuCompactHead,
+                       constrain((int)(width * tile.frac) - 4, 0, LV_MAX(0, width - 9)),
+                       (int)(phase < (uint32_t)travel ? phase : travel * 2 - phase));
+        continue;
+      }
       if (lv_obj_has_flag(tile.chip, LV_OBJ_FLAG_HIDDEN) || !lv_obj_is_visible(tile.chip)) continue;
       auto* head = lv_obj_get_child(tile.chip, 3);
       const int width = lv_obj_get_content_width(tile.chip);

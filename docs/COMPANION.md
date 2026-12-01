@@ -4,7 +4,7 @@ Companion is an optional Home Assistant app for managing photographs on one or m
 
 ## Install
 
-Use Tactula v2.0.0-beta.4 and Companion v0.8.5 or later. You need Home Assistant with Supervisor app support (for example Home Assistant OS), MQTT configured in Home Assistant and on the device, and a supported amd64 or aarch64 Home Assistant host.
+Use Tactula v2.0.0 or later and a current Companion release. You need Home Assistant with Supervisor app support (for example Home Assistant OS), MQTT configured in Home Assistant and on the device, and a supported amd64 or aarch64 Home Assistant host.
 
 [![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FMrSleeps%2FTactula-Home-Assistant-Companion-App)
 
@@ -15,6 +15,8 @@ Alternatively, open Settings > Apps (Add-ons on older installations), open the s
 Install Tactula Companion, start it and open its web UI. Enable Show in sidebar if you want quick access. If the repository is not publicly accessible, install it as a local app instead using the instructions in the [Companion repository](https://github.com/MrSleeps/Tactula-Home-Assistant-Companion-App).
 
 ## Pair your screen
+
+Ensure MQTT is connected in both Companion and Tactula before starting pairing. If Companion is disconnected from MQTT, reconnect it before retrying.
 
 1. Enable MQTT on the Tactula device and check that it appears in Home Assistant.
 2. Open Devices in Companion and select Pair next to the discovered device.
@@ -46,7 +48,7 @@ On microSD, gallery changes, additions, removals and crop revisions automaticall
 
 ## Alarm sounds and connection status
 
-With Tactula v2.0.0-beta.5 and Companion v0.8.6, upload WAV or MP3 sounds under Sounds in Companion. Enable the existing authenticated wallpaper delivery option, then select a sound under Time on a paired device. The catalogue supplies measured duration for remote countdown alarm repeats. Sounds are stored in Home Assistant Media; playback is performed by your chosen Home Assistant media player, not the Companion app. The All connections panel reports authenticated Companion connectivity independently of the selected wallpaper source. See [Countdown timer](COUNTDOWN_TIMER.md) and [Notifications](NOTIFICATIONS.md).
+With Tactula 2.0 and Companion v0.8.6 or later, upload WAV or MP3 sounds under Sounds in Companion. Enable the existing authenticated wallpaper delivery option, then select a sound under Time on a paired device. The catalogue supplies measured duration for remote countdown alarm repeats. Sounds are stored in Home Assistant Media; playback is performed by your chosen Home Assistant media player, not the Companion app. The All connections panel reports authenticated Companion connectivity independently of the selected wallpaper source. See [Countdown timer](COUNTDOWN_TIMER.md) and [Notifications](NOTIFICATIONS.md).
 
 ## Network and storage
 

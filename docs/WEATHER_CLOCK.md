@@ -6,6 +6,10 @@ weekday/date at the top right (e.g. SAT, 14 NOV), and a large time below.
 
 ## Editor
 
+![weather on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/weather-p4.jpg)
+
+
+
 The clock can be used without a boxed background. Select the weather entity and choose the available icon pack, date and temperature options in the editor. For a separate idle display, see [Photo frame](PHOTO_FRAME.md).
 
 In **Pages & tiles**, select **+ Weather clock**. A 3×2 standalone tile is

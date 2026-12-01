@@ -41,6 +41,8 @@ On a tile using a custom **PNG image**, hiding the name removes the reserved cap
 
 On a **new installation** with no saved `/deck.json`, tactula starts with one **Home** page containing a large standalone clock. The firmware no longer ships the original personalised bedroom, TV or fish-tank sample layout. This also applies to a fresh `with_bambu` build; Bambu connection settings are under **Configuration → Bambu printer** in the portal, visible only in `with_bambu` builds. Existing valid `/deck.json` layouts are loaded without being replaced. An ordinary firmware update **will not reset** your existing layout.
 
+When discovering a printer through Home Assistant, switch it on and confirm it is available in Home Assistant first.
+
 With `with_bambu`, enabling and saving a valid printer under **Configuration → Bambu printer** installs the original-inspired **P1S Printer** and **P1S AMS** page templates into the same internal `/deck.json` as your other pages (once, not on every reboot). The **P1S Printer** starter now follows Keralots' original three-row layout: a full-width job/progress header, four temperature cards (left/right nozzle, bed, chamber), then a two-column filament card, layer and light controls. On the single-nozzle P1S, the unavailable second nozzle is labelled accordingly; dual-nozzle hardware shows both. The additional AMS page remains stacked below. They appear in **Pages & tiles** and can be renamed, reordered, deleted, dragged/resized and mixed with other tiles; the Bambu widgets have a selector for print status, temperatures, filament, layer, chamber light, AMS status and slot colours. Saving edits persists them like any other page. Switching the printer off hides those saved pages on the touchscreen without deleting their layouts; switching it back on restores them. A deleted default page will **not** be recreated automatically, and printer credentials remain separately in NVS (never in `deck.json`).
 
 ### Internal flash storage
@@ -49,7 +51,7 @@ With `with_bambu`, enabling and saving a valid printer under **Configuration →
 
 If the partition is **not blank**, or a flash read fails, tactula will **never automatically format it**: this might be an older or recoverable filesystem. In that situation, go to **Device → Storage → Internal flash storage** to diagnose the problem. If you are certain there is nothing on that partition you need to preserve, type **FORMAT INTERNAL FLASH** and explicitly initialize it. That action erases its existing files (`deck.json`, icon fonts and wallpapers) but does not intentionally clear the separate NVS Wi-Fi/Home Assistant credentials.
 
-- **Grid:** up to 6x4 cells per page. Tiles are placed and sized in half-cell steps (1x1.5, 1.5x1, 0.5x0.5...); text and icons scale with the tile, so small tiles shrink instead of overlapping.
+- **Grid:** hardware-dependent limits per page (up to 6×4 on S3; larger grids on P4). Tiles are placed and sized in half-cell steps (1x1.5, 1.5x1, 0.5x0.5...); text and icons scale with the tile, so small tiles shrink instead of overlapping.
 - **Columns:** pages stacked into a column. Swipe left and right between columns, up and down between the pages of a column.
 - **Navigation tiles:** use **+ Add navigation** in Pages & tiles to create a dedicated icon-only button, then select its destination page. The icon (MDI or installed custom brand icon) is centred and scales with the tile; no label, state or Home Assistant entity is shown. Under the tile's More options use the explicit **Choose MDI / Brand icon** button to search the installed icons, or select an uploaded PNG (`*_off.png`) from **Configuration → Icons → Custom PNG icons**. PNG takes priority while selected; choosing an icon switches the tile back to the icon display; the image is centred and uses the tile's full available area rather than reserving space for a label. The navigation button uses the existing page swipe/navigation action and can be resized like other tiles.
 - **Home Assistant tiles:** live state over the WebSocket API, optimistic toggles, scenes / scripts / buttons, a detail card on long press with a level slider (light brightness, cover position, fan speed, volume, numbers). Icons come from Material Design Icons, the set Home Assistant uses (the font is installed from the portal).
@@ -61,10 +63,14 @@ If the partition is **not blank**, or a flash read fails, tactula will **never a
 - **Tile colours:** per tile, the accent, icon (off and on), text, off background and on fill colours, and in Glass its own glass and on opacity, all optional on top of the theme ("more options" in Pages & tiles).
 - **Icon style:** buttons, switches, sliders and sensors show their icon in a circle or without one (then it fills its place). A switch can show a different icon while on. For Home Assistant lights, **Follow light colour** can use the light's live colour for the icon, tile background, both, or neither (fixed). The off state keeps its normal colours; colour temperature is supported too. The grid editor shows each tile's icon style and colour.
 - **Quick panel:** pull down from the top edge for screen and LED brightness, link status, screen off, night mode, the top bar switch and the page editor. When a page contains a visible clock tile, the header's duplicate time is automatically hidden on that page; the page name and Wi-Fi remain, and the Wi-Fi moves to the right. Other pages retain their header clocks. Conditional clock tiles follow their current visibility.
+
+![quicksettings on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/quicksettings-p4.jpg)
+
 - **Edit on the device:** long press an empty spot of a page (or Edit in the quick panel) to move (swap works as in the portal), resize or remove its tiles, or add one with + (a list of Home Assistant entities by group, from the list cached with "Update from HA" in the portal); Done saves the page.
 - **System screens** for start-up, WiFi setup (with a QR code to join the setup network), connecting, and a firmware update screen with progress.
 
 ## Web portal
+
 
 Open the device IP (or `http://<hostname>.local`) in a browser:
 
@@ -117,6 +123,8 @@ A page that goes away while it is shown always hands over to another page first;
 
 ## Screen sleep
 
+In v2.0, manual screen on/off and manual night mode survive device restarts. Scheduled night behaviour remains separate from manual controls.
+
 For photo frame mode, the inactivity timer follows touch activity rather than holding the timer while a presence sensor is on. A value of zero disables automatic entry. Manual night mode is saved across restarts. An open media card can optionally keep the screen awake; manual off and night screen-off settings still apply.
 
 On the **Screen & light** page, the Sleep card sets the time without touch and without presence after which the screen fades out or dims (the night level still applies when it is lower), and what counts as presence:
@@ -133,7 +141,7 @@ Set **Page navigation** to **Only when opened by a navigation button** to create
 
 ## Wallpapers and microSD
 
-From v2.0.0-beta.4, choose Tactula Companion as a picture source to synchronise galleries from Home Assistant. See [Companion setup](docs/COMPANION.md) for pairing and assignment. On microSD, a gallery can supply dashboard wallpapers, photo frame images or both. Internal flash retains its own storage limits. See [Photo frame](docs/PHOTO_FRAME.md) for the inactivity and clock settings.
+In Tactula 2.0, choose Tactula Companion as a picture source to synchronise galleries from Home Assistant. See [Companion setup](docs/COMPANION.md) for pairing and assignment. On microSD, a gallery can supply dashboard wallpapers, photo frame images or both. Internal flash retains its own storage limits. See [Photo frame](docs/PHOTO_FRAME.md) for the inactivity and clock settings.
 
 On the **Wallpapers** page, choose **My pictures** for your uploads, **Daily pictures** for Windows Spotlight, **Both** for uploads plus Spotlight, or **Tactula feed** for a hosted or self-hosted feed. See [Tactula wallpaper feeds](docs/CURATED_WALLPAPER_FEEDS.md) for setup and the server contract. Internal storage fits a few dozen pictures and replaces the downloaded set after a complete download.
 
@@ -309,7 +317,7 @@ Replace `<version>` with the published version. Earlier releases use their origi
 - **First installation or erased flash:** flash the matching `*-full.bin` at address `0x0` over USB using esptool or the [ESP Web Flasher](https://espressif.github.io/esptool-js/) in a supported desktop browser. Example for the S3 Standard edition:
 
   ```sh
-  esptool.py --chip esp32s3 --port COM3 --baud 460800 write_flash 0x0 tactula-v1.6.0-s3-jc3248w535-standard-full.bin
+  esptool.py --chip esp32s3 --port COM3 --baud 460800 write_flash 0x0 tactula-v2.0.0-s3-jc3248w535-standard-full.bin
   ```
 
   Change `COM3` to your device's serial port (for example, `/dev/ttyACM0` on Linux). The *full* image can overwrite existing settings and flash data; back up your configuration before reinstalling.
@@ -344,7 +352,9 @@ Developers may build either firmware edition locally using PlatformIO, as descri
 
 ## Automatic firmware updates
 
-Tactula supports **automatic update checks and optional automatic downloads**, with **physical touchscreen approval required for every installation**.
+Tactula 2.0 exposes a native Home Assistant update entity through MQTT discovery. Remote installation from Home Assistant requires explicitly enabling the independent installation permission under Maintenance; it is disabled by default. The firmware PIN applies to touchscreen confirmation, not authorised Home Assistant installations. See the [security guide](docs/SECURITY.md).
+
+Tactula supports **automatic update checks and optional automatic downloads**, with **physical touchscreen approval by default for staged updates**.
 
 In the device's web portal, open **Maintenance → Automatic firmware update checks**:
 
@@ -353,7 +363,7 @@ In the device's web portal, open **Maintenance → Automatic firmware update che
 - **Automatically download verified firmware:** disabled by default. When enabled, discovering a newer version downloads it promptly into the *inactive OTA flash partition*. It verifies the expected board/edition, image byte count, SHA-256 checksum and ESP application image before marking it ready.
 - **Show an update icon:** controls the normal top-bar update notification. A successfully staged **automatic** download is quiet and shows an icon (when the top bar is enabled), **not a popup**. Tap the icon to open the confirmation.
 - **Download OTA** (manual): downloads and verifies the selected update and **automatically displays** the installation confirmation on the touchscreen once staging finishes, whether or not the optional update icon is enabled. Choosing **Not now** closes it without repeated interruptions.
-- **Install and restart** must be confirmed **on the physical touchscreen**. When a verified image is staged, Maintenance replaces **Download verified OTA** with **Install firmware**. Clicking that button requests the existing touchscreen confirmation; it does not install remotely or reboot without a touch. The **Firmware downloads** button opens the public firmware website in a new browser tab. Neither checking nor downloading installs firmware, changes the boot partition, or reboots on its own. No web-based remote install endpoint is provided.
+- **Install and restart** for staged touchscreen updates must be confirmed on the physical touchscreen by default. Home Assistant installation is a separate opt-in permission, disabled by default. When a verified image is staged, Maintenance replaces **Download verified OTA** with **Install firmware**. Clicking that button requests the existing touchscreen confirmation; it does not install remotely or reboot without a touch. The **Firmware downloads** button opens the public firmware website in a new browser tab. Neither checking nor downloading installs firmware, changes the boot partition, or reboots on its own. No web-based remote install endpoint is provided.
 
 ### Where updates come from
 
@@ -365,7 +375,7 @@ The download is **not a separate file on the SD card**. It occupies the ESP32's 
 
 Use **Maintenance → Firmware update** and upload the matching `firmware.bin` (or the release's `*-ota.bin`) for your edition. **Never upload `firmware.factory.bin` or `*-full.bin` into the OTA page**; those are for initial/full USB flashing. Manual OTA is also how to recover from an update-checker bug without publishing a broken release.
 
-If the device cannot see a published update, confirm that `current.json` and the corresponding `/tactula/releases/vX.Y.Z/*-ota.bin` return HTTP 200 on the firmware website, that the **new** version is higher than the firmware currently installed, and that the firmware edition matches. If download links fail despite being present on disk, check the nginx file permissions and rerun the website mirror. Certificate validation remains mandatory; do not use insecure HTTPS workarounds. The automatic-install option is intentionally unsupported.
+If the device cannot see a published update, confirm that `current.json` and the corresponding `/tactula/releases/vX.Y.Z/*-ota.bin` return HTTP 200 on the firmware website, that the **new** version is higher than the firmware currently installed, and that the firmware edition matches. If download links fail despite being present on disk, check the nginx file permissions and rerun the website mirror. Certificate validation remains mandatory; do not use insecure HTTPS workarounds. Background automatic downloads never install themselves.
 
 
 ### Overview connection statuses

@@ -4,6 +4,10 @@ Photo frame mode turns the idle touchscreen into a photograph display with an op
 
 ## Setup
 
+![photoframe on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/photoframe-p4.jpg)
+
+
+
 Open Screen in the device web portal. Select Photo frame as the idle action and set an inactivity timeout greater than zero. Photo frame entry uses touch inactivity rather than the Home Assistant presence hold used for ordinary screen dimming. Set the photograph rotation interval separately from the normal dashboard wallpaper interval.
 
 The Screen page also contains options for:
@@ -24,8 +28,8 @@ With [Tactula Companion](COMPANION.md), assign a Photo frame only gallery to the
 
 ## If it does not start
 
-Check the inactivity timeout, night settings and gallery assignment. Allow sync to finish; the wallpaper portal should list pictures as Photo frame or Both. Try the manual photo frame button. From beta.4 the firmware retries unsuccessful automatic entry and rearms it when gallery membership changes. If the issue persists, include the firmware version, board and relevant diagnostics in a bug report.
+Check the inactivity timeout, night settings and gallery assignment. Allow sync to finish; the wallpaper portal should list pictures as Photo frame or Both. Try the manual photo frame button. In Tactula 2.0 the firmware retries unsuccessful automatic entry and rearms it when gallery membership changes. If the issue persists, include the firmware version, board and relevant diagnostics in a bug report.
 
 ## Notifications
 
-From v2.0.0-beta.5, an incoming notification temporarily exits the photo frame. The slideshow stays suspended while notifications are pending and restarts after the final dismissal, without waiting for the inactivity timeout. The restarted frame may show a different photograph. Explicit screen-off and night blackout take precedence. See [Notifications](NOTIFICATIONS.md).
+In Tactula 2.0, an incoming notification temporarily exits the photo frame. The slideshow stays suspended while notifications are pending and restarts after the final dismissal, without waiting for the inactivity timeout. The restarted frame may show a different photograph. Explicit screen-off and night blackout take precedence. See [Notifications](NOTIFICATIONS.md).

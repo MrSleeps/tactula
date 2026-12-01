@@ -5,7 +5,7 @@ show information, perform an action, or both. Some tiles open a **detail card**
 (a larger popup) when tapped or held; a detail card is **not** another tile type.
 You create and arrange tiles in **Deck → Pages & tiles** in the device web portal.
 
-This guide covers the v2.0 beta series. For page stacking, layout details and
+This guide covers Tactula 2.0. For page stacking, layout details and
 device setup, see [the full guide](../GUIDE.md).
 
 ## Which tile should I use?
@@ -46,6 +46,18 @@ The editor displays Home Assistant entities it knows about. Use **Update from HA
 in the entity picker if something newly created is missing.
 
 ## Tile types
+
+![lights on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/lights-p4.jpg)
+
+
+
+![climate1 on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/climate1-p4.jpg)
+
+
+
+![media on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/media-p4.jpg)
+
+
 
 ### Switch (Toggle)
 

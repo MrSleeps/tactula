@@ -18,7 +18,11 @@ Up to eight pending messages and eight recent dismissed messages are held in RAM
 
 If an active notification is interrupted by pairing, a firmware prompt, countdown expiry or the screen switching off, it remains pending and resumes with its remaining visible timeout. History does not survive restart.
 
-## Presentation and per-message overrides (beta.7)
+## Presentation and per-message overrides
+
+![notification on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/notification-p4.jpg)
+
+
 
 Choose a default presentation in Notifications: bottom sheet (existing), top banner, full screen or compact toast. All share the same queue and history. Compact presentations do not dim the dashboard, but retain the modal input guard until dismissed. Persistent toast requests use a banner.
 
@@ -45,7 +49,7 @@ The local REST endpoint accepts the same plain-text or JSON payload using POST /
 curl -X POST http://DEVICE_IP/api/deck/notify -H 'Content-Type: application/json' -d '{"title":"Test","message":"Silent alert","style":"banner","silent":true}'
 ```
 
-## Custom sounds (beta.7 or later)
+## Custom sounds
 
 The Audio page manages local WAV files, speaker settings and the default Home Assistant media player. Remote audio is available on S3 and P4 and can be disabled globally. Leave media player overrides blank under Notifications or Time to inherit the Audio default. Existing explicit player settings are retained on upgrade. Notifications and Time have independent sound selections. Existing notification outputs inherit the previous timer outputs on upgrade. Enable notification audio and the appropriate output under Notifications. A JSON sound value can override the default with an uploaded WAV filename (local S3 or remote on either board) or a media-source:// or HTTP(S) URL (remote). The optional player field overrides the configured remote media player. WAV filenames can play through either or both enabled outputs; URLs use remote audio only; silent and night restrictions take precedence. Example: {"title":"Doorbell","message":"Someone is here","sound":"doorbell.wav","silent":false}. Remote example: {"title":"Laundry","message":"Finished","sound":"media-source://media_source/local/laundry.mp3","player":"media_player.office"}. The entire payload is limited to 600 bytes.
 
@@ -55,7 +59,7 @@ Uploaded WAV files are available on S3 and P4. Remote playback uses a short-live
 
 Paired devices refresh the authenticated Companion catalogue in a background task approximately once per minute. Unique aliases resolve to the existing Home Assistant media-source URI before a device-hosted WAV is considered. Explicit media URLs still work. Ambiguous aliases fall back to local WAVs or the configured notification default; select a specific Companion URI to disambiguate. The Audio page lists Companion sounds and previews them using the saved default HA player. Time and Notifications accept the same catalogue URIs. The Companion delivery listener must be enabled, and local speaker playback still requires a WAV on the device. No network catalogue lookup is performed while displaying a notification. The first catalogue refresh may take a few seconds after pairing; use Audio > Refresh sounds after uploading.
 
-## Spoken notifications (v2.0.0-beta.8)
+## Spoken notifications
 
 Enable Home Assistant remote audio and TTS in Audio, select a `tts.*` provider and save. Test speech uses the saved settings. Notifications offers sound only, speech only, or sound followed by speech. The existing Play a notification sound checkbox controls the default chime. `"tts":true` reads the message, `"tts":"Custom announcement"` overrides it, `"tts":false` disables speech. `"chime":false` suppresses the chime, and `"chime":true` requests it using configured outputs. Silent and night settings override both. A bounded queue sequences speech independently of visual dismissal. Chime completion uses subscribed player state or known duration; if completion cannot be established within the timeout, speech is skipped rather than interrupting playback. No Companion dependency; shared sounds can supply their measured duration. Music restoration and volume overrides are not implemented.
 

@@ -8,6 +8,10 @@ Enable web authentication to prevent unauthorised changes to settings or PINs. K
 
 ## Dashboard PIN
 
+![pin on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/pin-p4.jpg)
+
+
+
 Open Security and set a 4–8 digit numeric dashboard PIN (previously called the widget PIN; existing credentials are retained). In Pages & tiles, enable Require PIN on each supported widget you want to protect.
 
 Under Dashboard security, configure on-screen editing and quick settings independently: allow, require PIN, or disable. The editor also offers Automatic, preserving the previous behaviour of requiring a PIN if configured. Editing any dashboard containing protected widgets always requires authentication, even when editing is otherwise allowed.

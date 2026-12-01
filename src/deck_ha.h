@@ -93,6 +93,8 @@ String haServerVersion();
 
 // Entities the deck shows; (re)subscribed whenever the set changes.
 void haSetEntities(const std::vector<String>& ids);
+// Loop-owned additional subscription for active notification audio outputs.
+void haSetAudioEntities(const std::vector<String>& ids);
 
 // Entities another module follows itself: their subscribe_entities events
 // skip the store and go to the hook on the HA task. full = {"s","a"} of a

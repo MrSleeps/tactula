@@ -374,7 +374,9 @@ struct NotificationOptions {
   uint8_t style = 0;
   uint16_t seconds = 6;
   bool silent = false, wake = true;
-  String icon, sound, player;
+  String icon, sound, player, speech;
+  int8_t speechOverride = -1; // inherit, off, on
+  int8_t chimeOverride = -1;
   uint32_t color = 0xFFFFFFFFu;
 };
 bool notificationReceive(const String& id, const String& title, const String& message,

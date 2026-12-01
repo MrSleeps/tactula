@@ -58,6 +58,7 @@ struct Entry {
 };
 std::vector<Entry> s_store;
 std::vector<String> s_wanted;
+std::vector<String> s_dashboardWanted, s_audioWanted;
 uint32_t s_wantedGen = 1;
 uint32_t s_version = 1;
 struct Call {
@@ -1007,8 +1008,9 @@ String haServerVersion() {
   return s_haVersion;
 }
 
-void haSetEntities(const std::vector<String>& ids) {
-  std::vector<String> sorted = ids;
+static void refreshWantedEntities() {
+  std::vector<String> sorted = s_dashboardWanted;
+  sorted.insert(sorted.end(), s_audioWanted.begin(), s_audioWanted.end());
   std::sort(sorted.begin(), sorted.end());
   sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
   Lock g;
@@ -1022,6 +1024,16 @@ void haSetEntities(const std::vector<String>& ids) {
   s_store.swap(next);
   s_wantedGen++;
   s_version++;
+}
+
+void haSetEntities(const std::vector<String>& ids) {
+  s_dashboardWanted = ids;
+  refreshWantedEntities();
+}
+void haSetAudioEntities(const std::vector<String>& ids) {
+  if (ids == s_audioWanted) return;
+  s_audioWanted = ids;
+  refreshWantedEntities();
 }
 
 void haSetRawEntities(const char* const* ids, size_t count, HaRawHook hook) {

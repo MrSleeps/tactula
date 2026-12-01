@@ -99,6 +99,19 @@ bool deckReceiveNotification(const String& payload, String& error) {
       if (!timeout) persistent = true;
       else { opts.seconds = timeout; if (doc["persistent"].isNull()) persistent = false; }
     }
+    if (!doc["tts"].isNull()) {
+      if (doc["tts"].is<bool>()) opts.speechOverride = doc["tts"].as<bool>() ? 1 : 0;
+      else if (doc["tts"].is<const char*>()) {
+        opts.speech = messageText(doc["tts"].as<String>());
+        opts.speech.trim();
+        if (!opts.speech.length()) { error = "Empty TTS message"; return false; }
+        opts.speechOverride = 1;
+      } else { error = "TTS must be a boolean or text"; return false; }
+    }
+    if (!doc["chime"].isNull()) {
+      if (!doc["chime"].is<bool>()) { error = "Invalid chime"; return false; }
+      opts.chimeOverride = doc["chime"].as<bool>() ? 1 : 0;
+    }
     opts.sound = doc["sound"] | "";
     opts.player = doc["player"] | "";
     const bool remoteSound = opts.sound.startsWith("media-source://") || opts.sound.startsWith("http://") || opts.sound.startsWith("https://");

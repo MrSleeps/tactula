@@ -319,6 +319,8 @@ void loadSettings() {
   presenceSettings.notifyWake = prefs.getBool("nt_wake", true);
   presenceSettings.notifyQuiet = prefs.getBool("nt_quiet", true);
   presenceSettings.notifySound = prefs.getBool("nt_sound", false);
+  presenceSettings.notifySpeechMode = min<uint8_t>(prefs.getUChar("nt_speech", 0), 2);
+  presenceSettings.notifySpeakTitle = prefs.getBool("nt_title", false);
   presenceSettings.notifyStyle = min<uint8_t>(prefs.getUChar("nt_style", 0), 3);
   presenceSettings.timerLocal = prefs.getBool("tm_local", true);
   presenceSettings.timerLocalFile = prefs.getString("tm_local_file", "");
@@ -344,6 +346,12 @@ void loadSettings() {
   audioSettings.nightMute = prefs.getBool("audnight", true);
   audioSettings.click = prefs.getBool("audclk", false);
   audioSettings.remoteEnabled = prefs.getBool("audremote", true);
+  audioSettings.ttsEnabled = prefs.getBool("tts_on", false);
+  audioSettings.ttsCache = prefs.getBool("tts_cache", true);
+  audioSettings.ttsProvider = prefs.getString("tts_provider", "");
+  audioSettings.ttsPlayer = prefs.getString("tts_player", "");
+  audioSettings.ttsLanguage = prefs.getString("tts_lang", "");
+  audioSettings.ttsVoice = prefs.getString("tts_voice", "");
   audioSettings.defaultPlayer = prefs.getString("audplayer",
       presenceSettings.timerPlayer.length() ? presenceSettings.timerPlayer : presenceSettings.notifyPlayer);
   // isKey first: getString logs a missing key.
@@ -448,6 +456,8 @@ void saveSettings() {
   prefs.putBool("nt_wake", presenceSettings.notifyWake);
   prefs.putBool("nt_quiet", presenceSettings.notifyQuiet);
   prefs.putBool("nt_sound", presenceSettings.notifySound);
+  prefs.putUChar("nt_speech", presenceSettings.notifySpeechMode);
+  prefs.putBool("nt_title", presenceSettings.notifySpeakTitle);
   prefs.putUChar("nt_style", presenceSettings.notifyStyle);
   prefs.putBool("nt_local", presenceSettings.notifyLocal);
   prefs.putBool("nt_remote", presenceSettings.notifyRemote);
@@ -473,6 +483,12 @@ void saveSettings() {
   prefs.putBool("audnight", audioSettings.nightMute);
   prefs.putBool("audclk", audioSettings.click);
   prefs.putBool("audremote", audioSettings.remoteEnabled);
+  prefs.putBool("tts_on", audioSettings.ttsEnabled);
+  prefs.putBool("tts_cache", audioSettings.ttsCache);
+  prefs.putString("tts_provider", audioSettings.ttsProvider);
+  prefs.putString("tts_player", audioSettings.ttsPlayer);
+  prefs.putString("tts_lang", audioSettings.ttsLanguage);
+  prefs.putString("tts_voice", audioSettings.ttsVoice);
   prefs.putString("audplayer", audioSettings.defaultPlayer);
   String ids;
   for (const String& id : presenceSettings.entities)

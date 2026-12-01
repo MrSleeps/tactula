@@ -836,36 +836,177 @@ static void dismissNotification(lv_event_t*) {
   closeModal();
 }
 
+// Independent audio queue: visual dismissal never interrupts an announcement.
+struct NotificationSpeechJob {
+  String text, provider, player, chimePlayer, url, localFile;
+  String language, voice;
+  bool cache = true, local = false;
+  uint32_t duration = 0, localDuration = 0;
+};
+static std::vector<NotificationSpeechJob> s_speechJobs;
+enum class SpeechPhase { Idle, ChimeRequest, ChimeWait, SpeechRequest, SpeechWait };
+static SpeechPhase s_speechPhase = SpeechPhase::Idle;
+static uint32_t s_speechCall = 0, s_speechAt = 0, s_speechStarted = 0, s_speechVersion = 0;
+static bool s_speechSawPlaying = false;
+static String s_speechWatchPlayer, s_speechWatchChime;
+static uint32_t s_speechWatchAt = 0;
+static void speechReset() {
+  if (s_speechCall) haForgetCallResult(s_speechCall);
+  s_speechCall = 0; s_speechPhase = SpeechPhase::Idle;
+}
+static void speechNext() {
+  speechReset();
+  if (!s_speechJobs.empty()) s_speechJobs.erase(s_speechJobs.begin());
+  if (s_speechJobs.empty()) {
+    haSetAudioEntities({}); s_speechWatchPlayer = ""; s_speechWatchChime = "";
+  }
+}
+static void speechSend(NotificationSpeechJob& job) {
+  JsonDocument doc;
+  doc["media_player_entity_id"] = job.player;
+  doc["message"] = job.text;
+  doc["cache"] = job.cache;
+  if (job.language.length()) doc["language"] = job.language;
+  if (job.voice.length()) doc["options"]["voice"] = job.voice;
+  String data; serializeJson(doc,data);
+  HaEntity e;
+  s_speechVersion = haGetEntity(job.player,e) && e.known ? e.version : 0;
+  s_speechSawPlaying = false;
+  s_speechCall = haCallServiceTracked("tts","speak",job.provider,data);
+  s_speechAt = millis();
+  s_speechPhase = SpeechPhase::SpeechRequest;
+  if (!s_speechCall) { debugSerial.println("Notification TTS: request unavailable"); speechNext(); }
+}
+static void notificationSpeechTick() {
+  if (!presenceSettings.notifyEnabled || !audioSettings.ttsEnabled || !audioSettings.remoteEnabled ||
+      (presenceSettings.notifyQuiet && nightBrightnessActive())) {
+    speechReset(); s_speechJobs.clear();
+    if (s_speechWatchPlayer.length() || s_speechWatchChime.length()) {
+      haSetAudioEntities({}); s_speechWatchPlayer = ""; s_speechWatchChime = "";
+    }
+    return;
+  }
+  if (s_speechJobs.empty()) return;
+  auto& job = s_speechJobs.front();
+  const uint32_t now = millis();
+  if (s_speechPhase == SpeechPhase::Idle) {
+    if (job.player != s_speechWatchPlayer || job.chimePlayer != s_speechWatchChime) {
+      s_speechWatchPlayer = job.player; s_speechWatchChime = job.chimePlayer;
+      std::vector<String> ids;
+      if (job.player.length()) ids.push_back(job.player);
+      if (job.url.length() && job.chimePlayer != job.player) ids.push_back(job.chimePlayer);
+      haSetAudioEntities(ids); s_speechWatchAt = now;
+    }
+    HaEntity initial;
+    const String watch = job.url.length() ? job.chimePlayer : job.player;
+    if (now-s_speechWatchAt < 1500 && !(haGetEntity(watch,initial) && initial.known)) return;
+    s_speechStarted = now;
+    if (job.local) audioTimerDing(job.localFile);
+    if (job.url.length()) {
+      HaEntity e;
+      s_speechVersion = haGetEntity(job.chimePlayer,e) && e.known ? e.version : 0;
+      s_speechSawPlaying = false;
+      JsonDocument doc; doc["media_content_id"] = job.url; doc["media_content_type"] = "music";
+      String data; serializeJson(doc,data);
+      s_speechCall = haCallServiceTracked("media_player","play_media",job.chimePlayer,data);
+      s_speechAt = now; s_speechPhase = SpeechPhase::ChimeRequest;
+      if (s_speechCall) return;
+      job.url = "";
+    }
+    s_speechAt = now; s_speechPhase = SpeechPhase::ChimeWait;
+    return;
+  }
+  const bool chime = s_speechPhase == SpeechPhase::ChimeRequest || s_speechPhase == SpeechPhase::ChimeWait;
+  if (s_speechPhase == SpeechPhase::ChimeRequest || s_speechPhase == SpeechPhase::SpeechRequest) {
+    HaCallResult result;
+    if (haTakeCallResult(s_speechCall,result)) {
+      s_speechCall = 0;
+      if (!result.ok && !chime) { speechNext(); return; }
+      if (!result.ok) job.url = "";
+      s_speechAt = now;
+      s_speechPhase = chime ? SpeechPhase::ChimeWait : SpeechPhase::SpeechWait;
+    } else if (now-s_speechAt >= 15000) {
+      speechReset();
+      // Unknown outcome: do not interrupt a potentially playing chime.
+      debugSerial.println("Notification TTS: service response timed out");
+      speechNext();
+      return;
+    }
+  }
+  HaEntity e;
+  const bool known = haGetEntity(chime ? job.chimePlayer : job.player,e) && e.known;
+  const bool busy = known && (e.state == "playing" || e.state == "buffering" || e.state == "paused");
+  const bool idle = known && (e.state == "idle" || e.state == "standby" || e.state == "off");
+  if (known && e.version != s_speechVersion && busy) s_speechSawPlaying = true;
+  if (s_speechPhase == SpeechPhase::ChimeWait) {
+    const bool localDone = now-s_speechStarted >= job.localDuration;
+    const bool remoteDone = !job.url.length() ||
+      (s_speechSawPlaying && idle) ||
+      (!s_speechSawPlaying && !busy && job.duration && now-s_speechAt >= job.duration+2500);
+    if (localDone && remoteDone) { speechSend(job); return; }
+    if (now-s_speechAt >= 30000) {
+      debugSerial.println("Notification TTS: chime completion not confirmed; speech skipped");
+      speechNext();
+    }
+  } else if (s_speechPhase == SpeechPhase::SpeechWait) {
+    if ((s_speechSawPlaying && idle) || now-s_speechAt >= 45000) speechNext();
+  }
+}
+
 static void notificationSound(DeckNotification& n) {
   if (n.sounded) return;
   n.sounded = true;
-  if (n.options.silent || !presenceSettings.notifySound || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+  if (n.options.silent || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+  const bool wantSpeech = n.options.speechOverride >= 0 ? n.options.speechOverride == 1 : presenceSettings.notifySpeechMode != 0;
+  const bool wantChime = n.options.chimeOverride >= 0 ? n.options.chimeOverride == 1 :
+      presenceSettings.notifySound && (presenceSettings.notifySpeechMode != 1 || n.options.sound.length());
   const bool custom = n.options.sound.length() != 0;
   const bool remote = n.options.sound.startsWith("media-source://") || n.options.sound.startsWith("http://") || n.options.sound.startsWith("https://");
+  NotificationSpeechJob job;
+  job.chimePlayer = n.options.player.length() ? n.options.player :
+      presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
+  job.player = n.options.player.length() ? n.options.player :
+      audioSettings.ttsPlayer.length() ? audioSettings.ttsPlayer : job.chimePlayer;
+  job.provider = audioSettings.ttsProvider;
+  job.language = audioSettings.ttsLanguage; job.voice = audioSettings.ttsVoice; job.cache = audioSettings.ttsCache;
 #if !defined(BOARD_IS_JC8012P4A1C)
-  if (presenceSettings.notifyLocal && (!custom || !remote) && !n.options.player.length() &&
-      !(audioSettings.nightMute && nightBrightnessActive())) {
-    const String file = custom ? n.options.sound : presenceSettings.notifyLocalFile;
-    if (file.length()) {
+  if (wantChime && presenceSettings.notifyLocal && (!custom || !remote) && !n.options.player.length() &&
+      audioSettings.enabled && !(audioSettings.nightMute && nightBrightnessActive())) {
+    job.localFile = custom ? n.options.sound : presenceSettings.notifyLocalFile;
+    job.local = true; job.localDuration = 1000;
+    if (job.localFile.length()) {
       uint32_t rate, ms; uint8_t channels; String err;
-      if (audioProbe(file, rate, channels, ms, err)) audioTimerDing(file);
-      else debugSerial.printf("Notification: sound unavailable: %s\n", err.c_str());
-    } else audioTimerDing();
+      if (audioProbe(job.localFile,rate,channels,ms,err)) job.localDuration = ms+300;
+      else job.local = false;
+    }
   }
 #endif
-  const String player = n.options.player.length() ? n.options.player :
-      presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
-  const String media = custom ? n.options.sound : presenceSettings.notifyMedia;
-  if (audioSettings.remoteEnabled && presenceSettings.notifyRemote && player.length() && media.length()) {
-    String url = audioRemoteUrl(media);
-    if (!url.length() && custom && presenceSettings.notifyMedia != media)
-      url = audioRemoteUrl(presenceSettings.notifyMedia);
-    if (!url.length()) { debugSerial.println("Notification: remote sound unavailable"); return; }
-    JsonDocument doc;
-    doc["media_content_id"] = url;
-    doc["media_content_type"] = "music";
-    String data; serializeJson(doc, data);
-    if (!haCallService("media_player","play_media",player,data))
+  String media = custom ? n.options.sound : presenceSettings.notifyMedia;
+  if (wantChime && audioSettings.remoteEnabled && presenceSettings.notifyRemote && job.chimePlayer.length() && media.length()) {
+    job.url = audioRemoteUrl(media);
+    if (!job.url.length() && custom && presenceSettings.notifyMedia != media) {
+      media = presenceSettings.notifyMedia;
+      job.url = audioRemoteUrl(media);
+    }
+    job.duration = audioCompanionDuration(media);
+    if (!job.duration && audioValidName(media)) {
+      uint32_t rate; uint8_t channels; String err;
+      audioProbe(media,rate,channels,job.duration,err);
+    }
+  }
+  if (wantSpeech && audioSettings.ttsEnabled && audioSettings.remoteEnabled && job.provider.length() && job.player.length()) {
+    job.text = n.options.speech.length() ? n.options.speech :
+        (presenceSettings.notifySpeakTitle ? n.title + ". " + n.message : n.message);
+    if (s_speechJobs.size() < 8) s_speechJobs.push_back(job);
+    else debugSerial.println("Notification TTS: audio queue full");
+    return;
+  }
+  // Preserve beta.7 sound-only behaviour.
+  if (job.local) audioTimerDing(job.localFile);
+  if (job.url.length()) {
+    JsonDocument doc; doc["media_content_id"] = job.url; doc["media_content_type"] = "music";
+    String data; serializeJson(doc,data);
+    if (!haCallService("media_player","play_media",job.chimePlayer,data))
       debugSerial.println("Notification: Home Assistant sound unavailable");
   }
 }
@@ -1012,6 +1153,7 @@ static void openNotificationCard(bool history) {
 }
 
 void notificationTick(bool canShow) {
+  notificationSpeechTick();
   if (!presenceSettings.notifyEnabled) {
     s_notifications.clear(); s_notifyHistoryRequested = false;
     if (s_notificationCard && canShow) closeModal();

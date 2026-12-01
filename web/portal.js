@@ -716,7 +716,7 @@
   });
   /* Entity suggestions from the list cached on the device ("Update from HA" in Pages & tiles). */
   document.addEventListener("focusin", (e) => {
-    if (e.target.matches?.("input[list=presenceList], input[list=ledEntityList], input[list=frameWeatherList], input[list=timerPlayerList]")) loadEntityLists();
+    if (e.target.matches?.("input[list=presenceList], input[list=ledEntityList], input[list=frameWeatherList], input[list=timerPlayerList], input[list=ttsProviderList]")) loadEntityLists();
   });
   let entityListsLoaded = false;
   async function loadEntityLists() {
@@ -733,6 +733,7 @@
       fill("ledEntityList", ["input_boolean", "input_number", "light"]);
       fill("frameWeatherList", ["weather"]);
       fill("timerPlayerList", ["media_player"]);
+      fill("ttsProviderList", ["tts"]);
     } catch (e) {
       entityListsLoaded = false;
     }
@@ -897,6 +898,12 @@
       showToast(e.message, true);
     }
   }
+  $("audioTtsTest").addEventListener("click", async () => {
+    try {
+      const result = await getJson("/api/audio/test", {method:"POST",body:new URLSearchParams({kind:"tts",message:$("audioTtsTestMessage").value})});
+      showToast(result.message || "Speech requested.", false);
+    } catch (e) { showToast(e.message,true); }
+  });
   async function audioTest(kind, file) {
     const fd = new URLSearchParams({ kind: kind, vol: $("audioVolume").value });
     if (file) fd.append("file", file);
@@ -1055,6 +1062,12 @@
     setCheck("audioClick", au.click);
     setCheck("audioRemoteEnabled", au.remoteEnabled !== false);
     setVal("audioDefaultPlayer", au.defaultPlayer || "");
+    setCheck("audioTtsEnabled", au.ttsEnabled === true);
+    setCheck("audioTtsCache", au.ttsCache !== false);
+    setVal("audioTtsProvider", au.ttsProvider || "");
+    setVal("audioTtsPlayer", au.ttsPlayer || "");
+    setVal("audioTtsLanguage", au.ttsLanguage || "");
+    setVal("audioTtsVoice", au.ttsVoice || "");
 
     updateAudioFields();
     $("audioState").textContent = au.enabled ? "on" : "disabled";
@@ -1081,6 +1094,8 @@
     setCheck("notifyWake", p.notifyWake !== false);
     setCheck("notifyQuiet", p.notifyQuiet !== false);
     setCheck("notifySound", p.notifySound === true);
+    setVal("notifySpeechMode", String(p.notifySpeechMode ?? 0));
+    setCheck("notifySpeakTitle", p.notifySpeakTitle === true);
     setVal("notifyStyle", String(p.notifyStyle ?? 0));
     setCheck("notifyLocal", p.notifyLocal !== false);
     setCheck("notifyRemote", p.notifyRemote === true);

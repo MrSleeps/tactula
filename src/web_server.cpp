@@ -213,6 +213,8 @@ static void presenceJson(JsonObject out) {
   out["notifyWake"] = presenceSettings.notifyWake;
   out["notifyQuiet"] = presenceSettings.notifyQuiet;
   out["notifySound"] = presenceSettings.notifySound;
+  out["notifySpeechMode"] = presenceSettings.notifySpeechMode;
+  out["notifySpeakTitle"] = presenceSettings.notifySpeakTitle;
   out["notifyStyle"] = presenceSettings.notifyStyle;
   out["notifyLocal"] = presenceSettings.notifyLocal;
   out["notifyRemote"] = presenceSettings.notifyRemote;
@@ -242,6 +244,12 @@ static void audioSettingsJson(JsonObject o) {
   o["click"] = audioSettings.click;
   o["remoteEnabled"] = audioSettings.remoteEnabled;
   o["defaultPlayer"] = audioSettings.defaultPlayer;
+  o["ttsEnabled"] = audioSettings.ttsEnabled;
+  o["ttsCache"] = audioSettings.ttsCache;
+  o["ttsProvider"] = audioSettings.ttsProvider;
+  o["ttsPlayer"] = audioSettings.ttsPlayer;
+  o["ttsLanguage"] = audioSettings.ttsLanguage;
+  o["ttsVoice"] = audioSettings.ttsVoice;
 }
 
 // An HA entity id as typed into the portal: domain.object, lowercase letters, digits, '_'.
@@ -257,6 +265,16 @@ static bool validEntityId(const String& id) {
 
 static bool validAudioPlayer(const String& player) {
   return !player.length() || (player.startsWith("media_player.") && validEntityId(player));
+}
+
+static bool validTtsSettings(const AudioSettings& a) {
+  if (a.ttsProvider.length() && (!a.ttsProvider.startsWith("tts.") || !validEntityId(a.ttsProvider))) return false;
+  if (!validAudioPlayer(a.ttsPlayer) || a.ttsLanguage.length() > 24) return false;
+  for (char ch : a.ttsLanguage) if (!(isalnum((unsigned char)ch) || ch=='-' || ch=='_')) return false;
+  if (a.ttsVoice.length() > 128) return false;
+  for (size_t i = 0; i < a.ttsVoice.length(); ++i)
+    if ((uint8_t)a.ttsVoice[i] < 32 || a.ttsVoice[i] == 127) return false;
+  return !a.ttsEnabled || (a.ttsProvider.length() && (a.ttsPlayer.length() || a.defaultPlayer.length()));
 }
 
 static bool validNotificationOutput(const PresenceSettings& p, const AudioSettings& audio = audioSettings) {
@@ -801,6 +819,16 @@ static void handleConfigImport() {
     READ_BOOL(audio, "nightMute", nextAudio.nightMute);
     READ_BOOL(audio, "click", nextAudio.click);
     if (!audio["remoteEnabled"].isNull()) READ_BOOL(audio, "remoteEnabled", nextAudio.remoteEnabled);
+    if (!audio["ttsEnabled"].isNull()) READ_BOOL(audio, "ttsEnabled", nextAudio.ttsEnabled);
+    if (!audio["ttsCache"].isNull()) READ_BOOL(audio, "ttsCache", nextAudio.ttsCache);
+    for (const char* key : {"ttsProvider", "ttsPlayer", "ttsLanguage", "ttsVoice"}) {
+      if (audio[key].isNull()) continue;
+      if (!audio[key].is<const char*>()) { sendJsonMessage(400,false,"Invalid TTS setting"); return; }
+      String& target = !strcmp(key,"ttsProvider") ? nextAudio.ttsProvider :
+                       !strcmp(key,"ttsPlayer") ? nextAudio.ttsPlayer :
+                       !strcmp(key,"ttsLanguage") ? nextAudio.ttsLanguage : nextAudio.ttsVoice;
+      target = audio[key].as<const char*>(); target.trim();
+    }
     if (!audio["defaultPlayer"].isNull()) {
       if (!audio["defaultPlayer"].is<const char*>()) { sendJsonMessage(400, false, "Invalid default audio player"); return; }
       nextAudio.defaultPlayer = audio["defaultPlayer"].as<const char*>(); nextAudio.defaultPlayer.trim();
@@ -840,6 +868,8 @@ static void handleConfigImport() {
     if (!presence["notifyWake"].isNull()) READ_BOOL(presence, "notifyWake", nextPresence.notifyWake);
     if (!presence["notifyQuiet"].isNull()) READ_BOOL(presence, "notifyQuiet", nextPresence.notifyQuiet);
     if (!presence["notifySound"].isNull()) READ_BOOL(presence, "notifySound", nextPresence.notifySound);
+    if (!presence["notifySpeechMode"].isNull()) READ_INT(presence, "notifySpeechMode", 0, 2, nextPresence.notifySpeechMode, uint8_t);
+    if (!presence["notifySpeakTitle"].isNull()) READ_BOOL(presence, "notifySpeakTitle", nextPresence.notifySpeakTitle);
     if (!presence["notifyStyle"].isNull()) READ_INT(presence, "notifyStyle", 0, 3, nextPresence.notifyStyle, uint8_t);
     if (!presence["timerLocal"].isNull()) READ_BOOL(presence, "timerLocal", nextPresence.timerLocal);
     if (!presence["timerRemote"].isNull()) READ_BOOL(presence, "timerRemote", nextPresence.timerRemote);
@@ -874,6 +904,7 @@ static void handleConfigImport() {
     }
     if (audio["defaultPlayer"].isNull())
       nextAudio.defaultPlayer = nextPresence.timerPlayer.length() ? nextPresence.timerPlayer : nextPresence.notifyPlayer;
+    if (!validTtsSettings(nextAudio)) { sendJsonMessage(400,false,"Invalid TTS settings"); return; }
     if (!validNotificationOutput(nextPresence, nextAudio)) { sendJsonMessage(400, false, "Invalid notification audio output"); return; }
     if (!validTimerOutput(nextPresence, nextAudio)) {
       sendJsonMessage(400, false, "Timer alarm needs a media player, audio URL and a known duration if repeat is enabled.");
@@ -1016,6 +1047,8 @@ static void handleSaveLight() {
   nextPresence.notifyWake = presenceSettings.notifyWake;
   nextPresence.notifyQuiet = presenceSettings.notifyQuiet;
   nextPresence.notifySound = presenceSettings.notifySound;
+  nextPresence.notifySpeechMode = presenceSettings.notifySpeechMode;
+  nextPresence.notifySpeakTitle = presenceSettings.notifySpeakTitle;
   nextPresence.notifyStyle = presenceSettings.notifyStyle;
   nextPresence.notifyLocal = presenceSettings.notifyLocal;
   nextPresence.notifyRemote = presenceSettings.notifyRemote;
@@ -1121,6 +1154,12 @@ static void handleSaveSounds() {
 #endif
   next.remoteEnabled = server.hasArg("audioRemoteEnabled");
   next.defaultPlayer = server.arg("audioDefaultPlayer"); next.defaultPlayer.trim();
+  next.ttsEnabled = server.hasArg("audioTtsEnabled"); next.ttsCache = server.hasArg("audioTtsCache");
+  next.ttsProvider = server.arg("audioTtsProvider"); next.ttsProvider.trim();
+  next.ttsPlayer = server.arg("audioTtsPlayer"); next.ttsPlayer.trim();
+  next.ttsLanguage = server.arg("audioTtsLanguage"); next.ttsLanguage.trim();
+  next.ttsVoice = server.arg("audioTtsVoice"); next.ttsVoice.trim();
+  if (!validTtsSettings(next)) { sendJsonMessage(400,false,"Select a valid TTS provider and media player."); return; }
   if (!validAudioPlayer(next.defaultPlayer)) { sendJsonMessage(400, false, "Invalid default media player."); return; }
   if (!validNotificationOutput(presenceSettings, next) || !validTimerOutput(presenceSettings, next)) {
     sendJsonMessage(400, false, "A notification or timer uses the default player. Select a player or configure an override first."); return;
@@ -1278,6 +1317,24 @@ static void handleAudioStream() {
 static void handleAudioTest() {
   const uint8_t vol = (uint8_t)clampedArg("vol", audioSettings.volume, 0, 100);
   const String kind = server.arg("kind");
+  if (kind == "tts") {
+    const String player = audioSettings.ttsPlayer.length() ? audioSettings.ttsPlayer : audioSettings.defaultPlayer;
+    String message = server.arg("message"); message.trim();
+    if (!audioSettings.remoteEnabled || !audioSettings.ttsEnabled || !validTtsSettings(audioSettings) ||
+        !message.length() || message.length() > 300) {
+      sendJsonMessage(400,false,"Save TTS settings first and enter a message of 1-300 bytes."); return;
+    }
+    JsonDocument doc;
+    doc["media_player_entity_id"] = player; doc["message"] = message;
+    doc["cache"] = audioSettings.ttsCache;
+    if (audioSettings.ttsLanguage.length()) doc["language"] = audioSettings.ttsLanguage;
+    if (audioSettings.ttsVoice.length()) doc["options"]["voice"] = audioSettings.ttsVoice;
+    String data; serializeJson(doc,data);
+    if (!deck::haCallService("tts","speak",audioSettings.ttsProvider,data)) {
+      sendJsonMessage(503,false,"Home Assistant TTS request unavailable"); return;
+    }
+    sendJsonMessage(200,true,"Speech requested."); return;
+  }
   if (kind == "remote") {
     const String name = server.arg("file");
     const String player = audioSettings.defaultPlayer;
@@ -1581,6 +1638,8 @@ static void handleSaveNotifications() {
   presenceSettings.notifyWake = server.hasArg("notifyWake");
   presenceSettings.notifyQuiet = server.hasArg("notifyQuiet");
   presenceSettings.notifySound = server.hasArg("notifySound");
+  presenceSettings.notifySpeechMode = (uint8_t)clampedArg("notifySpeechMode", 0, 0, 2);
+  presenceSettings.notifySpeakTitle = server.hasArg("notifySpeakTitle");
   presenceSettings.notifyStyle = (uint8_t)clampedArg("notifyStyle", presenceSettings.notifyStyle, 0, 3);
   saveSettings();
   sendJsonMessage(200, true, "Notification settings saved.");

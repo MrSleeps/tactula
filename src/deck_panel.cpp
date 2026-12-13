@@ -25,13 +25,32 @@ std::atomic<uint32_t> s_replayFailed{0};
 std::atomic<uint32_t> s_renderOnlyFrames{0};
 // Default to the PPA handoff used by scanout replay. Alternate paths are
 // available for timed comparisons.
+#if defined(BOARD_IS_WAVESHARE_7B)
+// The Waveshare board has no PPA full-frame handoff. Reuse small damage
+// on its inactive scanout buffer instead of copying the entire frame.
+std::atomic<PanelScanoutPath> s_scanoutPath{PanelScanoutPath::Partial};
+// Match the TouchDeck 7B architecture: allocate DSI/DW-GDMA interrupts
+// on the same core as the display flush, away from the Arduino UI loop.
+constexpr BaseType_t P4FlushCore = 0;
+#else
 std::atomic<PanelScanoutPath> s_scanoutPath{PanelScanoutPath::Ppa};
+constexpr BaseType_t P4FlushCore = 1;
+#endif
 #endif
 
 constexpr int64_t ANIM_LEAD_US = 8000;
 uint16_t* s_fb[2] = {nullptr, nullptr};
 TaskHandle_t s_task = nullptr;
-volatile uint8_t s_rot = 1;
+// Public orientation is portrait=0, landscape=1 on every board.
+// Waveshare glass is natively landscape, so translate only at the panel boundary.
+static uint8_t nativeRotation(uint8_t rotation) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  return (rotation + 3) & 3;
+#else
+  return rotation & 3;
+#endif
+}
+volatile uint8_t s_rot = nativeRotation(1);
 
 #if !defined(BOARD_IS_JC8012P4A1C)
 constexpr int PIN_CS = 45;
@@ -1647,9 +1666,13 @@ bool sendFrame(const Frame& f, Frame& next, bool backToBack) {
   const bool native = path == PanelScanoutPath::Partial && tryNativeScanout(f, staging);
   const bool presented = cpu ? presentCpuFrame(f, staging) : native || p4Board::presentFrame();
   if (presented) {
-    if (cpu) s_cpuFull.fetch_add(1, std::memory_order_relaxed);
-    else if (native) s_nativePartial.fetch_add(1, std::memory_order_relaxed);
+    if (native) s_nativePartial.fetch_add(1, std::memory_order_relaxed);
+#if defined(BOARD_IS_WAVESHARE_7B)
+    else s_cpuFull.fetch_add(1, std::memory_order_relaxed);
+#else
+    else if (cpu) s_cpuFull.fetch_add(1, std::memory_order_relaxed);
     else s_ppaFull.fetch_add(1, std::memory_order_relaxed);
+#endif
   }
   const auto* output = presented ? p4Board::lastPresentedFramebuffer() : nullptr;
   rememberScanout(f, output);
@@ -1759,6 +1782,9 @@ static_assert(NCHUNK % 2 == 0, "the last chunk must use s_bounce[1]");
 #endif
 
 void flushTask(void*) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  debugSerial.printf("Waveshare DSI: flush task core=%d\n", (int)xPortGetCoreID());
+#endif
   Frame cur = {}, next = {};
   bool ready = false;
   for (;;) {
@@ -1845,10 +1871,52 @@ void panelShare(void (*fn)(void* ctx, int lo, int hi), void* ctx, int n, int bat
   }
 }
 
+#if defined(BOARD_IS_WAVESHARE_7B)
+namespace {
+struct WavesharePanelInit {
+  uint8_t rotation;
+  SemaphoreHandle_t done;
+  bool ok;
+};
+
+void wavesharePanelInitTask(void* arg) {
+  auto* init = static_cast<WavesharePanelInit*>(arg);
+  debugSerial.printf("Waveshare DSI: panel init core=%d\n", (int)xPortGetCoreID());
+  init->ok = p4Board::beginPanel(init->rotation, true);
+  // No further use of init after publishing completion: the waiting task
+  // owns its lifetime. IDF allocates DSI/GDMA interrupts on this core.
+  xSemaphoreGive(init->done);
+  vTaskDelete(nullptr);
+}
+
+bool beginWavesharePanel(uint8_t rotation) {
+  if (xPortGetCoreID() == P4FlushCore) {
+    debugSerial.printf("Waveshare DSI: panel init core=%d\n", (int)xPortGetCoreID());
+    return p4Board::beginPanel(rotation, true);
+  }
+  WavesharePanelInit init{rotation, xSemaphoreCreateBinary(), false};
+  if (!init.done) return false;
+  if (xTaskCreatePinnedToCore(wavesharePanelInitTask, "deck_init", 8192, &init,
+                              uxTaskPriorityGet(nullptr), nullptr, P4FlushCore) != pdPASS) {
+    vSemaphoreDelete(init.done);
+    return false;
+  }
+  // Do not start rendering or release the context before panel init returns.
+  xSemaphoreTake(init.done, portMAX_DELAY);
+  vSemaphoreDelete(init.done);
+  return init.ok;
+}
+} // namespace
+#endif
+
 bool panelBegin(uint8_t rotation) {
-  s_rot = rotation & 3;
+  s_rot = nativeRotation(rotation);
 #if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  if (!beginWavesharePanel(s_rot)) return false;
+#else
   if (!p4Board::beginPanel(s_rot, true)) return false;
+#endif
   if (!p4Board::drawBuffer()) return false;
   p4Board::setBacklight(0);
   for (auto& fb : s_fb) {
@@ -1864,7 +1932,7 @@ bool panelBegin(uint8_t rotation) {
   s_lvReady = xSemaphoreCreateCounting(2, 0);
   s_quiet = xSemaphoreCreateBinary();
   if (!s_lvReady || !s_quiet ||
-      xTaskCreatePinnedToCore(flushTask, "deck_flush", 6144, nullptr, 20, &s_task, 1) != pdPASS) {
+      xTaskCreatePinnedToCore(flushTask, "deck_flush", 6144, nullptr, 20, &s_task, P4FlushCore) != pdPASS) {
     if (s_lvReady) vSemaphoreDelete(s_lvReady);
     if (s_quiet) vSemaphoreDelete(s_quiet);
     for (auto& fb : s_fb) {
@@ -1954,12 +2022,19 @@ bool panelBegin(uint8_t rotation) {
 
 void panelSetRotation(uint8_t rotation) {
   compCancel();
-#if !defined(BOARD_IS_JC8012P4A1C)
-  s_rot = rotation & 3;
+#if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
+  s_rot = nativeRotation(rotation);
 #endif
 }
 
-uint8_t panelRotation() { return s_rot; }
+uint8_t panelRotation() {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  return (s_rot + 1) & 3;
+#else
+  return s_rot;
+#endif
+}
+uint8_t panelNativeRotation() { return s_rot; }
 
 int logicalW() { return (s_rot & 1) ? NATIVE_H : NATIVE_W; }
 int logicalH() { return (s_rot & 1) ? NATIVE_W : NATIVE_H; }

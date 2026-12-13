@@ -377,7 +377,7 @@ void buildQuickPanel() {
   // Taps on the panel background must not fall through to the scrim.
   lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
 
-  const lv_font_t* panelFont = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* panelFont = large ? deckTextFont(20) : deckTextFont(14);
   const int lineHeight = lv_font_get_line_height(panelFont);
   lv_obj_set_style_text_font(box, panelFont, 0);
   const int y0 = QP_LIP;
@@ -420,7 +420,7 @@ void buildQuickPanel() {
       return c;
     };
     label(box, "Quick settings", pad, y0 + pad, w / 2,
-          large ? &deck_font_28 : &deck_font_20, C_TEXT);
+          large ? deckTextFont(28) : deckTextFont(20), C_TEXT);
     auto* close = qpButton(box, w - pad - (large ? 44 : 30), y0 + pad - 4,
                            large ? 44 : 30, LV_SYMBOL_CLOSE, false);
     lv_obj_set_height(close, large ? 36 : 26);
@@ -428,7 +428,7 @@ void buildQuickPanel() {
     lv_obj_add_event_cb(close, onScrim, LV_EVENT_CLICKED, nullptr);
     auto* alerts = qpButton(box, w-pad-(large?44:30)-(large?126:94), y0+pad-4, large?114:86, "Alerts", false);
     lv_obj_set_height(alerts,large?36:26);
-    lv_obj_set_style_text_font(lv_obj_get_child(alerts,0),large?&deck_font_20:&deck_font_12,0);
+    lv_obj_set_style_text_font(lv_obj_get_child(alerts,0),large?deckTextFont(20):deckTextFont(12),0);
     lv_obj_add_event_cb(alerts, [](lv_event_t*) { hidePanelNow(); notificationRequestHistory(); }, LV_EVENT_SHORT_CLICKED,nullptr);
     const char* captions[] = {"Wi-Fi", "Home Assistant", "IP address", "Firmware"};
     lv_obj_t* cards[4];
@@ -439,10 +439,10 @@ void buildQuickPanel() {
       const int inset = large ? 12 : 7;
       // Status value must be child zero: setChip updates it in place.
       label(c, "", inset, large ? 34 : 23, statusW - 2 * inset,
-            large ? &deck_font_20 : &deck_font_12, C_TEXT);
+            large ? deckTextFont(20) : deckTextFont(12), C_TEXT);
       auto* caption = label(c, !large && statusCols == 4 && i == 1 ? "HA" : captions[i], inset, large ? 10 : 5, statusW - 2 * inset,
-            large ? &deck_font_14 : &deck_font_12, C_DIM);
-      lv_obj_set_height(caption, lv_font_get_line_height(large ? &deck_font_14 : &deck_font_12));
+            large ? deckTextFont(14) : deckTextFont(12), C_DIM);
+      lv_obj_set_height(caption, lv_font_get_line_height(large ? deckTextFont(14) : deckTextFont(12)));
     }
     s_qp.wifi = cards[0]; s_qp.ha = cards[1]; s_qp.ip = cards[2];
     lv_label_set_text_fmt(lv_obj_get_child(cards[3], 0), "v%s", FW_VERSION);
@@ -451,9 +451,9 @@ void buildQuickPanel() {
       auto* c = surface(pad + i * (controlW + gap), controlsY, controlW, controlsH);
       const int inset = large ? 16 : 10, valueW = large ? 60 : 38;
       auto* name = label(c, "", inset, large ? 10 : 5, controlW - 2 * inset - valueW,
-                         large ? &deck_font_20 : &deck_font_12, C_TEXT);
+                         large ? deckTextFont(20) : deckTextFont(12), C_TEXT);
       auto* value = label(c, "", controlW - inset - valueW, large ? 10 : 5, valueW,
-                          large ? &deck_font_20 : &deck_font_12, modernColour(0x89BFFF));
+                          large ? deckTextFont(20) : deckTextFont(12), modernColour(0x89BFFF));
       lv_obj_set_style_text_align(value, LV_TEXT_ALIGN_RIGHT, 0);
       auto* slider = qpSlider(c, inset, controlsH - (large ? 28 : 20),
                               controlW - 2 * inset, modernColour(0x5197FF));
@@ -486,7 +486,7 @@ void buildQuickPanel() {
       const String title = String(symbols[i]) + (large ? "\n" : " ") + names[i];
       lv_label_set_text(l, title.c_str());
       lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-      lv_obj_set_style_text_font(l, large ? &deck_font_20 : &deck_font_12, 0);
+      lv_obj_set_style_text_font(l, large ? deckTextFont(20) : deckTextFont(12), 0);
       if (i == 1) s_qp.nightBtn = b;
       if (i == 4) {
         s_qp.headerBtn = b;

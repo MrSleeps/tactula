@@ -7,6 +7,7 @@
 #include "deck_auth.h"
 #include "firmware_mirror_ca.h"
 #include "config.h"
+#include "firmware_board_guard.h"
 #include "web_server.h"
 #include <ArduinoJson.h>
 #include <Preferences.h>
@@ -27,7 +28,13 @@ namespace {
 constexpr const char* ROOT_CA = FIRMWARE_MIRROR_CA;
 // The mirror has independent, verified release feeds for S3 and P4.
 // Never attempt to install a binary for another processor.
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+constexpr const char* STABLE_MANIFEST_URL =
+    "https://firmware.mrsleeps.uk/tactula/releases/waveshare_7b/current.json";
+constexpr const char* BETA_MANIFEST_URL =
+    "https://firmware.mrsleeps.uk/tactula/releases/waveshare_7b/beta.json";
+constexpr const char* MIRROR_BOARD = "p4";
+#elif defined(BOARD_IS_JC8012P4A1C)
 constexpr const char* STABLE_MANIFEST_URL =
     "https://firmware.mrsleeps.uk/tactula/releases/jc8012p4a1c/current.json";
 constexpr const char* BETA_MANIFEST_URL =
@@ -282,7 +289,9 @@ void checkForUpdate(CheckTiming& timing) {
     portEXIT_CRITICAL(&mux);
     return;
   }
-#if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
+// Guition retains its historical OTA edition even with modular Bambu.
+#if !defined(BOARD_IS_WAVESHARE_7B) && (defined(BOARD_IS_JC8012P4A1C) || \
+    (defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU))
   constexpr const char* edition = "bambu";
   constexpr const char* firmwareVariant = "with_bambu";
 #else
@@ -291,7 +300,12 @@ void checkForUpdate(CheckTiming& timing) {
 #endif
   char expectedName[140];
   char expectedPath[200];
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  snprintf(expectedName, sizeof(expectedName),
+           "tactula-%s-p4-waveshare_7b-standard-ota.bin", version);
+  snprintf(expectedPath, sizeof(expectedPath),
+           "releases/waveshare_7b/%s/%s", version, expectedName);
+#elif defined(BOARD_IS_JC8012P4A1C)
   // P4 files have hardware-specific names and a dedicated mirror directory.
   snprintf(expectedName, sizeof(expectedName),
            "tactula-%s-p4-jc8012p4a1c-%s-ota.bin", version, edition);
@@ -670,21 +684,16 @@ void downloadUpdate() {
   }
   const uint32_t headersReceived = millis();
   esp_ota_handle_t otaHandle = 0;
-  const esp_err_t beginResult = esp_ota_begin(target, expected, &otaHandle);
-  if (beginResult != ESP_OK) {
-    char diagnostic[112];
-    snprintf(diagnostic, sizeof(diagnostic), "Cannot initialise inactive OTA partition: %s",
-             esp_err_to_name(beginResult));
-    http.end();
-    fail(diagnostic);
-    return;
-  }
+  bool otaStarted = false;
+  uint32_t eraseMs = 0;
   const uint32_t transferStarted = millis();
   mbedtls_sha256_context hash;
   mbedtls_sha256_init(&hash);
   mbedtls_sha256_starts(&hash, 0);
   WiFiClient* stream = http.getStreamPtr();
   uint8_t buffer[4096];
+  uint8_t boardPrefix[firmwareBoard::prefixSize] = {};
+  size_t boardPrefixBytes = 0;
   uint32_t total = 0;
   uint32_t lastRead = transferStarted;
   const char* failure = stream ? nullptr : "Firmware response stream unavailable";
@@ -712,7 +721,31 @@ void downloadUpdate() {
       failure = "Firmware response read failed";
       break;
     }
-    const esp_err_t writeResult = esp_ota_write(otaHandle, buffer, count);
+    size_t consumed = 0;
+    esp_err_t writeResult = ESP_OK;
+    if (boardPrefixBytes < sizeof(boardPrefix)) {
+      consumed = std::min<size_t>(count, sizeof(boardPrefix) - boardPrefixBytes);
+      memcpy(boardPrefix + boardPrefixBytes, buffer, consumed);
+      boardPrefixBytes += consumed;
+      if (boardPrefixBytes == sizeof(boardPrefix)) {
+        failure = firmwareBoard::validate(boardPrefix, sizeof(boardPrefix));
+        if (failure) break;
+        // Preserve the existing inactive image if the downloaded board is wrong.
+        const uint32_t eraseStarted = millis();
+        const esp_err_t beginResult = esp_ota_begin(target, expected, &otaHandle);
+        eraseMs = millis() - eraseStarted;
+        if (beginResult != ESP_OK) {
+          debugSerial.printf("[Tactula OTA] Cannot initialise inactive OTA partition: %s\n",
+                            esp_err_to_name(beginResult));
+          failure = "Cannot initialise inactive OTA partition";
+          break;
+        }
+        otaStarted = true;
+        writeResult = esp_ota_write(otaHandle, boardPrefix, sizeof(boardPrefix));
+      }
+    }
+    if (writeResult == ESP_OK && static_cast<size_t>(count) > consumed)
+      writeResult = esp_ota_write(otaHandle, buffer + consumed, count - consumed);
     if (writeResult != ESP_OK) {
       debugSerial.printf("[Tactula OTA] Flash write failed: %s\n", esp_err_to_name(writeResult));
       failure = "Firmware flash write failed";
@@ -740,12 +773,13 @@ void downloadUpdate() {
   debugSerial.printf("[Tactula OTA] %lu/%lu B, HTTPS %lu ms, flash erase %lu ms, transfer %lu ms\n",
                 static_cast<unsigned long>(total), static_cast<unsigned long>(expected),
                 static_cast<unsigned long>(headersReceived - started),
-                static_cast<unsigned long>(transferStarted - headersReceived),
-                static_cast<unsigned long>(millis() - transferStarted));
+                static_cast<unsigned long>(eraseMs),
+                static_cast<unsigned long>(millis() - transferStarted - eraseMs));
+  if (!failure && boardPrefixBytes != sizeof(boardPrefix)) failure = "Firmware board header missing or incomplete";
   if (!failure && total != expected) failure = "Firmware download incomplete";
   if (!failure && strcmp(observed, digest) != 0) failure = "Firmware SHA-256 mismatch";
   if (failure) {
-    esp_ota_abort(otaHandle);
+    if (otaStarted) esp_ota_abort(otaHandle);
     fail(failure);
     return;
   }

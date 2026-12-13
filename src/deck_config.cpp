@@ -172,8 +172,8 @@ bool parseWhen(JsonVariantConst v, WhenDef& w, String* err, const String& where)
 
 void parseGrid(JsonVariantConst v, uint8_t& cols, uint8_t& rows) {
   if (v.isNull()) return;
-#if defined(BOARD_IS_JC8012P4A1C)
-  // 1280x800 P4 supports a denser deck than the original 320x480 S3.
+#if defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
+  // Both P4 displays advertise an 8-column grid in the layout API.
   constexpr int maxCols = 8, maxRows = 6;
 #else
   constexpr int maxCols = 6, maxRows = 6;
@@ -230,6 +230,45 @@ bool mountFs() {
   return s_fsOk;
 }
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+// Convert v2 thermostat placements to the native extension format. Keep all
+// position, grouping, visibility and appearance data; the saved file is not
+// modified until the user saves a layout. Missing extensions remain valid.
+bool migrateLegacyNativeWidgets(JsonDocument& doc) {
+  bool changed=false;
+  for(JsonObject page:doc["pages"].as<JsonArray>())
+    for(JsonObject tile:page["tiles"].as<JsonArray>()){
+      if(!strcmp(tile["type"]|"","ha-media")){
+        const String entity=tile["entity"]|"";
+        if(!entity.startsWith("media_player.")||entity.length()<=13||entity.length()>63)continue;
+        tile["type"]="module";
+        tile["moduleWidget"]="module:media-player:player";
+        tile["moduleSelection"]=entity;
+        tile.remove("entity");tile.remove("statusEntity");tile.remove("mediaRemote");
+        tile.remove("tap");tile.remove("hold");
+        changed=true;continue;
+      }
+      if(strcmp(tile["type"]|"","climate"))continue;
+      const String entity=tile["entity"]|"";
+      if(!entity.startsWith("climate.")||entity.length()<=8||entity.length()>63)continue;
+      const bool dial=!strcmp(tile["climateLayout"]|"","circular");
+      tile["type"]="module";
+      tile["moduleWidget"]="module:climate:thermostat";
+      tile["moduleSelection"]=entity;
+      tile["moduleOptions"]["appearance"]=dial?"dial":"buttons";
+      const String colour=tile["color"]|"";
+      bool valid=colour.length()==7&&colour[0]=='#';
+      for(size_t i=1;valid&&i<colour.length();++i){
+        const char c=colour[i];valid=(c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F');
+      }
+      if(valid)tile["moduleOptions"]["accent"]=colour;
+      tile.remove("entity");tile.remove("statusEntity");tile.remove("climateLayout");
+      tile.remove("tap");tile.remove("hold");
+      changed=true;
+    }
+  return changed;
+}
+#endif
 }  // namespace
 
 bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err) {
@@ -239,6 +278,9 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
     if (err) *err = String("JSON: ") + de.c_str();
     return false;
   }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  migrateLegacyNativeWidgets(doc);
+#endif
   DeckConfig cfg;
   cfg.schema = doc["schema"] | 0;
   if (cfg.schema != 1) {
@@ -306,6 +348,35 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
       return false;
     }
     p.buttonOnly = pv["buttonOnly"] | false;
+    // Absent/false follows the global timer; true never returns; an object
+    // holds the page while its HA entity matches one of the listed states.
+    JsonVariantConst hold = pv["returnHold"];
+    if (hold.is<bool>()) p.returnHoldAlways = hold.as<bool>();
+    else if (!hold.isNull()) {
+      const char* entity = hold["entity"] | "";
+      String states = hold["states"] | "";
+      if (!hold.is<JsonObjectConst>() || !strchr(entity, '.') ||
+          strlen(entity) > 127 || !states.length() || states.length() > 128) {
+        if (err) *err = "page '" + p.id + "': automatic return needs an entity and states";
+        return false;
+      }
+      p.returnHoldEntity = entity;
+      unsigned from = 0;
+      while (from <= states.length()) {
+        int comma = states.indexOf(',', from);
+        unsigned end = comma < 0 ? states.length() : (unsigned)comma;
+        String state = states.substring(from, end);
+        state.trim();
+        if (!state.length() || state == "unknown" || state == "unavailable") {
+          if (err) *err = "page '" + p.id + "': use valid, non-empty automatic return states";
+          return false;
+        }
+        if (p.returnHoldStates.length()) p.returnHoldStates += ',';
+        p.returnHoldStates += state;
+        if (comma < 0) break;
+        from = end + 1;
+      }
+    }
     p.autoShow = !p.buttonOnly && p.when.kind != WHEN_ALWAYS && (pv["auto"] | false);
     parseGrid(pv["layouts"]["landscape"], p.cols[ORIENT_LANDSCAPE], p.rows[ORIENT_LANDSCAPE]);
     parseGrid(pv["layouts"]["portrait"], p.cols[ORIENT_PORTRAIT], p.rows[ORIENT_PORTRAIT]);
@@ -356,11 +427,16 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
       else if (!strcmp(tt, "slider")) t.type = TILE_SLIDER;
       else if (!strcmp(tt, "clock")) t.type = TILE_CLOCK;
       else if (!strcmp(tt, "weather-clock")) t.type = TILE_WEATHER_CLOCK;
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
       else if (!strcmp(tt, "climate")) t.type = TILE_CLIMATE;
+#endif
       else if (!strcmp(tt, "ha-media")) t.type = TILE_HA_MEDIA;
       else if (!strcmp(tt, "nav")) t.type = TILE_NAV;
       else if (!strcmp(tt, "group")) t.type = TILE_GROUP;
       else if (!strcmp(tt, "text")) t.type = TILE_TEXT;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+      else if (!strcmp(tt, "module")) t.type = TILE_TEXT;
+#endif
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
       else if (!strcmp(tt, "bambu")) t.type = TILE_BAMBU;
 #endif
@@ -442,6 +518,51 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
       }
       if (t.type == TILE_TEXT) {
         t.text = (const char*)(tv["text"] | "");
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+        if (!strcmp(tt,"module")) {
+          String key=tv["moduleWidget"] | "";
+          // Native modules can register multiple named widgets. Keep placements
+          // valid even while their module is stopped or uninstalled.
+          const int split=key.indexOf(':',7);
+          bool valid=key.startsWith("module:") && split>7 && split-7<=31 &&
+                     key.length()>size_t(split+1) && key.length()-split-1<=31;
+          for(size_t i=7;valid && i<key.length();++i) {
+            if(i==size_t(split)) continue;
+            const char c=key[i];
+            valid=(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-';
+          }
+          if (!valid) {
+            if (err) *err=where+": invalid module widget key"; return false;
+          }
+          if (!tv["moduleSelection"].isNull()) {
+            if (!tv["moduleSelection"].is<const char*>()) {if(err)*err=where+": invalid module selection";return false;}
+            t.moduleSelection=tv["moduleSelection"].as<const char*>();
+            t.moduleSelectionSet=true;
+            if(t.moduleSelection.length()>63){if(err)*err=where+": module selection too long";return false;}
+            const int dot=t.moduleSelection.indexOf('.');
+            if(dot>=0&&(dot==0||dot==(int)t.moduleSelection.length()-1||t.moduleSelection.indexOf('.',dot+1)>=0)){
+              if(err)*err=where+": invalid module entity selection";return false;
+            }
+            for(size_t i=0;i<t.moduleSelection.length();++i) {
+              char c=t.moduleSelection[i];
+              const bool base=(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_';
+              const bool valid=dot>=0?(base||(int)i==dot):(base||(c>='A'&&c<='Z')||c=='-');
+              if(!valid) {if(err)*err=where+": invalid module selection";return false;}
+            }
+          }
+          if(!tv["moduleOptions"].isNull()){
+            if(!tv["moduleOptions"].is<JsonObjectConst>()||measureJson(tv["moduleOptions"])>512){if(err)*err=where+": invalid module options";return false;}
+            for(JsonPairConst pair:tv["moduleOptions"].as<JsonObjectConst>()){
+              if(!pair.value().is<const char*>()||strlen(pair.key().c_str())>31||strlen(pair.value().as<const char*>())>63){if(err)*err=where+": invalid module option";return false;}
+            }
+            serializeJson(tv["moduleOptions"],t.moduleOptions);
+          }
+          t.text=key;
+          t.sub="__module_widget";
+          t.entity=""; // module registry owns subscriptions, not saved placement
+          t.statusEntity="";
+        } else if (t.sub=="__module_widget") t.sub="";
+#endif
         if (t.text.length() > 1024) { if (err) *err = where + ": text exceeds 1024 bytes"; return false; }
         t.textSize = constrain((int)(tv["textSize"] | 1), 0, 3);
         t.textAlign = constrain((int)(tv["textAlign"] | 1), 0, 2);
@@ -528,6 +649,7 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
         p.tiles.push_back(t);
         continue;  // in-tile Home Assistant media controls
       }
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
       if (t.type == TILE_CLIMATE) {
         if (!t.entity.startsWith("climate.")) {
           if (err) *err = where + ": climate control requires a climate entity";
@@ -537,6 +659,7 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
         p.tiles.push_back(t);
         continue;  // inline thermostat has its own controls, not tile tap actions
       }
+#endif
       if (t.type == TILE_BAMBU) {
         t.bambuAmsUnit = constrain((int)(tv["bambuAmsUnit"] | 1), 1, 6);
         const char* look = tv["bambuLook"] | "dashboard";
@@ -848,6 +971,9 @@ void deckConfigText(String& out) {
         // Keep the web editor in step with the effective actions used by
         // deckConfigParse. Saving persists only these absent/no-op defaults.
         bool changed = false;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+        changed=migrateLegacyNativeWidgets(doc);
+#endif
         for (JsonObject page : doc["pages"].as<JsonArray>()) {
           if (strcmp(page["id"] | "", "tv")) continue;
           for (JsonObject tile : page["tiles"].as<JsonArray>()) {

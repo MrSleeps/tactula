@@ -267,7 +267,7 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
     lv_obj_set_style_radius(r.chip, 15, 0);
     lv_obj_set_style_bg_color(r.chip, lv_color_hex(modernColour(0x0D192A)), 0);
     lv_obj_set_style_bg_opa(r.chip, LV_OPA_COVER, 0);
-    r.icon = label(r.chip, &deck_font_28);
+    r.icon = label(r.chip, deckTextFont(28));
     lv_obj_set_style_text_color(r.icon, lv_color_hex(modernColour(0x88ABC9)), 0);
     const auto glyph = iconCodepoint("mdi:printer-3d");
     const auto* font = glyph ? iconFont(64) : nullptr;
@@ -283,23 +283,23 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
     lv_obj_center(camera);
     // Background image beneath both the progress tint and filament head.
     r.detail = camera;
-    r.name = label(parent, &deck_font_20);
-    r.sub = label(parent, &deck_font_20);
-    r.bambuModel = label(parent, &deck_font_12, LV_OPA_70);
+    r.name = label(parent, deckTextFont(20));
+    r.sub = label(parent, deckTextFont(20));
+    r.bambuModel = label(parent, deckTextFont(12), LV_OPA_70);
     lv_label_set_text(r.bambuModel, "P1S");
     toggleVisible(r.bambuModel, false);
-    r.bambuParts[0] = label(parent, &deck_font_14);
+    r.bambuParts[0] = label(parent, deckTextFont(14));
     lv_label_set_text(r.bambuParts[0], "Time remaining");
-    r.bambuParts[2] = label(parent, &deck_font_14);
+    r.bambuParts[2] = label(parent, deckTextFont(14));
     lv_label_set_text(r.bambuParts[2], "Current layer");
-    r.bambuParts[1] = label(parent, &deck_font_14);
+    r.bambuParts[1] = label(parent, deckTextFont(14));
     lv_label_set_text(r.bambuParts[1], "Est. finish");
     lv_label_set_long_mode(r.sub, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
-    r.bambuParts[3] = label(parent, &deck_font_28);
-    r.bambuParts[4] = label(parent, &deck_font_14);
-    r.bambuParts[5] = label(parent, &lv_font_montserrat_40);
-    r.bambuParts[6] = label(parent, &deck_font_20); // current layer, not an animation
-    r.bambuParts[7] = label(parent, &deck_font_12);
+    r.bambuParts[3] = label(parent, deckTextFont(28));
+    r.bambuParts[4] = label(parent, deckTextFont(14));
+    r.bambuParts[5] = label(parent, deckTextFont(40));
+    r.bambuParts[6] = label(parent, deckTextFont(20)); // current layer, not an animation
+    r.bambuParts[7] = label(parent, deckTextFont(12));
     lv_label_set_text(r.bambuParts[7], "DOOR OPEN");
     lv_obj_set_style_text_color(r.bambuParts[7], lv_color_hex(PRN_HEAT), 0);
     r.viz = progress(parent, 8);
@@ -324,7 +324,7 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
     toggleVisible(fill, false);
     toggleVisible(head, false);
     // Append after the animation head: existing child indices stay unchanged.
-    auto* stamp = label(r.chip, &deck_font_12);
+    auto* stamp = label(r.chip, deckTextFont(12));
     lv_obj_set_style_text_color(stamp, lv_color_white(), 0);
     lv_obj_set_style_bg_color(stamp, lv_color_hex(0x071019), 0);
     lv_obj_set_style_bg_opa(stamp, LV_OPA_80, 0);
@@ -365,7 +365,7 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
   // Match upstream's sizing without changing the approved visual layout.
   lv_obj_set_size(top, lv_pct(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  r.name = label(top, &deck_font_12);
+  r.name = label(top, deckTextFont(12));
   lv_obj_set_style_radius(r.name, 7, 0);
   lv_obj_set_style_bg_opa(r.name, LV_OPA_COVER, 0);
   lv_obj_set_style_bg_color(r.name, lv_color_hex(PRN_VIOLET), 0);
@@ -374,10 +374,10 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
   lv_obj_set_style_pad_right(r.name, 6, 0);
   lv_obj_set_style_pad_top(r.name, 2, 0);
   lv_obj_set_style_pad_bottom(r.name, 2, 0);
-  r.sub = label(top, &deck_font_14);
+  r.sub = label(top, deckTextFont(14));
   lv_obj_set_flex_grow(r.sub, 1);
-  r.bambuParts[1] = label(top, &deck_font_12, LV_OPA_70); // model
-  r.bambuParts[7] = label(top, &deck_font_12);
+  r.bambuParts[1] = label(top, deckTextFont(12), LV_OPA_70); // model
+  r.bambuParts[7] = label(top, deckTextFont(12));
   lv_label_set_text(r.bambuParts[7], "DOOR OPEN");
   lv_obj_set_style_bg_color(r.bambuParts[7], lv_color_hex(PRN_HEAT), 0);
   lv_obj_set_style_bg_opa(r.bambuParts[7], LV_OPA_COVER, 0);
@@ -392,25 +392,25 @@ void makeHero(TileRt& r, lv_obj_t* parent) {
   lv_obj_set_size(middle, lv_pct(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_align(middle, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
   lv_obj_set_flex_grow(middle, 1);
-  r.bambuParts[3] = label(middle, &deck_font_28); // time remaining
-  r.bambuParts[4] = label(middle, &deck_font_12, LV_OPA_70); // ETA
+  r.bambuParts[3] = label(middle, deckTextFont(28)); // time remaining
+  r.bambuParts[4] = label(middle, deckTextFont(12), LV_OPA_70); // ETA
   lv_obj_set_flex_grow(r.bambuParts[4], 1);
-  r.bambuParts[5] = label(middle, &deck_font_20); // percent
+  r.bambuParts[5] = label(middle, deckTextFont(20)); // percent
   lv_obj_set_style_text_color(r.bambuParts[5], lv_color_hex(PRN_BLUE), 0);
   r.viz = progress(parent, 5);
 }
 
 void makeTemperature(TileRt& r, lv_obj_t* parent) {
   configureTile(parent);
-  r.name = label(parent, &deck_font_12, LV_OPA_70);
+  r.name = label(parent, deckTextFont(12), LV_OPA_70);
   lv_label_set_text(r.name, r.def->label.c_str());
   lv_obj_t* reading = box(parent, LV_FLEX_FLOW_ROW);
   r.bambuParts[0] = reading;
   lv_obj_set_width(reading, lv_pct(100));
   lv_obj_set_flex_align(reading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
   lv_obj_set_flex_grow(reading, 1);
-  r.sub = label(reading, &deck_font_28);
-  r.detail = label(reading, &deck_font_14, LV_OPA_70);
+  r.sub = label(reading, deckTextFont(28));
+  r.detail = label(reading, deckTextFont(14), LV_OPA_70);
   r.viz = progress(parent, 3);
 }
 
@@ -496,9 +496,9 @@ void makeFilament(TileRt& r, lv_obj_t* parent) {
   r.bambuParts[0] = col;
   lv_obj_set_flex_grow(col, 1);
   lv_obj_set_height(col, LV_SIZE_CONTENT);
-  r.name = label(col, &deck_font_12, LV_OPA_70);
+  r.name = label(col, deckTextFont(12), LV_OPA_70);
   lv_obj_set_width(r.name, lv_pct(100));
-  r.sub = label(col, &deck_font_20);
+  r.sub = label(col, deckTextFont(20));
   lv_obj_set_width(r.sub, lv_pct(100));
   r.viz = progress(col, 4);
   if (!dashboardBambu(*r.def)) return;
@@ -519,27 +519,27 @@ void makeFilament(TileRt& r, lv_obj_t* parent) {
 
 void makeSummary(TileRt& r, lv_obj_t* parent) {
   configureTile(parent);
-  r.name = label(parent, &deck_font_12, LV_OPA_70);
-  r.sub = label(parent, &deck_font_20);
-  r.detail = label(parent, &deck_font_12, LV_OPA_70);
+  r.name = label(parent, deckTextFont(12), LV_OPA_70);
+  r.sub = label(parent, deckTextFont(20));
+  r.detail = label(parent, deckTextFont(12), LV_OPA_70);
   r.viz = progress(parent, 4);
 }
 
 void makeLayer(TileRt& r, lv_obj_t* parent) {
   configureTile(parent);
-  r.name = label(parent, &deck_font_12, LV_OPA_70);
+  r.name = label(parent, deckTextFont(12), LV_OPA_70);
   lv_label_set_text(r.name, "Layer");
   if (cinematicBambu(*r.def)) {
     auto* reading = box(parent, LV_FLEX_FLOW_ROW);
     r.bambuParts[0] = reading;
     lv_obj_set_width(reading, lv_pct(100));
     lv_obj_set_flex_align(reading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    r.sub = label(reading, &deck_font_20);
-    r.detail = label(reading, &deck_font_12, LV_OPA_60);
+    r.sub = label(reading, deckTextFont(20));
+    r.detail = label(reading, deckTextFont(12), LV_OPA_60);
     r.viz = progress(parent, 7);
   } else {
-    r.sub = label(parent, &deck_font_20);
-    r.detail = label(parent, &deck_font_12, LV_OPA_60);
+    r.sub = label(parent, deckTextFont(20));
+    r.detail = label(parent, deckTextFont(12), LV_OPA_60);
     lv_obj_set_flex_grow(r.name, 1);
   }
 }
@@ -552,7 +552,7 @@ void makeLight(TileRt& r, lv_obj_t* parent, size_t index) {
   lv_obj_set_style_radius(r.chip, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(r.chip, lv_color_hex(PRN_VIOLET), 0);
   lv_obj_set_style_bg_opa(r.chip, LV_OPA_COVER, 0);
-  r.icon = label(r.chip, &deck_font_20);
+  r.icon = label(r.chip, deckTextFont(20));
   // Match the original TouchDeck chamber-light icon when the MDI pack is
   // available. Keep an LVGL-only fallback for installations without MDI.
   const uint32_t bulb = iconCodepoint("mdi:lightbulb");
@@ -565,9 +565,9 @@ void makeLight(TileRt& r, lv_obj_t* parent, size_t index) {
   } else lv_label_set_text(r.icon, LV_SYMBOL_CHARGE);
   lv_obj_set_style_text_color(r.icon, lv_color_hex(PRN_INK), 0);
   lv_obj_center(r.icon);
-  r.name = label(parent, &deck_font_14);
+  r.name = label(parent, deckTextFont(14));
   lv_label_set_text(r.name, "Light");
-  r.sub = label(parent, &deck_font_12, LV_OPA_70);
+  r.sub = label(parent, deckTextFont(12), LV_OPA_70);
   lv_obj_add_event_cb(parent, lightPress, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)index);
 }
 
@@ -639,16 +639,16 @@ void makeAms(TileRt& r, lv_obj_t* parent, bool slots) {
     lv_obj_set_flex_align(heading, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(heading, 6, 0);
   }
-  r.name = label(heading, &deck_font_14);
+  r.name = label(heading, deckTextFont(14));
   lv_label_set_text(r.name, r.def->label.c_str());
-  r.sub = label(heading, &deck_font_20);
+  r.sub = label(heading, deckTextFont(20));
   if (header) {
     lv_obj_set_flex_grow(r.name, 0);
     lv_obj_set_width(r.name, LV_SIZE_CONTENT);
     lv_obj_set_width(r.sub, LV_SIZE_CONTENT);
     lv_obj_set_style_text_align(r.sub, LV_TEXT_ALIGN_LEFT, 0);
   }
-  r.detail = label(parent, &deck_font_12, LV_OPA_70);
+  r.detail = label(parent, deckTextFont(12), LV_OPA_70);
   if (!slots) {
     if (!dashboardBambu(*r.def)) return;
     // Single AMS unit: compact filament cards with material and remaining %.
@@ -664,9 +664,9 @@ void makeAms(TileRt& r, lv_obj_t* parent, bool slots) {
       lv_obj_set_style_radius(cell, 9, 0);
       lv_obj_set_style_border_width(cell, 1, 0);
       lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-      lv_obj_t* material = label(cell, &deck_font_12);
+      lv_obj_t* material = label(cell, deckTextFont(12));
       lv_obj_set_width(material, lv_pct(100));
-      lv_obj_t* remaining = label(cell, &deck_font_12, LV_OPA_70);
+      lv_obj_t* remaining = label(cell, deckTextFont(12), LV_OPA_70);
       lv_obj_set_width(remaining, lv_pct(100));
       if (cinematicBambu(*r.def)) {
         auto* spool = lv_obj_create(cell);
@@ -682,7 +682,7 @@ void makeAms(TileRt& r, lv_obj_t* parent, bool slots) {
     }
     return;
   }
-  lv_obj_set_style_text_font(r.sub, &deck_font_14, 0);
+  lv_obj_set_style_text_font(r.sub, deckTextFont(14), 0);
   r.rows = box(parent, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_width(r.rows, lv_pct(100));
   lv_obj_set_flex_grow(r.rows, 1);
@@ -695,7 +695,7 @@ void makeAms(TileRt& r, lv_obj_t* parent, bool slots) {
     lv_obj_set_style_radius(cell, 6, 0);
     lv_obj_set_style_border_width(cell, 1, 0);
     lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
-    lv_obj_t* txt = label(cell, &deck_font_12);
+    lv_obj_t* txt = label(cell, deckTextFont(12));
     lv_obj_set_width(txt, lv_pct(100));
   }
 }
@@ -724,12 +724,12 @@ void fitBambu(TileRt& r, int cw, int ch) {
   const bool large = roomyWidget(cw, ch);
   const bool tall = large && ch >= 150;
   const String& kind = r.def->sub;
-  if (r.name) lv_obj_set_style_text_font(r.name, large ? &deck_font_20 :
-      (kind == "light" || kind == "ams" || kind == "slots") ? &deck_font_14 : &deck_font_12, 0);
+  if (r.name) lv_obj_set_style_text_font(r.name, large ? deckTextFont(20) :
+      (kind == "light" || kind == "ams" || kind == "slots") ? deckTextFont(14) : deckTextFont(12), 0);
   const bool temperature = kind == "nozzle_left" || kind == "nozzle_right" ||
                            kind == "bed" || kind == "chamber" || kind == "temperatures";
-  if (r.detail && !(kind == "hero" && cinematicBambu(*r.def))) lv_obj_set_style_text_font(r.detail, large ? &deck_font_20 :
-                                         temperature ? &deck_font_14 : &deck_font_12, 0);
+  if (r.detail && !(kind == "hero" && cinematicBambu(*r.def))) lv_obj_set_style_text_font(r.detail, large ? deckTextFont(20) :
+                                         temperature ? deckTextFont(14) : deckTextFont(12), 0);
   if (kind == "hero" && cinematicBambu(*r.def)) {
     r.bambuCompactHero = ch < 170;
     if (r.bambuCompactHero) {
@@ -744,28 +744,28 @@ void fitBambu(TileRt& r, int cw, int ch) {
         lv_obj_set_pos(o, x, y);
         lv_obj_set_size(o, LV_MAX(1, w), LV_MAX(1, h));
       };
-      const int badgeH = lv_font_get_line_height(&deck_font_12) + 6;
-      place(r.name, 0, 0, badgeW, badgeH, &deck_font_12);
+      const int badgeH = lv_font_get_line_height(deckTextFont(12)) + 6;
+      place(r.name, 0, 0, badgeW, badgeH, deckTextFont(12));
       lv_obj_set_style_radius(r.name, 6, 0);
       lv_obj_set_style_pad_hor(r.name, 4, 0);
       lv_obj_set_style_pad_ver(r.name, 2, 0);
       lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_CENTER, 0);
       lv_obj_set_style_bg_opa(r.name, LV_OPA_COVER, 0);
-      place(r.sub, badgeW + 5, 2, cw - badgeW - modelW - 10, badgeH, &deck_font_14);
+      place(r.sub, badgeW + 5, 2, cw - badgeW - modelW - 10, badgeH, deckTextFont(14));
       toggleVisible(r.sub, cw > badgeW + modelW + 30);
-      place(r.bambuModel, cw - modelW, 2, modelW, badgeH, &deck_font_12);
+      place(r.bambuModel, cw - modelW, 2, modelW, badgeH, deckTextFont(12));
       lv_obj_set_style_text_align(r.bambuModel, LV_TEXT_ALIGN_RIGHT, 0);
       toggleVisible(r.bambuModel, full);
       for (int i : {0, 1, 2, 6}) toggleVisible(r.bambuParts[i], false);
-      place(r.bambuParts[3], 0, bottomY, 108, 32, &deck_font_28);
-      place(r.bambuParts[4], 110, bottomY + 10, LV_MAX(1, cw - 166), 22, &deck_font_12);
+      place(r.bambuParts[3], 0, bottomY, 108, 32, deckTextFont(28));
+      place(r.bambuParts[4], 110, bottomY + 10, LV_MAX(1, cw - 166), 22, deckTextFont(12));
       lv_obj_set_style_text_color(r.bambuParts[4], lv_color_hex(C_DIM), 0);
       toggleVisible(r.bambuParts[3], full);
       toggleVisible(r.bambuParts[4], full);
       place(r.bambuParts[5], full ? cw - 55 : 0, full ? bottomY + 6 : badgeH + 2,
-            full ? 55 : cw, 26, &deck_font_20);
+            full ? 55 : cw, 26, deckTextFont(20));
       lv_obj_set_style_text_align(r.bambuParts[5], full ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT, 0);
-      place(r.bambuParts[7], LV_MAX(0, cw - 115), badgeH + 2, 115, 18, &deck_font_12);
+      place(r.bambuParts[7], LV_MAX(0, cw - 115), badgeH + 2, 115, 18, deckTextFont(12));
       lv_obj_set_pos(r.viz, 0, barY);
       lv_obj_set_size(r.viz, cw, 5);
       toggleVisible(r.chip, preview);
@@ -802,8 +802,8 @@ void fitBambu(TileRt& r, int cw, int ch) {
     };
     toggleVisible(r.chip, art);
     if (art) { lv_obj_set_pos(r.chip, 0, 0); lv_obj_set_size(r.chip, artW, ch); lv_obj_set_style_clip_corner(r.chip, true, 0); }
-    const auto* statusFont = spacious ? &deck_font_20 : &deck_font_12;
-    const auto* pctFont = detail ? &lv_font_montserrat_40 : &deck_font_20;
+    const auto* statusFont = spacious ? deckTextFont(20) : deckTextFont(12);
+    const auto* pctFont = detail ? deckTextFont(40) : deckTextFont(20);
     const int statusH = lv_font_get_line_height(statusFont);
     const int headerW = LV_MIN(w, spacious ? 150 : 100);
     const int alertW = w >= 360 ? 90 : 0;
@@ -821,37 +821,37 @@ void fitBambu(TileRt& r, int cw, int ch) {
     const int columns = three ? 3 : 2;
     const int colW = w / columns;
     const bool captions = detail && labelY + 53 <= ch;
-    const auto* valueFont = spacious ? &deck_font_28 : &deck_font_14;
-    const int lowerY = labelY + (captions ? lv_font_get_line_height(&deck_font_14) + 4 : 0);
+    const auto* valueFont = spacious ? deckTextFont(28) : deckTextFont(14);
+    const int lowerY = labelY + (captions ? lv_font_get_line_height(deckTextFont(14)) + 4 : 0);
     const bool lower = detail && lowerY + lv_font_get_line_height(valueFont) <= ch;
-    place(r.bambuParts[0], labelY, colW - 4, &deck_font_14, x);
-    place(r.bambuParts[1], labelY, colW - 4, &deck_font_14, x + colW);
-    place(r.bambuParts[2], labelY, colW - 4, &deck_font_14, x + 2 * colW);
+    place(r.bambuParts[0], labelY, colW - 4, deckTextFont(14), x);
+    place(r.bambuParts[1], labelY, colW - 4, deckTextFont(14), x + colW);
+    place(r.bambuParts[2], labelY, colW - 4, deckTextFont(14), x + 2 * colW);
     for (int part : {0, 1, 2}) lv_obj_set_style_text_color(r.bambuParts[part], lv_color_hex(C_DIM), 0);
     toggleVisible(r.bambuParts[0], captions && lower);
     toggleVisible(r.bambuParts[1], captions && lower);
     toggleVisible(r.bambuParts[2], captions && lower && three);
     place(r.bambuParts[3], lowerY, colW - 4, valueFont, x);
     place(r.bambuParts[4], lowerY, colW - 4, valueFont, x + colW);
-    place(r.bambuParts[6], lowerY, colW - 4, spacious ? &deck_font_20 : &deck_font_12, x + 2 * colW);
+    place(r.bambuParts[6], lowerY, colW - 4, spacious ? deckTextFont(20) : deckTextFont(12), x + 2 * colW);
     lv_obj_set_style_text_color(r.bambuParts[4], lv_color_hex(modernColour(0x8DC5FF)), 0);
     toggleVisible(r.bambuParts[3], lower);
     toggleVisible(r.bambuParts[4], lower);
     toggleVisible(r.bambuParts[6], lower && three);
-    place(r.bambuParts[7], 0, LV_MAX(1, alertW), &deck_font_12, x + w - alertW);
+    place(r.bambuParts[7], 0, LV_MAX(1, alertW), deckTextFont(12), x + w - alertW);
     return;
   }
   if (kind == "hero") {
     for (int part : {1, 4, 7})
-      lv_obj_set_style_text_font(r.bambuParts[part], large ? &deck_font_20 : &deck_font_12, 0);
+      lv_obj_set_style_text_font(r.bambuParts[part], large ? deckTextFont(20) : deckTextFont(12), 0);
     // The original renderer hides ETA / printer name on narrow layouts.
     toggleVisible(r.bambuParts[1], cw >= 185);
     toggleVisible(r.bambuParts[4], cw >= 265);
     if (cw < 325) toggleVisible(r.bambuParts[7], false);
     lv_obj_set_style_text_font(r.bambuParts[3],
-                              tall ? &lv_font_montserrat_40 : ch >= 72 ? &deck_font_28 : &deck_font_20, 0);
+                              tall ? deckTextFont(40) : ch >= 72 ? deckTextFont(28) : deckTextFont(20), 0);
     lv_obj_set_style_text_font(r.bambuParts[5],
-                              tall ? &deck_font_28 : ch >= 66 ? &deck_font_20 : &deck_font_14, 0);
+                              tall ? deckTextFont(28) : ch >= 66 ? deckTextFont(20) : deckTextFont(14), 0);
   } else if (kind == "nozzle_left" || kind == "nozzle_right" ||
              kind == "bed" || kind == "chamber" || kind == "temperatures") {
     const bool compact = ch < 50;
@@ -862,17 +862,17 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_set_pos(r.bambuParts[0], 0, ch / 2 - 30);
       lv_obj_set_size(r.bambuParts[0], cw, 58);
       lv_obj_set_flex_align(r.bambuParts[0], LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-      lv_obj_set_style_text_font(r.sub, &lv_font_montserrat_40, 0);
+      lv_obj_set_style_text_font(r.sub, deckTextFont(40), 0);
       lv_obj_set_flex_grow(r.detail, 1);
       lv_obj_set_style_text_align(r.detail, LV_TEXT_ALIGN_RIGHT, 0);
-      lv_obj_set_style_text_font(r.detail, cw >= 230 ? &deck_font_20 : &deck_font_12, 0);
+      lv_obj_set_style_text_font(r.detail, cw >= 230 ? deckTextFont(20) : deckTextFont(12), 0);
       toggleVisible(r.detail, true);
       lv_obj_set_pos(r.viz, 0, ch - 18);
       lv_obj_set_size(r.viz, cw, 8);
       return;
     }
-    lv_obj_set_style_text_font(r.sub, tall ? &lv_font_montserrat_40 : ch >= 67 && cw >= 88 ?
-                              &deck_font_28 : &deck_font_20, 0);
+    lv_obj_set_style_text_font(r.sub, tall ? deckTextFont(40) : ch >= 67 && cw >= 88 ?
+                              deckTextFont(28) : deckTextFont(20), 0);
     toggleVisible(r.detail, cw >= 75 && !compact);
     if (compact) {
       lv_obj_set_flex_flow(r.obj, LV_FLEX_FLOW_ROW);
@@ -890,7 +890,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_remove_flag(r.viz, LV_OBJ_FLAG_FLOATING);
     }
   } else if (kind == "summary") {
-    lv_obj_set_style_text_font(r.sub, tall ? &lv_font_montserrat_40 : cw >= 120 && ch >= 65 ? &deck_font_28 : &deck_font_20, 0);
+    lv_obj_set_style_text_font(r.sub, tall ? deckTextFont(40) : cw >= 120 && ch >= 65 ? deckTextFont(28) : deckTextFont(20), 0);
     toggleVisible(r.detail, ch >= 70);
     toggleVisible(r.viz, ch >= 45);
   } else if (kind == "ams" && r.rows) {
@@ -903,7 +903,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_set_width(r.name, wideHeader ? LV_SIZE_CONTENT : lv_pct(100));
       lv_obj_set_width(r.sub, wideHeader ? LV_SIZE_CONTENT : lv_pct(100));
       lv_obj_set_style_text_align(r.sub, LV_TEXT_ALIGN_LEFT, 0);
-      lv_obj_set_style_text_font(r.sub, large ? &deck_font_20 : &deck_font_12, 0);
+      lv_obj_set_style_text_font(r.sub, large ? deckTextFont(20) : deckTextFont(12), 0);
     }
     const int reserved = wideHeader ? (tall ? 52 : 40) : (tall ? 82 : 62);
     toggleVisible(r.rows, details);
@@ -913,7 +913,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_set_size(cell, LV_MAX(32, (cw - 15) / 4), LV_MAX(48, ch - reserved));
       const bool spoolCard = cinematicBambu(*r.def) && lv_obj_get_child_count(cell) >= 3;
       for (int child = 0; child < 2; ++child)
-        lv_obj_set_style_text_font(lv_obj_get_child(cell, child + (spoolCard ? 1 : 0)), tall && cw >= 360 ? &deck_font_20 : &deck_font_12, 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(cell, child + (spoolCard ? 1 : 0)), tall && cw >= 360 ? deckTextFont(20) : deckTextFont(12), 0);
       if (spoolCard) {
         const int diameter = LV_MAX(12, LV_MIN((cw - 15) / 4 - 12, (ch - reserved) - (tall && cw >= 360 ? 56 : 35)));
         auto* spool = lv_obj_get_child(cell, 0);
@@ -925,7 +925,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
     const int diameter = LV_MIN(tall ? 72 : 44, ch - 7);
     if (cinematicBambu(*r.def)) reelSize(r.chip, diameter);
     else lv_obj_set_size(r.chip, LV_MAX(12, diameter), LV_MAX(12, diameter));
-    lv_obj_set_style_text_font(r.sub, tall ? &deck_font_28 : ch >= 62 ? &deck_font_20 : &deck_font_14, 0);
+    lv_obj_set_style_text_font(r.sub, tall ? deckTextFont(28) : ch >= 62 ? deckTextFont(20) : deckTextFont(14), 0);
     toggleVisible(r.name, ch >= 48);
     if (cw < 180 || ch < 55)
       for (int i = 1; i <= 3; ++i) toggleVisible(r.bambuParts[i], false);
@@ -943,10 +943,10 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_set_flex_grow(r.detail, expanded ? 1 : 0);
       lv_obj_set_style_text_align(r.detail, LV_TEXT_ALIGN_RIGHT, 0);
       lv_obj_set_width(r.sub, expanded ? LV_SIZE_CONTENT : lv_pct(100));
-      const auto* countFont = expanded ? &lv_font_montserrat_40 : ch >= 58 ? &deck_font_20 : &deck_font_14;
+      const auto* countFont = expanded ? deckTextFont(40) : ch >= 58 ? deckTextFont(20) : deckTextFont(14);
       lv_obj_set_style_text_font(r.sub, countFont, 0);
-      lv_obj_set_style_text_font(r.detail, cw >= 230 ? &deck_font_20 : &deck_font_12, 0);
-      const int headingH = lv_font_get_line_height(large ? &deck_font_20 : &deck_font_12);
+      lv_obj_set_style_text_font(r.detail, cw >= 230 ? deckTextFont(20) : deckTextFont(12), 0);
+      const int headingH = lv_font_get_line_height(large ? deckTextFont(20) : deckTextFont(12));
       const int countH = lv_font_get_line_height(countFont);
       const bool heading = ch >= headingH + countH + 2;
       const int barH = expanded ? 8 : 3;
@@ -966,7 +966,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
       lv_obj_set_flex_grow(r.name, 0);
       lv_obj_set_width(r.name, lv_pct(100));
       lv_obj_set_width(r.sub, lv_pct(100));
-      lv_obj_set_style_text_font(r.sub, ch >= 58 ? &deck_font_20 : &deck_font_14, 0);
+      lv_obj_set_style_text_font(r.sub, ch >= 58 ? deckTextFont(20) : deckTextFont(14), 0);
       toggleVisible(r.name, ch >= 33);
       toggleVisible(r.detail, false);
     }
@@ -980,13 +980,13 @@ void fitBambu(TileRt& r, int cw, int ch) {
       const auto* font = iconFont(40);
       if (font && iconCodepoint("mdi:lightbulb")) lv_obj_set_style_text_font(r.icon, font, 0);
       lv_obj_center(r.icon);
-      lv_obj_set_style_text_font(r.name, &deck_font_20, 0);
-      lv_obj_set_style_text_font(r.sub, &deck_font_20, 0);
+      lv_obj_set_style_text_font(r.name, deckTextFont(20), 0);
+      lv_obj_set_style_text_font(r.sub, deckTextFont(20), 0);
       return;
     }
     lv_obj_set_size(r.chip, large ? 48 : 29, large ? 48 : 29);
     lv_obj_center(r.icon);
-    lv_obj_set_style_text_font(r.sub, large ? &deck_font_20 : &deck_font_12, 0);
+    lv_obj_set_style_text_font(r.sub, large ? deckTextFont(20) : deckTextFont(12), 0);
     toggleVisible(r.sub, ch >= 62);
   } else if (kind == "slots" && r.rows) {
     const int columns = cw >= 220 ? 4 : 2;
@@ -995,7 +995,7 @@ void fitBambu(TileRt& r, int cw, int ch) {
     for (int i = 0; i < 8; ++i) {
       lv_obj_t* cell = lv_obj_get_child(r.rows, i);
       lv_obj_set_size(cell, slotWidth, slotHeight);
-      lv_obj_set_style_text_font(lv_obj_get_child(cell, 0), tall ? &deck_font_20 : &deck_font_12, 0);
+      lv_obj_set_style_text_font(lv_obj_get_child(cell, 0), tall ? deckTextFont(20) : deckTextFont(12), 0);
     }
   }
 }

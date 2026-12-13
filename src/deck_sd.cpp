@@ -11,7 +11,16 @@
 #include <sdmmc_cmd.h>
 #include <driver/sdmmc_host.h>
 #if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+#include <esp32-hal-ldo.h>
+// Waveshare 7B slot-0 wiring (vendor BSP / TouchDeck board profile).
+namespace WaveshareSd {
+constexpr int SD_CLK_PIN=43, SD_CMD_PIN=44, SD_D0_PIN=39, SD_D1_PIN=40,
+              SD_D2_PIN=41, SD_D3_PIN=42, SD_LDO_CHAN=4;
+}
+#else
 #include <JC8012P4A1C_Board.h>
+#endif
 #include <sd_pwr_ctrl.h>
 #include <sd_pwr_ctrl_by_on_chip_ldo.h>
 #endif
@@ -27,6 +36,12 @@
 #include <ctype.h>
 #include <algorithm>
 #include <atomic>
+
+#if defined(BOARD_IS_WAVESHARE_7B)
+#define TACTULA_SD_BOARD WaveshareSd
+#else
+#define TACTULA_SD_BOARD JC8012P4A1C_Board
+#endif
 
 namespace deck {
 namespace {
@@ -144,24 +159,35 @@ esp_err_t sdmmcConfig(sdmmc_host_t& host, sdmmc_slot_config_t& slot) {
   // Explicitly select the Guition slot-0 IO_MUX pins.
   slot = SDMMC_SLOT_CONFIG_DEFAULT();
   slot.width = 4;
-  slot.clk = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_CLK_PIN);
-  slot.cmd = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_CMD_PIN);
-  slot.d0 = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_D0_PIN);
-  slot.d1 = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_D1_PIN);
-  slot.d2 = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_D2_PIN);
-  slot.d3 = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_D3_PIN);
+  slot.clk = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_CLK_PIN);
+  slot.cmd = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_CMD_PIN);
+  slot.d0 = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_D0_PIN);
+  slot.d1 = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_D1_PIN);
+  slot.d2 = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_D2_PIN);
+  slot.d3 = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_D3_PIN);
   slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
   slot.cd = SDMMC_SLOT_NO_CD;
   slot.wp = SDMMC_SLOT_NO_WP;
   static sd_pwr_ctrl_handle_t power = nullptr;
   if (!power) {
     sd_pwr_ctrl_ldo_config_t ldo = {};
-    ldo.ldo_chan_id = JC8012P4A1C_Board::SD_LDO_CHAN;
+    ldo.ldo_chan_id = TACTULA_SD_BOARD::SD_LDO_CHAN;
+#if defined(BOARD_IS_WAVESHARE_7B)
+    // Arduino 3.3.13 periman can already own VO4 for GPIOs 39-48.
+    // Transfer ownership just as the upstream SD_MMC driver does.
+    ldoSdmmcPrepareAcquire(ldo.ldo_chan_id);
+#endif
     esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &power);
     if (err != ESP_OK) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+      ldoSdmmcDriverCreateFailed(ldo.ldo_chan_id);
+#endif
       debugSerial.printf("Deck: SD LDO4 acquire failed: %s\n", esp_err_to_name(err));
       return err;
     }
+#if defined(BOARD_IS_WAVESHARE_7B)
+    ldoSdmmcDriverAttached(ldo.ldo_chan_id);
+#endif
     // The rail supplies both the card and its pull-ups. Give it time
     // to settle before the host sends identification commands.
     err = sd_pwr_ctrl_set_io_voltage(power, 3300);
@@ -169,12 +195,21 @@ esp_err_t sdmmcConfig(sdmmc_host_t& host, sdmmc_slot_config_t& slot) {
       debugSerial.printf("Deck: SD LDO4 voltage setup failed: %s\n", esp_err_to_name(err));
       sd_pwr_ctrl_del_on_chip_ldo(power);
       power = nullptr;
+#if defined(BOARD_IS_WAVESHARE_7B)
+      ldoSdmmcDriverDetached(ldo.ldo_chan_id);
+#endif
       return err;
     }
     delay(100);
     debugSerial.println("Deck: SD slot 0 LDO4 set to 3.3 V");
   }
   host.pwr_ctrl_handle = power;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Enable card power only after SDMMC owns the 3.3 V IO rail.
+  pinMode(45, OUTPUT);
+  digitalWrite(45, LOW); // active-low card power
+  delay(100);
+#endif
 #else
   host.flags = SDMMC_HOST_FLAG_1BIT;
   host.max_freq_khz = SDMMC_FREQ_DEFAULT;
@@ -200,6 +235,10 @@ esp_err_t mountSdmmc(sdmmc_card_t** card) {
 }
 
 esp_err_t mountSpi(sdmmc_card_t** card) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Dedicated native SDMMC slot; do not drive it via SPI fallback.
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
   spi_bus_config_t bus = {};
 #if defined(BOARD_IS_JC8012P4A1C)
   sdmmc_host_t nativeHost;
@@ -207,10 +246,10 @@ esp_err_t mountSpi(sdmmc_card_t** card) {
   const esp_err_t power = sdmmcConfig(nativeHost, nativeSlot);
   if (power != ESP_OK) return power;
   // Guition's demo drives the same slot over SPI using these four signals.
-  bus.mosi_io_num = JC8012P4A1C_Board::SD_CMD_PIN;
-  bus.miso_io_num = JC8012P4A1C_Board::SD_D0_PIN;
-  bus.sclk_io_num = JC8012P4A1C_Board::SD_CLK_PIN;
-  constexpr gpio_num_t cs = static_cast<gpio_num_t>(JC8012P4A1C_Board::SD_D3_PIN);
+  bus.mosi_io_num = TACTULA_SD_BOARD::SD_CMD_PIN;
+  bus.miso_io_num = TACTULA_SD_BOARD::SD_D0_PIN;
+  bus.sclk_io_num = TACTULA_SD_BOARD::SD_CLK_PIN;
+  constexpr gpio_num_t cs = static_cast<gpio_num_t>(TACTULA_SD_BOARD::SD_D3_PIN);
   constexpr int clockKHz = 10000;
 #else
   bus.mosi_io_num = 11;

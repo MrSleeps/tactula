@@ -1,3 +1,4 @@
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 // Configurable Home Assistant media-player remote. No default entity:
 // Pages & Tiles requires the user to choose the media_player entity.
 #include "deck_ui_int.h"
@@ -47,10 +48,10 @@ const lv_font_t* mediaTextFont(const lv_font_t* font) {
   static const lv_font_t f20 = makeMediaTextFont(deck_font_20);
   static const lv_font_t f28 = makeMediaTextFont(deck_font_28);
   static const lv_font_t f40 = makeMediaTextFont(lv_font_montserrat_40);
-  if (font == &deck_font_14) return &f14;
-  if (font == &deck_font_20) return &f20;
-  if (font == &deck_font_28) return &f28;
-  if (font == &lv_font_montserrat_40) return &f40;
+  if (font == deckTextFont(14)) return &f14;
+  if (font == deckTextFont(20)) return &f20;
+  if (font == deckTextFont(28)) return &f28;
+  if (font == deckTextFont(40)) return &f40;
   return font;
 }
 constexpr int HA_MEDIA_BUTTONS = 6;
@@ -304,7 +305,7 @@ void mediaGlyph(lv_obj_t* label, const char* name, const char* fallback, int px)
       lv_obj_set_style_text_font(label, font, 0);
     setText(label, utf8);
   } else {
-    const auto* fallbackFont = px >= 36 ? &deck_font_28 : px < 20 ? &deck_font_14 : &deck_font_20;
+    const auto* fallbackFont = px >= 36 ? deckTextFont(28) : px < 20 ? deckTextFont(14) : deckTextFont(20);
     if (lv_obj_get_style_text_font(label, LV_PART_MAIN) != fallbackFont)
       lv_obj_set_style_text_font(label, fallbackFont, 0);
     setText(label, fallback);
@@ -536,12 +537,12 @@ void updateTileProgress(TileRt& r, const HaEntity* e) {
 void makeHaMedia(TileRt& r, lv_obj_t* parent, size_t index) {
   r.name = lv_label_create(parent);
   lv_label_set_long_mode(r.name, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_font(r.name, mediaTextFont(&deck_font_20), 0);
+  lv_obj_set_style_text_font(r.name, mediaTextFont(deckTextFont(20)), 0);
   lv_label_set_text(r.name, r.def->label.length() ? r.def->label.c_str() : "Media player");
 
   r.sub = lv_label_create(parent);
   lv_label_set_long_mode(r.sub, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_font(r.sub, mediaTextFont(&deck_font_14), 0);
+  lv_obj_set_style_text_font(r.sub, mediaTextFont(deckTextFont(14)), 0);
   lv_obj_set_style_text_color(r.sub, lv_color_hex(C_DIM), 0);
   lv_label_set_text(r.sub, "Connecting...");
 
@@ -565,7 +566,7 @@ void makeHaMedia(TileRt& r, lv_obj_t* parent, size_t index) {
       r.haMediaIcons[i] = lv_label_create(b);
       lv_obj_center(r.haMediaIcons[i]);
     }
-    r.haMediaAlbum = mediaLabel(parent, &deck_font_14, C_DIM);
+    r.haMediaAlbum = mediaLabel(parent, deckTextFont(14), C_DIM);
     showObj(r.haMediaAlbum, false);
     for (int j=0;j<3;++j) {
       auto* b = r.haMediaExtra[j] = lv_obj_create(parent);
@@ -588,7 +589,7 @@ void makeHaMedia(TileRt& r, lv_obj_t* parent, size_t index) {
     lv_obj_set_style_bg_color(r.haMediaProgress, lv_color_hex(accent), LV_PART_INDICATOR);
     lv_obj_set_style_radius(r.haMediaProgress, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_radius(r.haMediaProgress, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    r.haMediaTime = mediaLabel(parent, &deck_font_14, C_DIM);
+    r.haMediaTime = mediaLabel(parent, deckTextFont(14), C_DIM);
     showObj(r.haMediaProgress, false);
     showObj(r.haMediaTime, false);
     r.haMediaVolumePanel = lv_obj_create(parent);
@@ -598,7 +599,7 @@ void makeHaMedia(TileRt& r, lv_obj_t* parent, size_t index) {
     lv_obj_set_style_bg_color(r.haMediaVolumePanel, lv_color_hex(C_BUTTON), 0);
     lv_obj_set_style_bg_opa(r.haMediaVolumePanel, LV_OPA_TRANSP, 0);
     r.haMediaVolume = makeMediaVolume(r.haMediaVolumePanel, index, accent);
-    r.haMediaVolumeText = mediaLabel(r.haMediaVolumePanel, &deck_font_14, C_TEXT);
+    r.haMediaVolumeText = mediaLabel(r.haMediaVolumePanel, deckTextFont(14), C_TEXT);
     r.haMediaVolumeIcon = lv_label_create(r.haMediaVolumePanel);
     lv_obj_remove_flag(r.haMediaVolumeIcon, LV_OBJ_FLAG_CLICKABLE);
     showObj(r.haMediaVolumePanel, false);
@@ -639,10 +640,10 @@ void fitHaMedia(TileRt& r, int cw, int ch) {
     const int gap = std::clamp(std::min(cw,ch)/18, 3, 12);
     const int margin = std::min(gap, cw >= 400 && ch >= 160 ? 12 : 8);
     const int W = std::max(1,cw-2*margin), H = std::max(1,ch-2*margin);
-    const auto* tf = W >= 420 && H >= 160 ? &lv_font_montserrat_40 : H >= 100 && W >= 180 ? &deck_font_20 : &deck_font_14;
-    const auto* sf = W >= 420 && H >= 160 ? &deck_font_20 : &deck_font_14;
+    const auto* tf = W >= 420 && H >= 160 ? deckTextFont(40) : H >= 100 && W >= 180 ? deckTextFont(20) : deckTextFont(14);
+    const auto* sf = W >= 420 && H >= 160 ? deckTextFont(20) : deckTextFont(14);
     const int th = lineH(tf), sh = lineH(sf);
-    const auto* timeFont = W >= 360 && H >= 160 ? &deck_font_20 : &deck_font_14;
+    const auto* timeFont = W >= 360 && H >= 160 ? deckTextFont(20) : deckTextFont(14);
     lv_obj_set_style_text_color(r.sub, lv_color_hex(tileAccent(*r.def)), 0);
     const uint8_t mask = r.haMediaUnavailable ? 0 : r.haMediaControlMask;
     const bool play = mask & (1u<<PLAY_PAUSE);
@@ -748,17 +749,17 @@ void fitHaMedia(TileRt& r, int cw, int ch) {
     const int metaH=std::max(0,H-bottom);
     const int ax=tall?margin+(W-art)/2:margin;
     cover(ax,margin+(sideBySide?(H-art)/2:tall?0:std::max(0,(metaH-art)/2)),art);
-    const bool showAlbum=expanded && current && current->mediaAlbum.length() && metaH>=th+sh+lineH(&deck_font_14)+gap+(r.haMediaHasProgress?lineH(timeFont)+9:8);
+    const bool showAlbum=expanded && current && current->mediaAlbum.length() && metaH>=th+sh+lineH(deckTextFont(14))+gap+(r.haMediaHasProgress?lineH(timeFont)+9:8);
     const bool showProgress=r.haMediaHasProgress;
     const int timeH=lineH(timeFont)+(denseWide?6:9);
-    const int metadataH=th+sh+(showAlbum?lineH(&deck_font_14):0)+(showProgress?timeH:0)+gap;
+    const int metadataH=th+sh+(showAlbum?lineH(deckTextFont(14)):0)+(showProgress?timeH:0)+gap;
     int y=tall?margin+art+gap:margin+std::max(0,(metaH-metadataH)/2);
     int metadataEnd = y;
     if (y+th<=margin+metaH) {
       label(r.name,tf,tx,y,tw,tall); y+=th;
       if (y+sh<=margin+metaH) { label(r.sub,sf,tx,y,tw,tall); y+=sh; }
-      if (showAlbum && y+lineH(&deck_font_14)<=margin+metaH) {
-        label(r.haMediaAlbum,&deck_font_14,tx,y,tw,tall); y+=lineH(&deck_font_14);
+      if (showAlbum && y+lineH(deckTextFont(14))<=margin+metaH) {
+        label(r.haMediaAlbum,deckTextFont(14),tx,y,tw,tall); y+=lineH(deckTextFont(14));
       }
       y+=gap/2;
       metadataEnd = y;
@@ -793,7 +794,7 @@ void fitHaMedia(TileRt& r, int cw, int ch) {
       const int speakerW=volumeH;
       const int panelW=std::max(1,controlW);
       const int labelW=panelW>=220?60:42;
-      const auto* volumeFont = panelW>=250 && volumeH>=34 ? &deck_font_20 : &deck_font_14;
+      const auto* volumeFont = panelW>=250 && volumeH>=34 ? deckTextFont(20) : deckTextFont(14);
       showObj(r.haMediaVolumePanel,true);
       lv_obj_set_pos(r.haMediaVolumePanel,controlX,vy);
       lv_obj_set_size(r.haMediaVolumePanel,panelW,volumeH);
@@ -823,8 +824,8 @@ void fitHaMedia(TileRt& r, int cw, int ch) {
     return;
   }
   const bool large = roomyWidget(cw, ch);
-  const lv_font_t* title = large ? &deck_font_28 : &deck_font_20;
-  const lv_font_t* detail = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* title = large ? deckTextFont(28) : deckTextFont(20);
+  const lv_font_t* detail = large ? deckTextFont(20) : deckTextFont(14);
   const int labelH = lv_font_get_line_height(title);
   const int detailH = lv_font_get_line_height(detail);
   const bool showTitle = ch >= labelH + 40;
@@ -1025,10 +1026,10 @@ void buildHaMediaSheet(lv_obj_t* card, int width, int height, int headerHeight,
   m.accent = accent;
   m.width = width; m.height = height; m.header = headerHeight; m.tile = tile; m.large = large;
   const auto& r = s_tiles[tile];
-  m.title = mediaLabel(card, large ? &lv_font_montserrat_40 : &deck_font_28, C_TEXT);
-  m.detail = mediaLabel(card, &deck_font_20, accent);
-  m.state = mediaLabel(card, &deck_font_14, C_DIM);
-  m.album = mediaLabel(card, &deck_font_14, C_DIM);
+  m.title = mediaLabel(card, large ? deckTextFont(40) : deckTextFont(28), C_TEXT);
+  m.detail = mediaLabel(card, deckTextFont(20), accent);
+  m.state = mediaLabel(card, deckTextFont(14), C_DIM);
+  m.album = mediaLabel(card, deckTextFont(14), C_DIM);
   auto* cover = lv_obj_create(card);
   lv_obj_remove_style_all(cover);
   lv_obj_remove_flag(cover, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
@@ -1038,13 +1039,13 @@ void buildHaMediaSheet(lv_obj_t* card, int width, int height, int headerHeight,
   lv_obj_set_style_border_color(cover, lv_color_hex(C_TILE_LINE), 0);
   lv_obj_set_style_radius(cover, 22, 0);
   lv_obj_set_style_clip_corner(cover, true, 0);
-  m.badge = mediaLabel(cover, &deck_font_28, C_TEXT);
+  m.badge = mediaLabel(cover, deckTextFont(28), C_TEXT);
   lv_obj_center(m.badge);
   m.artwork = lv_image_create(cover);
   showObj(m.artwork, false);
-  m.idle = mediaLabel(card, &deck_font_14, C_DIM);
-  m.time = mediaLabel(card, &deck_font_14, C_DIM);
-  m.duration = mediaLabel(card, &deck_font_14, C_DIM);
+  m.idle = mediaLabel(card, deckTextFont(14), C_DIM);
+  m.time = mediaLabel(card, deckTextFont(14), C_DIM);
+  m.duration = mediaLabel(card, deckTextFont(14), C_DIM);
   lv_obj_set_style_text_align(m.duration, LV_TEXT_ALIGN_RIGHT, 0);
   m.progress = lv_slider_create(card);
   lv_slider_set_range(m.progress, 0, 1000);
@@ -1062,7 +1063,7 @@ void buildHaMediaSheet(lv_obj_t* card, int width, int height, int headerHeight,
   lv_obj_remove_style_all(m.volumePanel);
   lv_obj_remove_flag(m.volumePanel, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
   lv_obj_set_style_bg_opa(m.volumePanel, LV_OPA_TRANSP, 0);
-  m.volume = mediaLabel(m.volumePanel, &deck_font_14, C_TEXT);
+  m.volume = mediaLabel(m.volumePanel, deckTextFont(14), C_TEXT);
   m.volumeIcon = lv_label_create(m.volumePanel);
   lv_obj_remove_flag(m.volumeIcon, LV_OBJ_FLAG_CLICKABLE);
   m.volumeSlider = makeMediaVolume(m.volumePanel, tile, accent);
@@ -1079,9 +1080,9 @@ void buildHaMediaSheet(lv_obj_t* card, int width, int height, int headerHeight,
     lv_obj_add_event_cb(b, onMediaExtra, LV_EVENT_SHORT_CLICKED, (void*)(uintptr_t)(tile*3+j));
   }
   m.sources = lv_dropdown_create(card);
-  lv_obj_set_style_text_font(m.sources, mediaTextFont(&deck_font_14), 0);
+  lv_obj_set_style_text_font(m.sources, mediaTextFont(deckTextFont(14)), 0);
   lv_obj_add_event_cb(m.sources, onMediaSource, LV_EVENT_VALUE_CHANGED, (void*)(uintptr_t)tile);
-  m.sourceLabel = mediaLabel(card, &deck_font_14, C_DIM);
+  m.sourceLabel = mediaLabel(card, deckTextFont(14), C_DIM);
   setText(m.sourceLabel, "Output / source");
   m.iconPx = large ? 40 : 24;
   for (int j = 0; j < HA_MEDIA_BUTTONS; ++j) {
@@ -1126,9 +1127,9 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity) {
   const bool album = mediaAvailable(entity) && entity->mediaAlbum.length() && headline != "Nothing playing";
   setText(m.album, album ? entity->mediaAlbum.c_str() : "");
   mediaAppBadge(m.badge, entity);
-  const auto* tf = m.large ? &lv_font_montserrat_40 : &deck_font_20;
-  const auto* df = m.large ? &deck_font_28 : &deck_font_14;
-  const auto* af = m.large ? &deck_font_20 : &deck_font_14;
+  const auto* tf = m.large ? deckTextFont(40) : deckTextFont(20);
+  const auto* df = m.large ? deckTextFont(28) : deckTextFont(14);
+  const auto* af = m.large ? deckTextFont(20) : deckTextFont(14);
   const int row = m.large ? 86 : 34;
   const bool shuffle = mediaSupports(entity, MEDIA_SHUFFLE) && entity->mediaShuffle >= 0;
   const bool repeat = mediaSupports(entity, MEDIA_REPEAT) && entity->mediaRepeat.length();
@@ -1136,13 +1137,13 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity) {
   if ((shuffle || repeat) && (controls & (1u << PLAY_PAUSE))) { controls &= ~(1u << 4); }
   count = shuffle + repeat;
   for (int j=0;j<HA_MEDIA_BUTTONS;++j) if (controls & (1u<<j)) ++count;
-  const auto* timeFont = m.large ? &deck_font_20 : &deck_font_14;
+  const auto* timeFont = m.large ? deckTextFont(20) : deckTextFont(14);
   const int progressH = progress ? 22 + lineH(timeFont) + gap : 0;
   const int sourceH = sources ? row + gap : 0;
   const int volumeH = (volume || mute) ? (m.large ? 50 : 32) + gap : 0;
   const int controlsH = count ? row + gap : 0;
   const int detailGap = m.large ? 4 : 0;
-  const int metaH = lineH(&deck_font_14) + lineH(tf) + lineH(df) + (album ? lineH(af) : 0) + gap + 2*detailGap;
+  const int metaH = lineH(deckTextFont(14)) + lineH(tf) + lineH(df) + (album ? lineH(af) : 0) + gap + 2*detailGap;
   const int total = metaH + progressH + sourceH + volumeH + controlsH;
   int y = top + std::max(0, (m.height - pad - top - total) / 2);
   if (wide) lv_obj_set_pos(cover,pad,top+std::max(0,(m.height-pad-top-coverSide)/2));
@@ -1150,8 +1151,8 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity) {
   if (!wide) lv_obj_set_pos(cover, pad, y);
   lv_obj_center(m.badge);
   const int tx = left + badge;
-  mediaLayoutLabel(m.state, &deck_font_14, tx, y, std::max(1, w - badge));
-  y += lineH(&deck_font_14);
+  mediaLayoutLabel(m.state, deckTextFont(14), tx, y, std::max(1, w - badge));
+  y += lineH(deckTextFont(14));
   mediaLayoutLabel(m.title, tf, tx, y, std::max(1, w - badge));
   y += lineH(tf) + detailGap;
   mediaLayoutLabel(m.detail, df, tx, y, std::max(1, w - badge));
@@ -1253,7 +1254,7 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity) {
       from = end + 1; ++selected;
     }
     const int sourceLabelW = m.large ? 118 : 66;
-    mediaLayoutLabel(m.sourceLabel, &deck_font_14, left, y + 5, sourceLabelW - 3);
+    mediaLayoutLabel(m.sourceLabel, deckTextFont(14), left, y + 5, sourceLabelW - 3);
     lv_obj_set_pos(m.sources, left + sourceLabelW, y);
     lv_obj_set_size(m.sources, std::max(1,w - sourceLabelW), row);
     if (haLink() == HA_CONNECTED) lv_obj_remove_state(m.sources, LV_STATE_DISABLED);
@@ -1262,7 +1263,7 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity) {
   const bool idle = !count && !volume && !sources && !progress;
   showObj(m.idle, idle);
   if (idle) {
-    mediaLayoutLabel(m.idle, &deck_font_14, left, y + gap, w);
+    mediaLayoutLabel(m.idle, deckTextFont(14), left, y + gap, w);
     setText(m.idle, "No playback controls available");
   }
 }
@@ -1352,3 +1353,5 @@ void resetHaMediaSheet() {
 }
 
 }  // namespace deckui
+
+#endif

@@ -14,7 +14,7 @@ int ED_BAR_H = 48;
 int ED_PAD = 8;
 int ED_GAP = 7;
 bool edLarge() { return std::min(logicalW(), logicalH()) >= 800; }
-const lv_font_t* edFont() { return edLarge() ? &deck_font_20 : &deck_font_14; }
+const lv_font_t* edFont() { return edLarge() ? deckTextFont(20) : deckTextFont(14); }
 lv_obj_t* edButton(lv_obj_t* parent, int x, int y, int w, const char* text, bool primary = false) {
   auto* b = qpButton(parent, x, y, w, text, false);
   lv_obj_set_height(b, edLarge() ? 48 : 36);
@@ -519,7 +519,7 @@ void pickFill(int dom, size_t first) {
     lv_label_set_long_mode(id, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_width(id, lw - 20 - 90);
     lv_obj_set_style_text_color(id, lv_color_hex(C_DIM), 0);
-    lv_obj_set_style_text_font(id, &deck_font_14, 0);
+    lv_obj_set_style_text_font(id, deckTextFont(14), 0);
     lv_obj_align(id, LV_ALIGN_BOTTOM_LEFT, 0, -4);
     lv_obj_t* st = lv_label_create(b);
     lv_label_set_text(st, row.state.c_str());
@@ -551,7 +551,7 @@ void pickOpen(int dom) {
 
   lv_obj_t* title = lv_label_create(s_pick);
   lv_label_set_text(title, "Add a tile");
-  lv_obj_set_style_text_font(title, &deck_font_20, 0);
+  lv_obj_set_style_text_font(title, deckTextFont(20), 0);
   lv_obj_set_pos(title, 12, 13);
   s_pickInfo = lv_label_create(s_pick);
   lv_obj_set_style_text_color(s_pickInfo, lv_color_hex(C_DIM), 0);
@@ -574,8 +574,8 @@ void pickOpen(int dom) {
   lv_obj_set_scrollbar_mode(chips, LV_SCROLLBAR_MODE_OFF);
   for (int i = 0; i < PICK_DOMAINS; i++) {
     lv_obj_t* c = qpButton(chips, 0, 0, LV_SIZE_CONTENT, kPickDomains[i].label, false);
-    lv_obj_set_style_text_font(c, &deck_font_14, 0);
-    lv_obj_set_style_text_font(lv_obj_get_child(c, 0), &deck_font_14, 0);
+    lv_obj_set_style_text_font(c, deckTextFont(14), 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(c, 0), deckTextFont(14), 0);
     lv_obj_set_height(c, 34);
     lv_obj_set_style_pad_hor(c, 12, 0);
     lv_obj_add_event_cb(c, pickChipEvent, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
@@ -633,7 +633,7 @@ void edMakeBox(int k, const TileDef& d) {
   lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
   // Full width, mid height: below the x and above the grip.
   lv_obj_set_width(name, lv_pct(100));
-  const lv_font_t* nameFont = small ? &deck_font_12 : edFont();
+  const lv_font_t* nameFont = small ? deckTextFont(12) : edFont();
   lv_obj_set_style_text_font(name, nameFont, 0);
   lv_obj_set_style_max_height(name, lineH(nameFont), 0);
   lv_obj_align(name, LV_ALIGN_LEFT_MID, 0, small ? 0 : 6);
@@ -650,7 +650,7 @@ void edMakeBox(int k, const TileDef& d) {
   lv_obj_t* xl = lv_label_create(x);
   lv_label_set_text(xl, LV_SYMBOL_CLOSE);
   lv_obj_set_style_text_color(xl, lv_color_hex(C_ED_BAD), 0);
-  lv_obj_set_style_text_font(xl, small ? &deck_font_12 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(xl, small ? deckTextFont(12) : deckTextFont(14), 0);
   lv_obj_center(xl);
 
   // Resize grip: an L-shaped corner mark with a finger-sized hit area.
@@ -722,14 +722,14 @@ void edOpen(int page) {
   lv_obj_set_style_bg_opa(header, LV_OPA_COVER, 0);
   lv_obj_remove_flag(header, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
   s_ed.title = lv_label_create(root);
-  lv_obj_set_style_text_font(s_ed.title, large ? &deck_font_28 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(s_ed.title, large ? deckTextFont(28) : deckTextFont(14), 0);
   lv_label_set_long_mode(s_ed.title, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_width(s_ed.title, addX - ED_PAD - gap);
   lv_obj_set_pos(s_ed.title, ED_PAD, large ? 9 : 17);
   if (large) {
     auto* hint = lv_label_create(root);
     lv_label_set_text(hint, "Drag to move  |  Corner handle to resize  |  X to remove");
-    lv_obj_set_style_text_font(hint, &deck_font_14, 0);
+    lv_obj_set_style_text_font(hint, deckTextFont(14), 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(C_DIM), 0);
     lv_obj_set_width(hint, addX - ED_PAD - gap);
     lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_DOTS);

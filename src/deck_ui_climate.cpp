@@ -1,3 +1,4 @@
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 // Inline climate controls: the existing ESP32 thermostat UI, rendered as a
 // normal deck tile instead of requiring the climate detail popup.
 #include "deck_ui_int.h"
@@ -27,7 +28,7 @@ lv_obj_t* makeControl(lv_obj_t* parent, const char* title, uint32_t accent, bool
   lv_obj_set_ext_click_area(button, 3);
   lv_obj_t* label = lv_label_create(button);
   lv_label_set_text(label, title);
-  lv_obj_set_style_text_font(label, round ? &deck_font_20 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(label, round ? deckTextFont(20) : deckTextFont(14), 0);
   lv_obj_center(label);
   return button;
 }
@@ -218,16 +219,16 @@ void makeInlineClimate(TileRt& r, lv_obj_t* tile, size_t index) {
   r.name = lv_label_create(tile);
   lv_label_set_text(r.name, tileLabel(*r.def).c_str());
   lv_label_set_long_mode(r.name, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_font(r.name, &deck_font_20, 0);
+  lv_obj_set_style_text_font(r.name, deckTextFont(20), 0);
   r.climValue = lv_label_create(tile);
   lv_label_set_text(r.climValue, "--");
   lv_label_set_long_mode(r.climValue, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_font(r.climValue, &deck_font_28, 0);
+  lv_obj_set_style_text_font(r.climValue, deckTextFont(28), 0);
   lv_obj_set_style_text_align(r.climValue, LV_TEXT_ALIGN_CENTER, 0);
   r.climInfo = lv_label_create(tile);
   lv_label_set_text(r.climInfo, "Connecting...");
   lv_label_set_long_mode(r.climInfo, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_style_text_font(r.climInfo, &deck_font_14, 0);
+  lv_obj_set_style_text_font(r.climInfo, deckTextFont(14), 0);
   lv_obj_set_style_text_align(r.climInfo, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_style_text_color(r.climInfo, lv_color_hex(C_DIM), 0);
   for (lv_obj_t* label : {r.name, r.climValue}) {
@@ -251,7 +252,7 @@ void makeInlineClimate(TileRt& r, lv_obj_t* tile, size_t index) {
 }
 
 static bool fitInlineDial(TileRt& r, int cw, int ch) {
-  const auto* nameFont = roomyWidget(cw, ch) ? &deck_font_28 : &deck_font_14;
+  const auto* nameFont = roomyWidget(cw, ch) ? deckTextFont(28) : deckTextFont(14);
   const int titleH = lineH(nameFont);
   const int gap = 8;
   const int modeH = r.climModeCount ? std::clamp(ch / 8, 30, 36) : 0;
@@ -278,8 +279,8 @@ static bool fitInlineDial(TileRt& r, int cw, int ch) {
   lv_obj_set_style_border_width(r.climDial, std::max(2, stroke / 4), LV_PART_KNOB);
   showObj(r.climDial, true);
 
-  const auto* valueFont = d >= 220 ? &lv_font_montserrat_40 : d >= 150 ? &deck_font_28 : &deck_font_20;
-  const auto* infoFont = d >= 220 ? &deck_font_20 : d >= 150 ? &deck_font_14 : &deck_font_12;
+  const auto* valueFont = d >= 220 ? deckTextFont(40) : d >= 150 ? deckTextFont(28) : deckTextFont(20);
+  const auto* infoFont = d >= 220 ? deckTextFont(20) : d >= 150 ? deckTextFont(14) : deckTextFont(12);
   const int labelW = d * 3 / 4;
   const int labelX = (cw - labelW) / 2;
   lv_obj_set_style_text_font(r.climValue, valueFont, 0);
@@ -296,7 +297,7 @@ static bool fitInlineDial(TileRt& r, int cw, int ch) {
   for (auto* b : {r.climMinus, r.climPlus}) {
     showObj(b, true);
     lv_obj_set_size(b, button, button);
-    lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &deck_font_14, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(b, 0), deckTextFont(14), 0);
   }
   lv_obj_set_pos(r.climMinus, cw / 2 - button - gap / 2, buttonY);
   lv_obj_set_pos(r.climPlus, cw / 2 + gap / 2, buttonY);
@@ -313,7 +314,7 @@ static bool fitInlineDial(TileRt& r, int cw, int ch) {
       lv_obj_set_pos(b, i * (bw + spacing), 0);
       lv_obj_set_size(b, bw, modeH);
       auto* label = lv_obj_get_child(b, 0);
-      lv_obj_set_style_text_font(label, bw < 58 ? &deck_font_12 : &deck_font_14, 0);
+      lv_obj_set_style_text_font(label, bw < 58 ? deckTextFont(12) : deckTextFont(14), 0);
       lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
       lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
       lv_obj_set_width(label, std::max(1, bw - 4));
@@ -331,7 +332,7 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
     showObj(r.climDial, false);
     showObj(r.climModeRow, true);
     for (auto* b : {r.climMinus, r.climPlus})
-      lv_obj_set_style_text_font(lv_obj_get_child(b, 0), &deck_font_20, 0);
+      lv_obj_set_style_text_font(lv_obj_get_child(b, 0), deckTextFont(20), 0);
     for (int i = 0; i < r.climModeCount; ++i)
       lv_obj_set_width(lv_obj_get_child(r.climModeBtns[i], 0), LV_SIZE_CONTENT);
   }
@@ -342,8 +343,8 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
     // Only grouped tiles use compact rendering. A narrow group cannot safely
     // fit a thermostat label, value and three side-by-side HVAC buttons.
     const bool narrow = cw < 150;
-    const int nameHeight = lv_font_get_line_height(&deck_font_14);
-    lv_obj_set_style_text_font(r.name, &deck_font_14, 0);
+    const int nameHeight = lv_font_get_line_height(deckTextFont(14));
+    lv_obj_set_style_text_font(r.name, deckTextFont(14), 0);
     lv_obj_set_pos(r.name, 0, 0);
     lv_obj_set_size(r.name, cw, nameHeight);
     showObj(r.climMinus, false);
@@ -352,7 +353,7 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
     // Narrow containers prioritise usable HVAC choices over the setpoint.
     // Wide but short groups can show the setpoint above a single button row.
     showObj(r.climValue, !narrow && ch >= 66);
-    lv_obj_set_style_text_font(r.climValue, &deck_font_20, 0);
+    lv_obj_set_style_text_font(r.climValue, deckTextFont(20), 0);
     const int modesTop = narrow ? nameHeight + 2 : std::max(nameHeight, ch - 30);
     lv_obj_set_pos(r.climValue, 0, nameHeight + 1);
     lv_obj_set_size(r.climValue, cw, std::max(1, modesTop - nameHeight - 2));
@@ -371,7 +372,7 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
                        stack ? i * (modeH + spacing) : 0);
         lv_obj_set_size(button, modeW, modeH);
         lv_obj_t* label = lv_obj_get_child(button, 0);
-        if (label) lv_obj_set_style_text_font(label, &deck_font_12, 0);
+        if (label) lv_obj_set_style_text_font(label, deckTextFont(12), 0);
       }
     }
     return;
@@ -381,14 +382,14 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
   showObj(r.climInfo, true);
   showObj(r.climValue, true);
   const bool large = roomyWidget(cw, ch) && ch >= 195;
-  const lv_font_t* infoFont = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* infoFont = large ? deckTextFont(20) : deckTextFont(14);
   const int infoHeight = lv_font_get_line_height(infoFont);
   const int button = std::min(large ? 76 : 52, std::max(30, cw / 5));
   const int modeHeight = std::min(large ? 56 : 40, std::max(28, ch / 5));
   const int modeY = std::max(0, ch - modeHeight);
   const int controlY = std::max(25, (modeY - button - 20) / 2);
   const int infoY = std::min(modeY - infoHeight - 3, controlY + button + 10);
-  const lv_font_t* nameFont = large ? &deck_font_28 : cw < 200 ? &deck_font_14 : &deck_font_20;
+  const lv_font_t* nameFont = large ? deckTextFont(28) : cw < 200 ? deckTextFont(14) : deckTextFont(20);
   lv_obj_set_style_text_font(r.name, nameFont, 0);
   lv_obj_set_pos(r.name, 0, 0);
   lv_obj_set_size(r.name, cw, lv_font_get_line_height(nameFont));
@@ -396,7 +397,7 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
   lv_obj_set_pos(r.climMinus, 0, controlY);
   lv_obj_set_pos(r.climPlus, cw - button, controlY);
   const int valX = button + 3, valW = std::max(1, cw - 2 * (button + 3));
-  const lv_font_t* valueFont = large ? &lv_font_montserrat_40 : cw < 210 ? &deck_font_20 : &deck_font_28;
+  const lv_font_t* valueFont = large ? deckTextFont(40) : cw < 210 ? deckTextFont(20) : deckTextFont(28);
   const int valueHeight = lv_font_get_line_height(valueFont);
   lv_obj_set_style_text_font(r.climValue, valueFont, 0);
   lv_obj_set_pos(r.climValue, valX, controlY + (button - valueHeight) / 2);
@@ -415,7 +416,7 @@ void fitInlineClimate(TileRt& r, int cw, int ch) {
       lv_obj_set_pos(b, i * (bw + spacing), 0);
       lv_obj_set_size(b, bw, modeHeight);
       lv_obj_t* label = lv_obj_get_child(b, 0);
-      if (label) lv_obj_set_style_text_font(label, large && bw >= 90 ? &deck_font_20 : bw < 66 ? &deck_font_12 : &deck_font_14, 0);
+      if (label) lv_obj_set_style_text_font(label, large && bw >= 90 ? deckTextFont(20) : bw < 66 ? deckTextFont(12) : deckTextFont(14), 0);
     }
   }
 }
@@ -534,3 +535,5 @@ void inlineClimateFlush() {
 }
 
 }  // namespace deckui
+
+#endif // legacy climate controls, excluded from native firmware

@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <deque>
 #include <new>
+#include <memory>
+#include <mbedtls/base64.h>
 
 namespace deck {
 namespace {
@@ -55,15 +57,25 @@ String s_error, s_haVersion;
 struct Entry {
   String id;
   HaEntity e;
+  uint32_t requestedAt=0;
+  bool received=false;
 };
 std::vector<Entry> s_store;
+uint32_t s_linkChangedAt=0;
 std::vector<String> s_wanted;
 std::vector<String> s_dashboardWanted, s_audioWanted;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+std::vector<String> s_moduleWanted;
+std::vector<String> s_projectionOnly; // guarded by s_lock, independent of cache allocation
+#endif
 uint32_t s_wantedGen = 1;
 uint32_t s_version = 1;
 struct Call {
   String domain, service, target, data;
   uint32_t tracking;
+  uint32_t due=0;
+  bool native=false,deferred=false;
+  uint16_t refreshMs=0;
 };
 struct CallResultSlot {
   uint32_t id = 0;
@@ -83,6 +95,10 @@ struct RawId {
 RawId* s_raw = nullptr;  // PSRAM, sorted
 size_t s_rawCount = 0;
 HaRawHook s_rawHook = nullptr;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+RawId* s_nativeRaw=nullptr;
+size_t s_nativeRawCount=0;
+#endif
 
 int rawCmp(const void* a, const void* b) { return strcmp((const char*)a, (const char*)b); }
 
@@ -107,14 +123,302 @@ uint32_t s_appliedCredGen = 0;
 uint32_t s_subscribedGen = 0;
 uint32_t s_nextId = 1;
 uint32_t s_lastWeatherRefresh = 0;
-std::vector<uint32_t> s_subIds;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+bool sendJson(JsonDocument& doc);
+bool historyEpoch(const char* s, time_t& epoch);
+constexpr unsigned FORECAST_SLOTS=4, FORECAST_POINTS=8;
+constexpr uint32_t FORECAST_TTL=15*60*1000, FORECAST_RETRY=60*1000, FORECAST_TIMEOUT=15000;
+struct ForecastSlot {
+  char entity[64]; bool daily,requested,valid,failed;
+  uint32_t id,attempt,lastUse,updated;
+  unsigned count;
+  HaForecastPoint points[FORECAST_POINTS];
+};
+// RSS cache is allocated only when a subscribed sensor actually provides entries.
+constexpr unsigned NEWS_SLOTS=4, NEWS_POINTS=10;
+struct NewsSlot { char entity[72]; unsigned count; uint32_t used; HaNewsPoint points[NEWS_POINTS]; };
+NewsSlot* s_news=nullptr; // PSRAM, guarded by s_lock
+NewsSlot* newsFind(const char* entity) {
+  if(!s_news)return nullptr;
+  for(unsigned i=0;i<NEWS_SLOTS;++i)if(!strcmp(s_news[i].entity,entity))return &s_news[i];
+  return nullptr;
+}
+void newsClear(const char* entity){if(auto* s=newsFind(entity))memset(s,0,sizeof(*s));}
+void newsText(char* dst,size_t cap,const char* src){
+  size_t n=strlcpy(dst,src?src:"",cap);
+  if(n>=cap){size_t cut=cap-1;while(cut&&((unsigned char)src[cut]&0xc0)==0x80)--cut;dst[cut]=0;}
+}
+void newsUpdate(const char* entity,JsonObjectConst attrs,bool full){
+  if(strncmp(entity,"sensor.",7))return;
+  if(full)newsClear(entity);
+  if(!attrs.containsKey("entries"))return;
+  JsonArrayConst rows=attrs["entries"].as<JsonArrayConst>();
+  if(rows.isNull()){newsClear(entity);return;}
+  if(!s_news)s_news=static_cast<NewsSlot*>(heap_caps_calloc(NEWS_SLOTS,sizeof(NewsSlot),MALLOC_CAP_SPIRAM));
+  if(!s_news)return;
+  auto* slot=newsFind(entity);
+  if(!slot){
+    slot=&s_news[0];
+    for(unsigned i=0;i<NEWS_SLOTS;++i){
+      if(!s_news[i].entity[0]){slot=&s_news[i];break;}
+      if(uint32_t(millis()-s_news[i].used)>uint32_t(millis()-slot->used))slot=&s_news[i];
+    }
+  }
+  memset(slot,0,sizeof(*slot));strlcpy(slot->entity,entity,sizeof(slot->entity));slot->used=millis();
+  for(JsonObjectConst row:rows){
+    if(slot->count==NEWS_POINTS)break;
+    const char* title=row["title"]|"";
+    if(!*title)continue;
+    auto& point=slot->points[slot->count++];
+    newsText(point.title,sizeof(point.title),title);
+    newsText(point.summary,sizeof(point.summary),row["summary"]|"");
+    newsText(point.published,sizeof(point.published),row["published"]|"");
+  }
+}
+// Generic, opt-in attribute projections. Host owns bounded snapshots; no
+// ArduinoJson objects or borrowed pointers cross the native extension ABI.
+constexpr unsigned ATTRIBUTE_ROWS=50, ATTRIBUTE_TEXT_MAX=512;
+// At most 2048 Unicode characters of row text per template, then base64
+// encodes UTF-8 JSON. Even four-byte characters fit below the 15 KiB frame cap.
+unsigned attributePageSize(const HaAttributeRequest& r){
+  return r.array?std::min(ATTRIBUTE_ROWS,2048u/std::max(1u,unsigned(r.textLimit))):1u;
+}
+struct AttributeSlot {
+  HaAttributeRequest request;
+  unsigned count;
+  bool valid,projected,received;
+  uint32_t pages,requestedAt;
+  char* values[ATTRIBUTE_ROWS]; // each value allocated on demand in PSRAM
+};
+struct AttributeSubscription {uint32_t id;uint16_t offset,index;};
+std::vector<AttributeSubscription> s_attributeSubs; // HA worker only
+std::vector<HaAttributeRequest> s_projectionRequests; // worker snapshot
+AttributeSlot* s_attributes=nullptr;size_t s_attributeCount=0; // PSRAM, s_lock
+void attributeDrop(AttributeSlot& slot,unsigned index){
+  heap_caps_free(slot.values[index]);slot.values[index]=nullptr;
+}
+void attributeClear(AttributeSlot& slot){
+  for(unsigned i=0;i<ATTRIBUTE_ROWS;++i)attributeDrop(slot,i);
+  slot.valid=false;slot.count=0;slot.pages=0;
+}
+bool attributeText(JsonVariantConst v,char* out,size_t cap){
+  if(v.is<const char*>()){newsText(out,cap,v.as<const char*>());return true;}
+  if(v.is<bool>()||v.is<int64_t>()||v.is<uint64_t>()||v.is<double>()){
+    if(measureJson(v)>=cap)return false;
+    return serializeJson(v,out,cap)>0;
+  }
+  return false;
+}
+void attributeSet(AttributeSlot& slot,unsigned index,JsonVariantConst value){
+  char text[ATTRIBUTE_TEXT_MAX+1];
+  if(!attributeText(value,text,std::min(sizeof(text),size_t(slot.request.textLimit)+1))){
+    attributeDrop(slot,index);return;
+  }
+  const size_t bytes=strlen(text)+1;
+  if(slot.values[index]&&!strcmp(slot.values[index],text))return;
+  auto* p=static_cast<char*>(heap_caps_realloc(slot.values[index],bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+  if(!p){attributeDrop(slot,index);debugSerial.println("HA: projected value PSRAM allocation failed");return;}
+  memcpy(p,text,bytes);slot.values[index]=p;
+}
+void attributeUpdate(const char* entity,JsonObjectConst attrs,bool full){
+  for(size_t i=0;i<s_attributeCount;++i){
+    auto& slot=s_attributes[i];const auto& r=slot.request;
+    if(strcmp(r.entity,entity)||slot.projected)continue;
+    if(std::find(s_projectionOnly.begin(),s_projectionOnly.end(),String(entity))!=s_projectionOnly.end())continue;
+    if(full){attributeClear(slot);slot.received=true;}
+    if(!attrs.containsKey(r.attribute))continue;
+    attributeClear(slot);slot.received=true;
+    JsonVariantConst value=attrs[r.attribute];
+    if(r.array){
+      JsonArrayConst rows=value.as<JsonArrayConst>();if(rows.isNull())continue;
+      slot.valid=true;
+      for(JsonVariantConst row:rows){
+        if(slot.count==ATTRIBUTE_ROWS)break;
+        attributeSet(slot,slot.count++,r.member[0]?row[r.member]:row);
+      }
+    }else{
+      attributeSet(slot,0,value);
+      slot.valid=slot.values[0]!=nullptr;slot.count=slot.valid?1:0;
+    }
+  }
+}
+// Base64 makes the outer HA JSON frame size predictable (no double escaping).
+// Control characters are replaced before encoding; no unbounded RSS metadata.
+String attributeTemplate(const HaAttributeRequest& r,unsigned offset){
+  String tmpl="{% set v = state_attr('"+String(r.entity)+"','"+String(r.attribute)+"') %}";
+  const String item="{% set item = ";
+  tmpl+="{% set ns = namespace(rows=[],total=0) %}";
+  const String limit=String(r.textLimit);
+  const String bounded="[(item|regex_replace('[\\\\x00-\\\\x1f]',' '))[:"+limit+"] if item is string else (item|to_json)[:"+limit+"] if item is number or item is boolean else none]";
+  if(r.array){
+    tmpl+="{% if v is sequence and v is not string and v is not mapping %}{% set ns.total = [v|length,"+String(ATTRIBUTE_ROWS)+"]|min %}{% for row in v["+String(offset)+":"+String(std::min(ATTRIBUTE_ROWS,offset+attributePageSize(r)))+"] %}";
+    tmpl+=item;
+    if(r.member[0])tmpl+="row.get('"+String(r.member)+"') if row is mapping else none";
+    else tmpl+="row";
+    tmpl+=" %}{% set ns.rows = ns.rows + "+bounded+" %}{% endfor %}{% else %}{% set ns.rows = none %}{% endif %}";
+  }else{
+    tmpl+=item+"v %}{% set ns.rows = "+bounded+" %}{% set ns.total = 1 %}";
+  }
+  const String e="'"+String(r.entity)+"'";
+  // Bound metadata by the same UTF-8/escaping rules as rows. No template
+  // truncation leeway or control-character expansion may inflate a page.
+  const String clean="|regex_replace('[\\\\x00-\\\\x1f]',' ')";
+  auto meta=[&](const char* attr,unsigned limit){
+    return "((state_attr("+e+",'"+String(attr)+"') or '')|string"+clean+")[:"+String(limit)+"]";
+  };
+  tmpl+="tactula64:{{ {'state':(states("+e+")"+clean+")[:128], 'name':"+meta("friendly_name",128)+", 'unit':"+meta("unit_of_measurement",64)+", 'icon':"+meta("icon",64)+", 'device_class':"+meta("device_class",64)+", 'total':ns.total,'rows':ns.rows} | to_json(ensure_ascii=False) | base64_encode }}";
+  return tmpl;
+}
+Entry* findEntry(const char* id);
+bool attributeProjectionEvent(uint32_t id,JsonObjectConst event){
+  auto it=std::find_if(s_attributeSubs.begin(),s_attributeSubs.end(),[&](const AttributeSubscription& s){return s.id==id;});
+  if(it==s_attributeSubs.end())return false;
+  if(it->index>=s_projectionRequests.size())return true;
+  const auto& request=s_projectionRequests[it->index];
+  const char* result=event["result"]|"";
+  if(strncmp(result,"tactula64:",10)){debugSerial.printf("HA: invalid projection result id=%u\n",(unsigned)id);return true;}
+  const size_t encoded=strlen(result+10);
+  if(!encoded||encoded>14500){debugSerial.printf("HA: rejected projection bytes=%u\n",(unsigned)encoded);return true;}
+  const size_t capacity=encoded/4*3+3;
+  std::unique_ptr<uint8_t,decltype(&heap_caps_free)> buffer(
+    static_cast<uint8_t*>(heap_caps_malloc(capacity,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)),heap_caps_free);
+  size_t decoded=0;
+  if(!buffer||mbedtls_base64_decode(buffer.get(),capacity,&decoded,reinterpret_cast<const unsigned char*>(result+10),encoded)!=0){
+    debugSerial.printf("HA: projection decode failed id=%u\n",(unsigned)id);return true;
+  }
+  JsonDocument parsed(psram());
+  if(deserializeJson(parsed,static_cast<const uint8_t*>(buffer.get()),decoded)||parsed.overflowed()||!parsed.is<JsonObject>()){
+    debugSerial.printf("HA: projection JSON failed id=%u\n",(unsigned)id);return true;
+  }
+  Lock g;
+  for(size_t i=0;i<s_attributeCount;++i){
+    auto& slot=s_attributes[i];if(!(slot.request==request))continue;
+    slot.projected=true;slot.received=true;
+    JsonArrayConst rows=parsed["rows"].as<JsonArrayConst>();
+    if(rows.isNull())attributeClear(slot);
+    else{
+      const unsigned total=std::min(request.array?ATTRIBUTE_ROWS:1u,parsed["total"]|0u);
+      for(unsigned j=total;j<slot.count;++j)attributeDrop(slot,j);
+      slot.count=total;slot.valid=true;
+      unsigned j=it->offset;
+      const unsigned end=std::min(total,j+attributePageSize(request));
+      for(JsonVariantConst row:rows){if(j>=end)break;attributeSet(slot,j++,row);}
+      while(j<end)attributeDrop(slot,j++);
+      slot.pages|=1u<<(it->offset/attributePageSize(request));
+      if(!request.array&&!slot.values[0])attributeClear(slot);
+    }
+    if(auto* en=findEntry(slot.request.entity)){
+      if(std::find(s_projectionOnly.begin(),s_projectionOnly.end(),String(slot.request.entity))!=s_projectionOnly.end()){
+        en->e.state=parsed["state"]|"unknown";
+        en->e.name=parsed["name"]|"";
+        en->e.unit=parsed["unit"]|"";
+        en->e.icon=parsed["icon"]|"";
+        en->e.deviceClass=parsed["device_class"]|"";
+        en->e.known=en->e.state.length()>0&&en->e.state!="unknown"&&en->e.state!="unavailable";
+      }
+      en->received=true;++en->e.version;
+    }
+    ++s_version;
+    break;
+  }
+  return true;
+}
+void attributeRemove(const char* entity,const char* name=nullptr){
+  for(size_t i=0;i<s_attributeCount;++i)
+    if(!strcmp(s_attributes[i].request.entity,entity)&&(!name||!strcmp(s_attributes[i].request.attribute,name)))attributeClear(s_attributes[i]);
+}
+ForecastSlot* s_forecasts=nullptr; // PSRAM, protected by s_lock
+void forecastReset(){Lock g;if(s_forecasts)memset(s_forecasts,0,sizeof(ForecastSlot)*FORECAST_SLOTS);}
+void forecastReply(uint32_t id,bool ok,JsonDocument& doc) {
+  Lock g;if(!s_forecasts)return;
+  for(unsigned i=0;i<FORECAST_SLOTS;++i){
+    auto& f=s_forecasts[i];if(!id||f.id!=id)continue;
+    f.id=0;f.requested=false;
+    JsonArrayConst rows=doc["result"]["response"][f.entity]["forecast"].as<JsonArrayConst>();
+    if(!ok||rows.isNull()){
+      f.failed=true;
+      debugSerial.printf("HA forecast %s %s failed: %s (cached=%u)\n",f.entity,f.daily?"daily":"hourly",
+        ok?"missing forecast response":(const char*)(doc["error"]["message"]|"service failed"),(unsigned)f.count);
+      return; // A failed refresh must not erase a previously valid forecast.
+    }
+    f.count=0;
+    for(JsonObjectConst row:rows){
+      if(f.count>=FORECAST_POINTS)break;
+      const char* dt=row["datetime"]|"";
+      if(!*dt)continue;
+      auto& p=f.points[f.count++];memset(&p,0,sizeof(p));
+      strlcpy(p.datetime,dt,sizeof(p.datetime));
+      strlcpy(p.condition,row["condition"]|"",sizeof(p.condition));
+      auto number=[&](const char* key,char* dst,size_t cap){
+        if(row[key].is<float>()){
+          const float v=row[key].as<float>();
+          if(isfinite(v))snprintf(dst,cap,"%.0f",(double)v);
+        }
+      };
+      number("temperature",p.temperature,sizeof(p.temperature));
+      number("templow",p.low,sizeof(p.low));
+      number("precipitation_probability",p.rain,sizeof(p.rain));
+    }
+    f.valid=true;f.failed=false;f.updated=millis();
+    debugSerial.printf("HA forecast %s %s: %u cached entries\n",f.entity,f.daily?"daily":"hourly",(unsigned)f.count);return;
+  }
+}
+void forecastStep(){
+  uint32_t now=millis(),id=0;char entity[64]{};bool daily=false;
+  {
+    Lock g;if(!s_forecasts)return;
+    for(unsigned i=0;i<FORECAST_SLOTS;++i){
+      auto& f=s_forecasts[i];
+      if(f.id&&now-f.attempt>=FORECAST_TIMEOUT){debugSerial.printf("HA forecast %s %s timed out\n",f.entity,f.daily?"daily":"hourly");f.id=0;f.requested=false;f.failed=true;}
+    }
+    // One in-flight forecast request globally.
+    for(unsigned i=0;i<FORECAST_SLOTS;++i)if(s_forecasts[i].id)return;
+    for(unsigned i=0;i<FORECAST_SLOTS;++i){
+      auto& f=s_forecasts[i];if(!f.requested)continue;
+      f.requested=false;f.id=id=s_nextId++;f.attempt=now;
+      strlcpy(entity,f.entity,sizeof(entity));daily=f.daily;break;
+    }
+  }
+  if(!id)return;
+  debugSerial.printf("HA forecast request %s %s id=%u\n",entity,daily?"daily":"hourly",(unsigned)id);
+  JsonDocument d(psram());d["id"]=id;d["type"]="call_service";d["domain"]="weather";
+  d["service"]="get_forecasts";d["target"]["entity_id"]=entity;
+  d["service_data"]["type"]=daily?"daily":"hourly";d["return_response"]=true;
+  if(!sendJson(d)){JsonDocument empty;forecastReply(id,false,empty);}
+}
+bool forecastIsReply(uint32_t id){
+  Lock g;if(!s_forecasts||!id)return false;
+  for(unsigned i=0;i<FORECAST_SLOTS;++i)if(s_forecasts[i].id==id)return true;
+  return false;
+}
+#endif
+struct FullSubscription {uint32_t id;std::vector<String> entities;};
+std::vector<FullSubscription> s_fullSubs; // HA task owns subscriptions
+std::vector<String> s_mediaRegistryQueried;
 std::vector<uint32_t> s_mediaRegistryIds;
 struct Pending {
   uint32_t id;
   String entity;
   uint32_t tracking;
+  bool native=false, climateTrace=false;
+  uint32_t sentAt=0;
+  uint16_t refreshMs=0;
 };
 std::vector<Pending> s_pending;
+struct EntityRefresh { String entity; uint32_t due; };
+std::vector<EntityRefresh> s_entityRefreshes; // HA worker only, bounded to 16
+
+void cancelEntityRefresh(const String& entity) {
+  s_entityRefreshes.erase(std::remove_if(s_entityRefreshes.begin(),s_entityRefreshes.end(),
+    [&](const EntityRefresh& r){return r.entity==entity;}),s_entityRefreshes.end());
+}
+void scheduleEntityRefresh(const Pending& p) {
+  if(!p.refreshMs||!p.entity.length())return;
+  for(const auto& newer:s_pending)
+    if(newer.entity==p.entity&&int32_t(newer.id-p.id)>0)return;
+  cancelEntityRefresh(p.entity);
+  if(s_entityRefreshes.size()<16)s_entityRefreshes.push_back({p.entity,millis()+p.refreshMs});
+}
 bool s_everConnected = false;
 
 // --- History store and worker handle, guarded by s_lock ---
@@ -249,7 +553,13 @@ void setLink(HaLink l, const String& err = String()) {
   if (s_link != l || (err.length() && err != s_error)) s_version++;
   const bool connected = l == HA_CONNECTED && s_link != l;
   historyLive(time(nullptr));
+  if(s_link!=l)s_linkChangedAt=millis();
   s_link = l;
+  if(connected)for(auto& entry:s_store)if(!entry.received)entry.requestedAt=millis();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(l!=HA_CONNECTED)for(size_t i=0;i<s_attributeCount;++i){attributeClear(s_attributes[i]);s_attributes[i].projected=false;s_attributes[i].received=false;}
+  if(connected)for(size_t i=0;i<s_attributeCount;++i)s_attributes[i].requestedAt=millis();
+#endif
   if (connected) for (History* h : s_history) { h->due = 0; h->request++; }
   if (l != HA_CONNECTED)
     for (History* h : s_history) h->data.live = h->tail.live = NAN;
@@ -473,8 +783,27 @@ HaRawHook rawHook(const char* id) {
   return s_rawHook;
 }
 
+// Trace only relevant climate transitions, not the HA token or unrelated
+// state payloads. Compare initial and diff events against service results.
+void traceClimateState(const char* id,const HaEntity& e,const char* kind) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(!strncmp(id,"climate.",8))
+    debugSerial.printf("HA climate state t=%lu entity=%s event=%s version=%lu mode=%s target=%.4g current=%.4g action=%s\n",
+      (unsigned long)millis(),id,kind,(unsigned long)e.version,e.state.c_str(),
+      (double)e.target,(double)e.current,e.hvacAction.c_str());
+#else
+  (void)id;(void)e;(void)kind;
+#endif
+}
+
 // subscribe_entities event: "a" = full states, "c" = diffs, "r" = removed.
 void applyEvent(JsonObjectConst ev) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  // Host callback only; never call module text from the HA worker.
+  for(JsonPairConst kv:ev["a"].as<JsonObjectConst>()) nativeHaRawEvent(kv.key().c_str(),kv.value().as<JsonObjectConst>(),true);
+  for(JsonPairConst kv:ev["c"].as<JsonObjectConst>()) nativeHaRawEvent(kv.key().c_str(),kv.value().as<JsonObjectConst>(),false);
+  for(JsonVariantConst r:ev["r"].as<JsonArrayConst>()) nativeHaRawEvent(r|"",JsonObjectConst(),true);
+#endif
   for (JsonPairConst kv : ev["a"].as<JsonObjectConst>())
     if (HaRawHook h = rawHook(kv.key().c_str())) h(kv.key().c_str(), kv.value().as<JsonObjectConst>(), true);
   for (JsonPairConst kv : ev["c"].as<JsonObjectConst>())
@@ -486,6 +815,7 @@ void applyEvent(JsonObjectConst ev) {
   for (JsonPairConst kv : ev["a"].as<JsonObjectConst>()) {
     Entry* en = findEntry(kv.key().c_str());
     if (!en) continue;
+    en->received=true;
     HaEntity& e = en->e;
     e.known = true;
     e.state = (const char*)(kv.value()["s"] | "");
@@ -509,14 +839,20 @@ void applyEvent(JsonObjectConst ev) {
     e.numMin = e.numMax = e.numStep = NAN;
     clearClimate(e);
     clearWeather(e);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    newsUpdate(kv.key().c_str(),kv.value()["a"].as<JsonObjectConst>(),true);
+    attributeUpdate(kv.key().c_str(),kv.value()["a"].as<JsonObjectConst>(),true);
+#endif
     entityFromAttrs(e, kv.value()["a"].as<JsonObjectConst>(),
                     !strncmp(kv.key().c_str(), "weather.", 8));
     e.version++;
+    traceClimateState(kv.key().c_str(),e,"initial");
     changed = true;
   }
   for (JsonPairConst kv : ev["c"].as<JsonObjectConst>()) {
     Entry* en = findEntry(kv.key().c_str());
     if (!en) continue;
+    en->received=true;
     HaEntity& e = en->e;
     const bool media = !strncmp(kv.key().c_str(), "media_player.", 13);
     const String previousState = media ? e.state : String();
@@ -533,11 +869,19 @@ void applyEvent(JsonObjectConst ev) {
     JsonObjectConst plus = kv.value()["+"];
     if (!plus.isNull()) {
       if (plus["s"].is<const char*>()) e.state = (const char*)plus["s"];
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      newsUpdate(kv.key().c_str(),plus["a"].as<JsonObjectConst>(),false);
+      attributeUpdate(kv.key().c_str(),plus["a"].as<JsonObjectConst>(),false);
+#endif
       entityFromAttrs(e, plus["a"].as<JsonObjectConst>(),
                       !strncmp(kv.key().c_str(), "weather.", 8));
     }
     for (JsonVariantConst k : kv.value()["-"]["a"].as<JsonArrayConst>()) {
       const char* key = k | "";
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      if(!strcmp(key,"entries"))newsClear(kv.key().c_str());
+      attributeRemove(kv.key().c_str(),key);
+#endif
       if (!strcmp(key, "brightness")) e.brightness = -1;
       else if (!strcmp(key, "rgb_color")) e.rgb = -1;
       else if (!strcmp(key, "supported_color_modes")) e.lightSupportsColor = e.lightSupportsWarmth = false;
@@ -596,12 +940,19 @@ void applyEvent(JsonObjectConst ev) {
       if (!e.mediaPositionAt) e.mediaPositionAt = 1;
     }
     e.version++;
+    if(!plus["s"].isNull()||!plus["a"]["temperature"].isNull()||
+       !plus["a"]["current_temperature"].isNull()||!plus["a"]["hvac_action"].isNull()||
+       !kv.value()["-"]["a"].isNull())
+      traceClimateState(kv.key().c_str(),e,"diff");
     changed = true;
   }
   for (JsonVariantConst r : ev["r"].as<JsonArrayConst>()) {
     Entry* en = findEntry(r | "");
     if (!en) continue;
-    en->e.known = false;
+    en->received=true;en->e.known = false;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    newsClear(r|"");attributeRemove(r|"");
+#endif
     en->e.version++;
     changed = true;
   }
@@ -621,12 +972,16 @@ void finishCall(uint32_t tracking, const String& entity, bool ok) {
 }
 
 void failPending(const String& message) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  forecastReset();
+#endif
   Lock g;
   for (const Pending& p : s_pending) {
     finishCall(p.tracking, p.entity, false);
     s_failures.push_back({p.entity, message});
   }
   s_pending.clear();
+  s_entityRefreshes.clear();
   for (const Call& c : s_calls) {
     finishCall(c.tracking, c.target, false);
     s_failures.push_back({c.target, message});
@@ -638,9 +993,13 @@ void regFinish(bool ok, const char* err);
 void regReply(bool ok, JsonDocument& doc);
 void regStep();
 
+size_t s_lastFrameBytes=0;
 void handleText(const uint8_t* payload, size_t len) {
+  s_lastFrameBytes=len;
+  if(len>=8192)debugSerial.printf("HA: received large frame bytes=%u\n",(unsigned)len);
   JsonDocument doc(psram());
-  if (deserializeJson(doc, payload, len)) return;
+  auto error=deserializeJson(doc, payload, len);
+  if(error){debugSerial.printf("HA: frame parse error bytes=%u: %s\n",(unsigned)len,error.c_str());return;}
   const char* type = doc["type"] | "";
   if (!strcmp(type, "auth_required")) {
     String token;
@@ -660,7 +1019,10 @@ void handleText(const uint8_t* payload, size_t len) {
     }
     s_everConnected = true;
     s_subscribedGen = 0;  // subscribe from scratch on every connection
-    s_subIds.clear();
+    s_fullSubs.clear();s_mediaRegistryQueried.clear();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    s_attributeSubs.clear();s_projectionRequests.clear();
+#endif
     setLink(HA_CONNECTED);
     debugSerial.printf("HA: connected, Home Assistant %s\n", (const char*)(doc["ha_version"] | "?"));
   } else if (!strcmp(type, "auth_invalid")) {
@@ -668,10 +1030,16 @@ void handleText(const uint8_t* payload, size_t len) {
     debugSerial.println("HA: authentication failed, waiting for new settings");
     s_ws.disconnect();
   } else if (!strcmp(type, "event")) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    if(attributeProjectionEvent(doc["id"]|0u,doc["event"].as<JsonObjectConst>()))return;
+#endif
     applyEvent(doc["event"].as<JsonObjectConst>());
   } else if (!strcmp(type, "result")) {
     const uint32_t id = doc["id"] | 0;
     const bool ok = doc["success"] | false;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    if(forecastIsReply(id)){forecastReply(id,ok,doc);return;}
+#endif
     if (s_reg && s_reg->waitId == id) {
       regReply(ok, doc);
       return;
@@ -696,12 +1064,20 @@ void handleText(const uint8_t* payload, size_t len) {
     }
     for (size_t i = 0; i < s_pending.size(); i++) {
       if (s_pending[i].id != id) continue;
+      if(s_pending[i].climateTrace)
+        debugSerial.printf("HA climate result t=%lu id=%u entity=%s ok=%d elapsed=%lu ms context=%s\n",
+          (unsigned long)millis(),(unsigned)id,s_pending[i].entity.c_str(),ok?1:0,
+          (unsigned long)(millis()-s_pending[i].sentAt),(const char*)(doc["result"]["context"]["id"]|"-"));
+      if(s_pending[i].native)
+        debugSerial.printf("HA native result id=%u entity=%s ok=%d%s%s\n",(unsigned)id,
+          s_pending[i].entity.c_str(),ok?1:0,ok?"":" error=",ok?"":(const char*)(doc["error"]["message"]|"service call failed"));
       {
         Lock g;
         finishCall(s_pending[i].tracking, s_pending[i].entity, ok);
         if (!ok)
           s_failures.push_back({s_pending[i].entity, (const char*)(doc["error"]["message"] | "service call failed")});
       }
+      if(ok)scheduleEntityRefresh(s_pending[i]);
       s_pending.erase(s_pending.begin() + i);
       return;
     }
@@ -716,6 +1092,7 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       setLink(HA_AUTHENTICATING);
       break;
     case WStype_DISCONNECTED: {
+      debugSerial.printf("HA: websocket disconnected last_frame=%u bytes free_internal=%u free_psram=%u\n",(unsigned)s_lastFrameBytes,(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),(unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
       HaLink l;
       {
         Lock g;
@@ -724,13 +1101,18 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       if (l != HA_AUTH_FAILED) setLink(s_everConnected ? HA_CONNECTING : HA_UNREACHABLE,
                                        s_everConnected ? String() : String("no answer from Home Assistant"));
       s_subscribedGen = 0;
-      s_subIds.clear();
+      s_fullSubs.clear();s_mediaRegistryQueried.clear();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      s_attributeSubs.clear();s_projectionRequests.clear();
+#endif
       s_mediaRegistryIds.clear();
       if (s_reg) regFinish(false, "connection to Home Assistant lost");
       // Never replay an uncertain call after a reconnect: report it instead.
       failPending("connection to Home Assistant lost");
       break;
     }
+    case WStype_ERROR:
+      debugSerial.printf("HA: websocket error bytes=%u\n",(unsigned)length);break;
     case WStype_TEXT:
       handleText(payload, length);
       break;
@@ -740,6 +1122,12 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
 }
 
 uint32_t subscribeEntities(const char* const* ids, size_t count) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  {Lock g;for(size_t i=0;i<count;++i)
+    if(std::find(s_projectionOnly.begin(),s_projectionOnly.end(),String(ids[i]))!=s_projectionOnly.end()){
+      debugSerial.printf("HA: blocked full subscription to projected sensor %s\n",ids[i]);return 0;
+    }}
+#endif
   JsonDocument d(psram());
   const uint32_t id = s_nextId++;
   d["id"] = id;
@@ -748,6 +1136,7 @@ uint32_t subscribeEntities(const char* const* ids, size_t count) {
   for (size_t i = 0; i < count; ++i) batch.add(ids[i]);
   // A missing entity_ids filter subscribes to every entity on the server.
   if (d.overflowed() || batch.size() != count || !count) return 0;
+  for(size_t i=0;i<count;++i)debugSerial.printf("HA: full subscription id=%u entity=%s\n",(unsigned)id,ids[i]);
   return sendJson(d) ? id : 0;
 }
 
@@ -782,7 +1171,10 @@ void refreshWeather(uint32_t now) {
 }
 
 void resubscribe() {
-  std::vector<String> wanted;
+  std::vector<String> wanted, projected, projectionOnly;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  std::vector<HaAttributeRequest> projections;
+#endif
   RawId* raw = nullptr;
   size_t rawCount = 0;
   uint32_t gen;
@@ -794,24 +1186,102 @@ void resubscribe() {
       memcpy(raw, s_raw, s_rawCount * sizeof(RawId));
       rawCount = s_rawCount;
     }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    projectionOnly=s_projectionOnly;
+    for(size_t i=0;i<s_nativeRawCount;++i) wanted.emplace_back(s_nativeRaw[i].id);
+    for(size_t i=0;i<s_attributeCount;++i){
+      projections.push_back(s_attributes[i].request);
+      String entity=s_attributes[i].request.entity;
+      if(std::find(projected.begin(),projected.end(),entity)==projected.end())projected.push_back(entity);
+      if(s_attributes[i].request.array&&entity.startsWith("sensor.")&&std::find(projectionOnly.begin(),projectionOnly.end(),entity)==projectionOnly.end())projectionOnly.push_back(entity);
+    }
+    std::sort(wanted.begin(),wanted.end());
+    wanted.erase(std::unique(wanted.begin(),wanted.end()),wanted.end());
+#endif
     gen = s_wantedGen;
   }
-  std::vector<const char*> ids;
-  ids.reserve(wanted.size() + rawCount);
-  for (const String& id : wanted) ids.push_back(id.c_str());
-  for (size_t i = 0; i < rawCount; i++)
-    if (!std::binary_search(wanted.begin(), wanted.end(), String(raw[i].id))) ids.push_back(raw[i].id);
-  for (uint32_t sub : s_subIds) unsubscribeEntities(sub);
-  s_subIds.clear();
-  for (size_t i = 0; i < ids.size(); i += SUB_BATCH) {
-    const uint32_t sub = subscribeEntities(ids.data() + i, std::min(SUB_BATCH, ids.size() - i));
-    if (sub) s_subIds.push_back(sub);
+  std::vector<String> normal, isolated;
+  for(const String& entity:wanted){
+    if(std::find(projectionOnly.begin(),projectionOnly.end(),entity)!=projectionOnly.end())continue;
+    if(std::find(projected.begin(),projected.end(),entity)!=projected.end())isolated.push_back(entity);
+    else normal.push_back(entity);
+  }
+  for(const String& entity:projected)
+    if(std::find(projectionOnly.begin(),projectionOnly.end(),entity)==projectionOnly.end()&&
+       std::find(isolated.begin(),isolated.end(),entity)==isolated.end())isolated.push_back(entity);
+  for(size_t i=0;i<rawCount;++i){
+    String entity(raw[i].id);
+    if(std::find(projectionOnly.begin(),projectionOnly.end(),entity)==projectionOnly.end()&&
+       std::find(isolated.begin(),isolated.end(),entity)==isolated.end()&&
+       std::find(normal.begin(),normal.end(),entity)==normal.end())normal.push_back(entity);
   }
   heap_caps_free(raw);
+  // Retain complete unchanged batches. Only tear down a batch if an entity
+  // was removed or needs isolation; never retain a full projected sensor.
+  unsigned kept=0,removed=0,added=0;
+  auto contains=[](const std::vector<String>& v,const String& id){return std::find(v.begin(),v.end(),id)!=v.end();};
+  for(size_t i=0;i<s_fullSubs.size();){
+    const auto& sub=s_fullSubs[i];
+    bool keep=!sub.entities.empty();
+    for(const auto& id:sub.entities)
+      if(!contains(normal,id)&&!(sub.entities.size()==1&&contains(isolated,id)))keep=false;
+    if(keep){++kept;++i;continue;}
+    if(!unsubscribeEntities(sub.id)){s_ws.disconnect();return;}
+    s_fullSubs.erase(s_fullSubs.begin()+i);++removed;
+  }
+  auto covered=[&](const String& id){
+    for(const auto& sub:s_fullSubs)if(contains(sub.entities,id))return true;
+    return false;
+  };
+  auto addBatch=[&](std::vector<String> batch){
+    const char* ptrs[SUB_BATCH];
+    for(size_t i=0;i<batch.size();++i)ptrs[i]=batch[i].c_str();
+    const uint32_t sub=subscribeEntities(ptrs,batch.size());
+    if(!sub)return false;
+    s_fullSubs.push_back({sub,std::move(batch)});++added;return true;
+  };
+  for(const String& id:isolated)if(!covered(id)&&!addBatch({id})){s_ws.disconnect();return;}
+  std::vector<String> batch;
+  for(const String& id:normal)if(!covered(id)){
+    batch.push_back(id);
+    if(batch.size()==SUB_BATCH){if(!addBatch(std::move(batch))){s_ws.disconnect();return;}batch.clear();}
+  }
+  if(!batch.empty()&&!addBatch(std::move(batch))){s_ws.disconnect();return;}
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  // Match pages by request identity, not the request's position in the
+  // snapshot. Existing templates keep their subscription IDs and data.
+  for(size_t i=0;i<s_attributeSubs.size();){
+    auto& sub=s_attributeSubs[i];
+    auto found=projections.end();
+    if(sub.index<s_projectionRequests.size())found=std::find(projections.begin(),projections.end(),s_projectionRequests[sub.index]);
+    if(found==projections.end()){
+      if(!unsubscribeEntities(sub.id)){s_ws.disconnect();return;}
+      s_attributeSubs.erase(s_attributeSubs.begin()+i);continue;
+    }
+    sub.index=uint16_t(found-projections.begin());++i;
+  }
+  s_projectionRequests=std::move(projections);
+  for(size_t i=0;i<s_projectionRequests.size();++i){
+    const auto& request=s_projectionRequests[i];
+    const unsigned step=attributePageSize(request),limit=request.array?ATTRIBUTE_ROWS:1u;
+    for(unsigned offset=0;offset<limit;offset+=step){
+      const auto existing=std::find_if(s_attributeSubs.begin(),s_attributeSubs.end(),[&](const AttributeSubscription& sub){return sub.index==i&&sub.offset==offset;});
+      if(existing!=s_attributeSubs.end())continue;
+      JsonDocument d(psram());const uint32_t id=s_nextId++;
+      d["id"]=id;d["type"]="render_template";d["template"]=attributeTemplate(request,offset);
+      if(d.overflowed()||!sendJson(d)){debugSerial.println("HA: projection subscribe failed");s_ws.disconnect();return;}
+      s_attributeSubs.push_back({id,(uint16_t)offset,(uint16_t)i});
+    }
+  }
+  debugSerial.printf("HA: subscriptions kept=%u removed=%u added=%u projected_sensors=%u template_pages=%u\n",kept,removed,added,(unsigned)projectionOnly.size(),(unsigned)s_attributeSubs.size());
+#endif
   // Identify integrations for watched media entities only, in small batches.
   // Registry access may be denied: normal media controls remain available.
   std::vector<String> mediaIds;
-  for (const String& id : wanted) if (id.startsWith("media_player.")) mediaIds.push_back(id);
+  // Requery only newly watched media players; removed IDs can be queried if
+  // they are later added again.
+  s_mediaRegistryQueried.erase(std::remove_if(s_mediaRegistryQueried.begin(),s_mediaRegistryQueried.end(),[&](const String& id){return !contains(wanted,id);}),s_mediaRegistryQueried.end());
+  for (const String& id : wanted) if (id.startsWith("media_player.")&&!contains(s_mediaRegistryQueried,id)) mediaIds.push_back(id);
   for (size_t i=0; i<mediaIds.size(); i+=REG_BATCH) {
     JsonDocument d(psram());
     const uint32_t id=s_nextId++;
@@ -819,8 +1289,10 @@ void resubscribe() {
     d["type"]="config/entity_registry/get_entries";
     JsonArray batch=d["entity_ids"].to<JsonArray>();
     for (size_t k=i;k<std::min(i+REG_BATCH,mediaIds.size());++k) batch.add(mediaIds[k]);
-    s_mediaRegistryIds.push_back(id);
-    sendJson(d);
+    if(!d.overflowed()&&sendJson(d)){
+      s_mediaRegistryIds.push_back(id);
+      for(size_t k=i;k<std::min(i+REG_BATCH,mediaIds.size());++k)s_mediaRegistryQueried.push_back(mediaIds[k]);
+    }
   }
   s_subscribedGen = gen;
   s_lastWeatherRefresh = millis();
@@ -832,8 +1304,20 @@ void sendQueuedCalls() {
     {
       Lock g;
       if (s_link != HA_CONNECTED || s_calls.empty()) return;
-      c = s_calls.front();
-      s_calls.pop_front();
+      // A delayed call must not block unrelated entities, but never let
+      // a later command overtake an earlier command to the same target.
+      auto ready=s_calls.end();
+      const uint32_t now=millis();
+      for(auto it=s_calls.begin();it!=s_calls.end();++it){
+        if(it->deferred&&int32_t(now-it->due)<0)continue;
+        bool blocked=false;
+        for(auto earlier=s_calls.begin();earlier!=it;++earlier)
+          if(earlier->target==it->target||!earlier->target.length()||!it->target.length()){blocked=true;break;}
+        if(!blocked){ready=it;break;}
+      }
+      if(ready==s_calls.end())return;
+      c=std::move(*ready);
+      s_calls.erase(ready);
     }
     JsonDocument d(psram());
     const uint32_t id = s_nextId++;
@@ -846,20 +1330,67 @@ void sendQueuedCalls() {
       JsonDocument data(psram());
       if (!deserializeJson(data, c.data)) d["service_data"] = data.as<JsonObjectConst>();
     }
-    s_pending.push_back({id, c.target, c.tracking});
-    sendJson(d);
+    if(c.native)debugSerial.printf("HA native send id=%u %s.%s entity=%s%s%s\n",
+      (unsigned)id,c.domain.c_str(),c.service.c_str(),c.target.c_str(),
+      c.domain=="climate"?" data=":"",c.domain=="climate"?c.data.c_str():"");
+    bool climateTrace=false;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    climateTrace=c.domain=="climate";
+    if(climateTrace){
+      String wire;
+      serializeJson(d,wire);
+      debugSerial.printf("HA climate wire t=%lu source=%s %s\n",
+        (unsigned long)millis(),c.native?"extension":"legacy",wire.c_str());
+    }
+#endif
+    const uint32_t sentAt=millis();
+    cancelEntityRefresh(c.target);
+    // A newer command supersedes refresh requests from older in-flight calls.
+    for(auto& older:s_pending)if(older.entity==c.target)older.refreshMs=0;
+    if(sendJson(d))s_pending.push_back({id,c.target,c.tracking,c.native,climateTrace,sentAt,c.refreshMs});
+    else {
+      if(c.native)debugSerial.printf("HA native send failed id=%u\n",(unsigned)id);
+      Lock g;finishCall(c.tracking,c.target,false);
+      s_failures.push_back({c.target,"Home Assistant send failed"});
+    }
+  }
+}
+
+// Request at most one delayed refresh per target, after successful service
+// acknowledgement. No periodic polling, retries or module callbacks.
+void sendDueEntityRefreshes() {
+  const uint32_t now=millis();
+  for(size_t i=0;i<s_entityRefreshes.size();){
+    if(int32_t(now-s_entityRefreshes[i].due)<0){++i;continue;}
+    const String entity=s_entityRefreshes[i].entity;
+    s_entityRefreshes.erase(s_entityRefreshes.begin()+i);
+    bool busy=false;
+    {
+      Lock g;
+      if(s_link!=HA_CONNECTED)return;
+      for(const auto& c:s_calls)if(c.target==entity||!c.target.length()){busy=true;break;}
+    }
+    if(busy)continue;
+    for(const auto& p:s_pending)if(p.entity==entity){busy=true;break;}
+    if(busy)continue;
+    JsonDocument d(psram());
+    const uint32_t id=s_nextId++;
+    d["id"]=id;d["type"]="call_service";d["domain"]="homeassistant";
+    d["service"]="update_entity";d["target"]["entity_id"]=entity;
+    debugSerial.printf("HA native refresh id=%u entity=%s\n",(unsigned)id,entity.c_str());
+    if(sendJson(d))s_pending.push_back({id,entity,0,true,false,now,0});
+    else debugSerial.printf("HA native refresh send failed id=%u\n",(unsigned)id);
   }
 }
 
 void haTask(void*) {
   for (;;) {
     uint32_t credGen;
-    String url, token;
+    bool configured;
     {
       Lock g;
       credGen = s_credGen;
-      url = s_url;
-      token = s_token;
+      configured = s_url.length() && s_token.length();
     }
     if (credGen != s_appliedCredGen) {
       s_appliedCredGen = credGen;
@@ -874,7 +1405,7 @@ void haTask(void*) {
         s_error = "";
       }
     }
-    if (!url.length() || !token.length()) {
+    if (!configured) {
       setLink(HA_NOT_CONFIGURED);
       vTaskDelay(pdMS_TO_TICKS(250));
       continue;
@@ -894,7 +1425,14 @@ void haTask(void*) {
       continue;
     }
     if (!s_started) {
-      String host, err;
+      String url, host, err;
+      {
+        Lock g;
+        // The URL is needed only when opening a connection. Authentication
+        // reads the token separately in the auth_required handler.
+        if (credGen != s_credGen) continue;
+        url = s_url;
+      }
       uint16_t port;
       if (!parseUrl(url, host, port, err)) {
         setLink(HA_UNREACHABLE, err);
@@ -924,8 +1462,12 @@ void haTask(void*) {
       }
       if (s_subscribedGen != wantedGen) resubscribe();
       sendQueuedCalls();
+      sendDueEntityRefreshes();
       regStep();
       refreshWeather(millis());
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      forecastStep();
+#endif
     }
     vTaskDelay(pdMS_TO_TICKS(5));
   }
@@ -1008,23 +1550,27 @@ String haServerVersion() {
   return s_haVersion;
 }
 
-static void refreshWantedEntities() {
+static void refreshWantedEntitiesLocked() {
   std::vector<String> sorted = s_dashboardWanted;
   sorted.insert(sorted.end(), s_audioWanted.begin(), s_audioWanted.end());
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  sorted.insert(sorted.end(), s_moduleWanted.begin(), s_moduleWanted.end());
+#endif
   std::sort(sorted.begin(), sorted.end());
   sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
-  Lock g;
   if (sorted == s_wanted) return;
   s_wanted = sorted;
   std::vector<Entry> next;
   for (const String& id : sorted) {
     Entry* old = findEntry(id.c_str());
-    next.push_back(old ? *old : Entry{id, HaEntity()});
+    next.push_back(old ? *old : Entry{id, HaEntity(),millis(),false});
   }
   s_store.swap(next);
   s_wantedGen++;
   s_version++;
 }
+
+static void refreshWantedEntities(){Lock g;refreshWantedEntitiesLocked();}
 
 void haSetEntities(const std::vector<String>& ids) {
   s_dashboardWanted = ids;
@@ -1035,6 +1581,14 @@ void haSetAudioEntities(const std::vector<String>& ids) {
   s_audioWanted = ids;
   refreshWantedEntities();
 }
+
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+void haSetModuleEntities(const std::vector<String>& ids) {
+  if (ids == s_moduleWanted) return;
+  s_moduleWanted = ids;
+  refreshWantedEntities();
+}
+#endif
 
 void haSetRawEntities(const char* const* ids, size_t count, HaRawHook hook) {
   RawId* next = count ? (RawId*)heap_caps_calloc(count, sizeof(RawId), MALLOC_CAP_SPIRAM) : nullptr;
@@ -1060,6 +1614,17 @@ void haSetRawEntities(const char* const* ids, size_t count, HaRawHook hook) {
   s_wantedGen++;
 }
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+bool haSetNativeRawEntities(const std::vector<String>& ids,bool force) {
+  RawId* next=ids.empty()?nullptr:static_cast<RawId*>(heap_caps_calloc(ids.size(),sizeof(RawId),MALLOC_CAP_SPIRAM));
+  if(!ids.empty()&&!next) return false;
+  for(size_t i=0;i<ids.size();++i) strlcpy(next[i].id,ids[i].c_str(),HA_RAW_ID);
+  Lock g;
+  heap_caps_free(s_nativeRaw);s_nativeRaw=next;s_nativeRawCount=ids.size();
+  ++s_wantedGen;
+  return true;
+}
+#endif
 bool haRegistryLookup(const String& tmpl, uint32_t tag, HaRegDone done) {
   if (!s_lock || !done) return false;
   Lock g;
@@ -1071,11 +1636,167 @@ bool haRegistryLookup(const String& tmpl, uint32_t tag, HaRegDone done) {
   return true;
 }
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+int haWeatherForecast(const String& entity,bool daily,unsigned index,HaForecastPoint& out){
+  if(!s_lock||!entity.startsWith("weather.")||entity.length()>=64||index>=FORECAST_POINTS)return -1;
+  Lock g;if(s_link!=HA_CONNECTED)return -1;
+  if(!s_forecasts){
+    s_forecasts=(ForecastSlot*)heap_caps_calloc(FORECAST_SLOTS,sizeof(ForecastSlot),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!s_forecasts)return -1;
+  }
+  uint32_t now=millis();ForecastSlot* slot=nullptr;ForecastSlot* victim=nullptr;
+  for(unsigned i=0;i<FORECAST_SLOTS;++i){
+    auto& f=s_forecasts[i];
+    if(entity==f.entity&&daily==f.daily){slot=&f;break;}
+    if(!f.id&&!f.requested&&(!victim||!f.entity[0]||now-f.lastUse>now-victim->lastUse))victim=&f;
+  }
+  if(!slot){
+    if(!victim)return 0;slot=victim;memset(slot,0,sizeof(*slot));
+    strlcpy(slot->entity,entity.c_str(),sizeof(slot->entity));slot->daily=daily;slot->requested=true;
+  }
+  slot->lastUse=now;
+  if(!slot->requested&&!slot->id&&
+    ((slot->failed&&now-slot->attempt>=FORECAST_RETRY)||(!slot->failed&&slot->valid&&now-slot->updated>=FORECAST_TTL)||(!slot->failed&&!slot->valid&&now-slot->attempt>=FORECAST_RETRY)))slot->requested=true;
+  if(!slot->valid)return slot->requested||slot->id?0:slot->failed?-1:0;
+  if(index>=slot->count)return -2;
+  out=slot->points[index];
+  // Convert hourly timestamps to device local time, preserving daily calendar dates.
+  if(!daily){time_t stamp;tm local{};if(historyEpoch(out.datetime,stamp)&&localtime_r(&stamp,&local))
+    strftime(out.datetime,sizeof(out.datetime),"%Y-%m-%dT%H:%M:%S",&local);}
+  return 1;
+}
+#endif
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+void haSetModuleSubscriptions(const std::vector<String>& ids,const std::vector<HaAttributeRequest>& requests,const std::vector<String>& projectionOnly){
+  if(!s_lock)return;
+  Lock g;
+  // Publish the watched entities and projection policy together. Never expose
+  // an old watched sensor with its projection already removed, or vice versa.
+  if(s_projectionOnly!=projectionOnly){s_projectionOnly=projectionOnly;++s_wantedGen;}
+  const size_t n=std::min(requests.size(),size_t(HA_ATTRIBUTE_LIMIT));
+  bool same=n==s_attributeCount;
+  for(size_t i=0;same&&i<n;++i)same=s_attributes[i].request==requests[i];
+  if(!same){
+    auto* next=n?static_cast<AttributeSlot*>(heap_caps_calloc(n,sizeof(AttributeSlot),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)):nullptr;
+    if(n&&!next){
+      debugSerial.println("HA: projection cache allocation failed; full sensor subscriptions remain blocked");
+      // Keep no stale cache and fail closed, not a full sensor subscription.
+      for(size_t j=0;j<s_attributeCount;++j)attributeClear(s_attributes[j]);
+      heap_caps_free(s_attributes);s_attributes=nullptr;s_attributeCount=0;
+    }else{
+      for(size_t i=0;i<n;++i){
+        next[i].request=requests[i];next[i].requestedAt=millis();
+        for(size_t j=0;j<s_attributeCount;++j)if(s_attributes[j].request==requests[i]){
+          next[i]=s_attributes[j];memset(s_attributes[j].values,0,sizeof(s_attributes[j].values));break;
+        }
+      }
+      for(size_t j=0;j<s_attributeCount;++j)attributeClear(s_attributes[j]);
+      heap_caps_free(s_attributes);s_attributes=next;s_attributeCount=n;
+    }
+    ++s_wantedGen;
+  }
+  if(ids!=s_moduleWanted){s_moduleWanted=ids;refreshWantedEntitiesLocked();}
+}
+void haAttributeStatus(const HaAttributeRequest& request,JsonObject out){
+  if(!s_lock){out["status"]="HA not initialized";return;}
+  Lock g;
+  Entry* en=findEntry(request.entity);
+  out["entity"]=String(request.entity);out["attribute"]=String(request.attribute);out["member"]=String(request.member);
+  out["connected"]=s_link==HA_CONNECTED;
+  out["entity_known"]=en&&en->e.known;
+  if(en&&en->e.known)out["state"]=en->e.state;
+  for(size_t i=0;i<s_attributeCount;++i){
+    const auto& slot=s_attributes[i];if(!(slot.request==request))continue;
+    out["registered"]=true;out["received"]=slot.valid;out["rows"]=slot.count;
+    out["source"]=slot.projected?"template":"entity";
+    unsigned present=0;for(unsigned j=0;j<slot.count;++j)if(slot.values[j])++present;
+    out["values_present"]=present;out["page_mask"]=slot.pages;out["text_limit"]=slot.request.textLimit;return;
+  }
+  out["registered"]=false;out["received"]=false;
+}
+int haReadAttribute(const HaAttributeRequest& request,unsigned index,char* out,size_t cap,unsigned& count,unsigned offset,unsigned* total){
+  count=0;if(total)*total=0;if(!out||!cap)return -1;out[0]=0;
+  Lock g;
+  Entry* en=findEntry(request.entity);
+  // 0 means pending initial data, not a failed/missing attribute. Bound the
+  // loading state so an unreachable HA server cannot leave it spinning forever.
+  constexpr uint32_t INITIAL_DATA_MS=20000;
+  if(s_link!=HA_CONNECTED){
+    const bool connecting=s_link==HA_WAITING_WIFI||s_link==HA_CONNECTING||s_link==HA_AUTHENTICATING;
+    if(connecting&&millis()<INITIAL_DATA_MS)return 0;
+    return -1;
+  }
+  for(size_t i=0;i<s_attributeCount;++i){
+    const auto& slot=s_attributes[i];if(!(slot.request==request))continue;
+    const bool pending=millis()-slot.requestedAt<INITIAL_DATA_MS;
+    if(!slot.received)return pending?0:-1;
+    if(!en||!en->e.known||en->e.state=="unknown"||en->e.state=="unavailable"||!slot.valid)return -1;
+    count=slot.count;if(index>=count)return -2;
+    if(slot.projected&&!(slot.pages&(1u<<(index/attributePageSize(request)))))return pending?0:-1;
+    if(!slot.values[index])return -1;
+    const size_t bytes=strlen(slot.values[index]);if(total)*total=bytes;
+    if(offset>bytes||(offset<bytes&&((unsigned char)slot.values[index][offset]&0xc0)==0x80))return -1;
+    newsText(out,cap,slot.values[index]+offset);return 1;
+  }
+  return -1;
+}
+int haNewsEntry(const String& id,unsigned index,HaNewsPoint& out,unsigned& count){
+  Lock g;count=0;out={};
+  Entry* en=findEntry(id.c_str());
+  if(s_link!=HA_CONNECTED||!en||!en->e.known||en->e.state=="unknown"||en->e.state=="unavailable")return -1;
+  auto* slot=newsFind(id.c_str());if(!slot)return -1;
+  slot->used=millis();count=slot->count;
+  if(index>=count)return -2;
+  out=slot->points[index];return 1;
+}
+#endif
+bool haNativeStatePending(const String& id) {
+  if(!s_lock)return false;
+  Lock g;
+  constexpr uint32_t WAIT_MS=20000;
+  const uint32_t now=millis();
+  if(s_link!=HA_CONNECTED){
+    const bool connecting=s_link==HA_WAITING_WIFI||s_link==HA_CONNECTING||s_link==HA_AUTHENTICATING;
+    return connecting&&now-s_linkChangedAt<WAIT_MS;
+  }
+  const Entry* entry=findEntry(id.c_str());
+  return entry&&!entry->received&&now-entry->requestedAt<WAIT_MS;
+}
 bool haGetEntity(const String& id, HaEntity& out) {
   Lock g;
   Entry* en = findEntry(id.c_str());
   if (!en) return false;
   out = en->e;
+  return true;
+}
+
+bool haEntityStateMatches(const String& id, const String& states) {
+  if (!s_lock) return false;
+  Lock g;
+  if (s_link != HA_CONNECTED) return false;
+  const Entry* en = findEntry(id.c_str());
+  if (!en || !en->e.known) return false;
+  const String& state = en->e.state;
+  if (!state.length() || state == "unknown" || state == "unavailable") return false;
+  const char* start = states.c_str();
+  while (*start) {
+    const char* end = strchr(start, ',');
+    const size_t len = end ? size_t(end - start) : strlen(start);
+    if (len == state.length() && !memcmp(start, state.c_str(), len)) return true;
+    if (!end) break;
+    start = end + 1;
+  }
+  return false;
+}
+
+bool haEntityRevision(const String& id,uint32_t& version) {
+  version=0;
+  if(!s_lock)return false;
+  Lock g;
+  if(s_link!=HA_CONNECTED)return false;
+  Entry* en=findEntry(id.c_str());
+  if(!en||!en->e.known)return false;
+  version=en->e.version;
   return true;
 }
 
@@ -1108,6 +1829,43 @@ static uint32_t queueService(const String& domain, const String& service, const 
 bool haCallService(const String& domain, const String& service, const String& target,
                    const String& dataJson) {
   return queueService(domain, service, target, dataJson, false) != 0;
+}
+
+bool haCallNativeService(const String& domain,const String& service,const String& target,
+                         const String& dataJson,uint16_t delayMs,const String& supersedeService,uint16_t refreshMs) {
+  if(!s_lock||delayMs>1000||(delayMs&&supersedeService.length())||
+     (refreshMs&&(refreshMs<5000||refreshMs>30000||!target.length())))return false;
+  Lock g;
+  if(s_link!=HA_CONNECTED)return false;
+  if(delayMs){
+    // Coalesce only within the most recent command for this entity.
+    // A mode change or other action is an ordering barrier.
+    for(auto it=s_calls.rbegin();it!=s_calls.rend();++it){
+      if(it->target!=target){if(!it->target.length())break;continue;}
+      if(it->native&&it->deferred&&it->domain==domain&&it->service==service){
+        it->data=dataJson;it->due=millis()+delayMs;it->refreshMs=refreshMs;return true;
+      }
+      break;
+    }
+  }
+  // The original UI discards an unsent temperature adjustment when the
+  // user explicitly chooses a new mode. Only supersede the latest matching
+  // deferred native call, never a command already sent or a different target.
+  auto superseded=s_calls.end();
+  if(supersedeService.length()){
+    for(auto it=s_calls.end();it!=s_calls.begin();){
+      --it;
+      if(!it->target.length())break;
+      if(it->target!=target)continue;
+      if(it->native&&it->deferred&&it->domain==domain&&it->service==supersedeService)
+        superseded=it;
+      break;
+    }
+  }
+  if(s_calls.size()>=MAX_QUEUED_CALLS&&superseded==s_calls.end())return false;
+  if(superseded!=s_calls.end())s_calls.erase(superseded);
+  s_calls.push_back({domain,service,target,dataJson,0,millis()+delayMs,true,delayMs!=0,refreshMs});
+  return true;
 }
 
 uint32_t haCallServiceTracked(const String& domain, const String& service, const String& target,
@@ -1978,7 +2736,7 @@ bool haRefreshSdEntityList(String& err) {
 }
 #endif
 
-static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length) {
+static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length, bool allowPng = false) {
   http.setConnectTimeout(3000);
   http.setTimeout(5000);
   constexpr size_t limit = 512 * 1024;
@@ -2000,8 +2758,10 @@ static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length) {
     else vTaskDelay(1);
   }
   http.end();
-  const bool ok = length >= 4 && (declared < 0 || length == (size_t)declared) &&
-    bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[length-2] == 0xFF && bytes[length-1] == 0xD9;
+  const bool jpeg = length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[length-2] == 0xFF && bytes[length-1] == 0xD9;
+  static const uint8_t pngSignature[] = {137,80,78,71,13,10,26,10};
+  const bool png = allowPng && length >= 24 && !memcmp(bytes,pngSignature,sizeof(pngSignature));
+  const bool ok = (declared < 0 || length == (size_t)declared) && (jpeg || png);
   if (!ok) { free(bytes); bytes = nullptr; length = 0; }
   return ok;
 }
@@ -2029,7 +2789,50 @@ bool haMediaArtwork(const String& url, uint8_t*& bytes, size_t& length) {
   } else if (url.startsWith("http://") || url.startsWith("https://")) {
     if (!http.begin(url)) return false;
   } else return false;
-  return readMediaJpeg(http, bytes, length);
+  return readMediaJpeg(http, bytes, length, true);
+}
+
+// Audio worker only. Restrict requests to the configured HA origin.
+bool haEndpoint(String& host,uint16_t& port,String& token,String& err) {
+  String url;
+  { Lock g; url=s_url; token=s_token; }
+  if (!token.length()) { err="Home Assistant is not configured"; return false; }
+  return parseUrl(url,host,port,err);
+}
+
+bool haDownloadAudio(const String& path, uint8_t*& bytes, size_t& length, String& err) {
+  bytes = nullptr; length = 0;
+  if (!(path.startsWith("/api/") || path.startsWith("/local/") || path.startsWith("/media/")) ||
+      path.indexOf('\r') >= 0 || path.indexOf('\n') >= 0 || path.indexOf('#') >= 0) {
+    err = "Expected a Home Assistant media path"; return false;
+  }
+  HTTPClient http;
+  String token;
+  if (!openHa(http, path.c_str(), token, err)) return false;
+  http.setConnectTimeout(3000);
+  http.setTimeout(5000);
+  const int code = http.GET();
+  const int size = http.getSize();
+  constexpr size_t limit = 4 * 1024 * 1024;
+  if (code != 200 || size <= 0 || size_t(size) > limit) {
+    err = "Media HTTP " + String(code) + " / size " + String(size); return false;
+  }
+  bytes = (uint8_t*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+  if (!bytes) { err = "Not enough memory for audio"; return false; }
+  auto* stream = http.getStreamPtr();
+  uint32_t last = millis(), start = last;
+  while (stream && length < size_t(size) && millis()-last < 5000 && millis()-start < 30000) {
+    int available = stream->available();
+    if (available > 0) {
+      int got = stream->read(bytes+length, min(size_t(available),size_t(size)-length));
+      if (got > 0) { length += got; last = millis(); }
+    } else if (!stream->connected()) break;
+    else vTaskDelay(1);
+  }
+  if (length != size_t(size)) {
+    heap_caps_free(bytes); bytes=nullptr; length=0; err="Incomplete audio response"; return false;
+  }
+  return true;
 }
 
 bool haRenderTemplate(const String& tmpl, String& out, String& err) {

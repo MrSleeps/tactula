@@ -421,12 +421,12 @@ void tactula_p4_scanout_timing(uint32_t *worst_gap_us, uint32_t *late_frames, ui
         dpi_source, "    dw_gdma_channel_enable_ctrl(chan, true);",
         """    dw_gdma_channel_enable_ctrl(chan, true);
 #if defined(TACTULA_P4_MANAGED_BACKLIGHT)
-    // Normal cadence with the dashboard's 80 MHz timing is about 16.7 ms.
+    // Normal cadence with the dashboard's 60 MHz timing is about 22.2 ms.
     if (tactula_previous_frame_us) {
         uint32_t gap_us = (uint32_t)(now - tactula_previous_frame_us);
         portENTER_CRITICAL_ISR(&tactula_scanout_mux);
         if (gap_us > tactula_worst_gap_us) tactula_worst_gap_us = gap_us;
-        if (gap_us >= 20000) {
+        if (gap_us >= 27000) {
             tactula_late_frames++;
             tactula_last_late_us = (uint32_t)now;
         }
@@ -437,6 +437,18 @@ void tactula_p4_scanout_timing(uint32_t *worst_gap_us, uint32_t *late_frames, ui
     )
     dpi_file.write_text(dpi_source, encoding="utf-8")
     print("[P4] Added DMA frame-boundary timing counters")
+
+# Upgrade existing PlatformIO worktrees too: the original timing marker
+# otherwise skips the patch above and leaves a 20 ms threshold in place.
+old_cadence = "// Normal cadence with the dashboard's 80 MHz timing is about 16.7 ms."
+new_cadence = "// Normal cadence with the dashboard's 60 MHz timing is about 22.2 ms."
+if old_cadence in dpi_source:
+    dpi_source = replace_once(dpi_source, old_cadence, new_cadence)
+    dpi_source = replace_once(dpi_source, "if (gap_us >= 20000) {", "if (gap_us >= 27000) {")
+    dpi_file.write_text(dpi_source, encoding="utf-8")
+    print("[P4] Updated late-frame threshold for 60 MHz DPI")
+elif new_cadence not in dpi_source or "if (gap_us >= 27000) {" not in dpi_source:
+    raise RuntimeError("P4 scanout timing: expected 60 MHz diagnostic threshold")
 
 # The display DMA stops at each frame boundary until its interrupt restarts
 # it. Give that interrupt precedence over level-1 work on the dashboard.

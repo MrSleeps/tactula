@@ -1,3 +1,7 @@
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#include "deck_extensions.h"
+#endif
 // TouchDeck - firmware entry point.
 // Boot: settings -> display (splash) -> WiFi (STA or AP setup) -> web/OTA
 // server -> Home Assistant-powered deck pages. No PC companion is needed.
@@ -97,11 +101,16 @@ void setup() {
 #if defined(BOARD_IS_JC8012P4A1C)
   p4Board::prepareBacklight();
 #endif
+  #if defined(BOARD_IS_WAVESHARE_7B)
+  Serial.setRxBufferSize(4096);
+  #endif
   Serial.begin(115200);
 #if defined(BOARD_IS_JC8012P4A1C)
+#if !defined(BOARD_IS_WAVESHARE_7B)
   usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
   usb.tx_buffer_size = 2048;
   if (usb_serial_jtag_driver_install(&usb) == ESP_OK) usb_serial_jtag_vfs_use_driver();
+#endif
   p4Board::begin();
 #endif
   debugLogBegin();
@@ -157,6 +166,9 @@ void setup() {
   initHaptic();
   audioInit();
   mqttBegin();
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  deck::modulesBegin();
+#endif
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   deck::officeBambuBegin();
 #endif
@@ -187,6 +199,9 @@ void setup() {
 }
 
 void loop() {
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+  static const uint32_t recoveryLoopStart = millis();
+#endif
   esp_task_wdt_reset();
   static uint32_t lastHeapLog = 0;
   if (debugLogActive() && millis() - lastHeapLog >= 60000) {
@@ -213,10 +228,17 @@ void loop() {
   // After the backlight: the LED reads the level the panel just settled on.
   ledTick();
   displayTick();
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  p4Trace::run(p4Trace::Stage::Extensions, [] { deck::modulesTick(); });
+#endif
 #if defined(BOARD_IS_JC8012P4A1C)
   // Only clear the persistent provisional flag after the web/application
   // loop has survived startup and at least one image was presented.
+#if defined(BOARD_IS_WAVESHARE_7B)
   if (millis() >= 60000) p4Board::confirmDmaBoot();
+#else
+  if (millis() - recoveryLoopStart >= 60000U) p4Board::confirmDmaBoot();
+#endif
   // The panel task presents the first dashboard frame asynchronously.
   if (sDeckHandoffPending && millis() - sDeckHandoff.atMs >= 250) {
     sDeckHandoffPending = false;
@@ -234,5 +256,25 @@ void loop() {
   }
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   p4Trace::run(p4Trace::Stage::PrinterService, [] { deck::officeBambuTick(); });
+#endif
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+  // A recovered device retries the optimised driver once, without a user
+  // pressing anything. Wait for a full minute of application-loop runtime
+  // and never interrupt a provisional image or an active update.
+  if (millis() - recoveryLoopStart >= 60000U &&
+      !sOtaBootValidationPending && getScreenState() == SCREEN_DECK &&
+      !webOtaBusy()
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+      && !deck::extensionBusy() && !deck::extensionTransitioning()
+#endif
+      ) {
+    const auto ota = firmwareUpdate::snapshot();
+    if (!ota.downloading && !ota.staged && !ota.remoteInstalling &&
+        p4Board::rearmDmaRecovery()) {
+      debugSerial.println("Deck: restarting once to restore live DMA automatically");
+      Serial.flush();
+      ESP.restart();
+    }
+  }
 #endif
 }

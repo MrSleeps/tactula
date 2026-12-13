@@ -1,5 +1,6 @@
 #include "audio.h"
 #include "deck_mqtt.h"
+#include "deck_ha.h"
 #include <vector>
 #include <algorithm>
 #include "deck_sd.h"
@@ -12,13 +13,28 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <math.h>
+#if defined(BOARD_IS_WAVESHARE_7B)
+#include "waveshare_audio/es8311.h"
+#include "debug_log.h"
+#endif
 
 namespace {
 
 // Vendor pincfg.h (DEMO_MP3): NS4168 has no MCLK.
+#if defined(BOARD_IS_WAVESHARE_7B)
+constexpr gpio_num_t PIN_BCLK = GPIO_NUM_12;
+constexpr gpio_num_t PIN_WS = GPIO_NUM_10;
+constexpr gpio_num_t PIN_DOUT = GPIO_NUM_9;
+constexpr gpio_num_t PIN_MCLK = GPIO_NUM_13;
+constexpr uint8_t PIN_AMP = 53;
+constexpr size_t OUTPUT_CHANNELS = 2;
+#else
 constexpr gpio_num_t PIN_BCLK = GPIO_NUM_42;
 constexpr gpio_num_t PIN_WS = GPIO_NUM_2;
 constexpr gpio_num_t PIN_DOUT = GPIO_NUM_41;
+constexpr gpio_num_t PIN_MCLK = I2S_GPIO_UNUSED;
+constexpr size_t OUTPUT_CHANNELS = 1;
+#endif
 
 constexpr uint32_t SYNTH_RATE = 22050;
 constexpr size_t CHUNK = 256;  // frames per i2s_channel_write
@@ -38,7 +54,7 @@ struct Clip {
   uint32_t rate;
 };
 
-enum ReqType : uint8_t { REQ_SOUND, REQ_TONE, REQ_WARM };
+enum ReqType : uint8_t { REQ_SOUND, REQ_TONE, REQ_WARM, REQ_HA, REQ_EXCL };
 
 struct Req {
   ReqType type;
@@ -48,6 +64,10 @@ struct Req {
   uint16_t hz, ms;
   uint32_t reqMs;
   char file[AUDIO_FILE_LEN];
+  char path[1024];
+  void (*fn)(void*);
+  void* arg;
+  bool preemptible;
 };
 
 struct CachedFile {
@@ -60,6 +80,8 @@ Req s_req;
 volatile bool s_has = false;
 volatile bool s_stop = false;
 volatile bool s_playing = false;
+volatile bool s_loading = false;
+bool s_exclusive = false, s_exclusiveStarted=false, s_wakeExclusive=false, s_wakeInterrupted=false, s_busy=false;
 volatile uint32_t s_fileGen = 0;
 TaskHandle_t s_task = nullptr;
 
@@ -99,6 +121,9 @@ bool IRAM_ATTR onSendOvf(i2s_chan_handle_t, i2s_event_data_t*, void*) {
 // ---- I2S channel ----
 
 void closeChannel() {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  digitalWrite(PIN_AMP, LOW);
+#endif
   if (!s_tx) return;
   i2s_channel_disable(s_tx);
   i2s_del_channel(s_tx);
@@ -107,7 +132,7 @@ void closeChannel() {
 }
 
 bool openChannel(uint32_t rate) {
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
   // P4 playback requires ES8311 codec setup on the board I2C bus.
   s_lastErr = ESP_ERR_NOT_SUPPORTED;
   return false;
@@ -115,6 +140,9 @@ bool openChannel(uint32_t rate) {
   esp_err_t err;
   if (s_tx && s_rate == rate) return true;
   if (s_tx) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+    closeChannel(); // codec clock coefficients must be updated too
+#else
     i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
     i2s_channel_disable(s_tx);
     err = i2s_channel_reconfig_std_clock(s_tx, &clk);
@@ -126,7 +154,11 @@ bool openChannel(uint32_t rate) {
     }
     s_rate = rate;
     return true;
+#endif
   }
+#if defined(BOARD_IS_WAVESHARE_7B)
+  digitalWrite(PIN_AMP, LOW);
+#endif
   const uint32_t before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   cc.dma_desc_num = 4;
@@ -141,9 +173,9 @@ bool openChannel(uint32_t rate) {
   // Mono on the S3 goes out on both slots, so the amp's L/R strap does not matter.
   i2s_std_config_t sc = {
     .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(rate),
-    .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
+    .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, OUTPUT_CHANNELS == 2 ? I2S_SLOT_MODE_STEREO : I2S_SLOT_MODE_MONO),
     .gpio_cfg = {
-      .mclk = I2S_GPIO_UNUSED,
+      .mclk = PIN_MCLK,
       .bclk = PIN_BCLK,
       .ws = PIN_WS,
       .dout = PIN_DOUT,
@@ -162,6 +194,25 @@ bool openChannel(uint32_t rate) {
     s_tx = nullptr;
     return false;
   }
+#if defined(BOARD_IS_WAVESHARE_7B)
+  es8311_handle_t codec = es8311_create(0, ES8311_ADDRESS_0);
+  if (!codec) err = ESP_ERR_NO_MEM;
+  else {
+    const es8311_clock_config_t clock = {false, false, true, int(rate * 256), int(rate)};
+    err = es8311_init(codec, &clock, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
+    if (err == ESP_OK) err = es8311_voice_volume_set(codec, 75, nullptr);
+    es8311_delete(codec);
+  }
+  if (err != ESP_OK) {
+    s_lastErr = err;
+    debugSerial.printf("Waveshare audio: codec init failed %s (rate %lu)\n", esp_err_to_name(err), (unsigned long)rate);
+    closeChannel();
+    return false;
+  }
+  digitalWrite(PIN_AMP, HIGH);
+  debugSerial.printf("Waveshare audio: ES8311 ready, %lu Hz stereo\n", (unsigned long)rate);
+#endif
+  s_lastErr = ESP_OK;
   s_rate = rate;
   s_opens = s_opens + 1;
   s_channelCost = before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -370,8 +421,51 @@ void flushFiles() {
 }
 
 // Clip for a request; owned = the caller frees it after playing.
+Clip* loadHaWav(const char* path, String& err) {
+  uint8_t* data=nullptr; size_t length=0;
+  if (!deck::haDownloadAudio(path,data,length,err)) return nullptr;
+  Clip* clip=nullptr;
+  uint16_t format=0, channels=0, bits=0;
+  uint32_t rate=0;
+  if (length>=12 && !memcmp(data,"RIFF",4) && !memcmp(data+8,"WAVE",4)) {
+    for (size_t pos=12; pos+8<=length;) {
+      const uint8_t* h=data+pos;
+      const uint32_t size=rd32(h+4);
+      pos+=8;
+      if (size>length-pos) break;
+      if (!memcmp(h,"fmt ",4) && size>=16) {
+        format=rd16(data+pos); channels=rd16(data+pos+2);
+        rate=rd32(data+pos+4); bits=rd16(data+pos+14);
+      } else if (!memcmp(h,"data",4)) {
+        if (format!=1 || bits!=16 || (channels!=1 && channels!=2) || rate<8000 || rate>48000) break;
+        const uint32_t frames=size/(2*channels);
+        if (!frames || frames>MAX_CLIP_FRAMES) break;
+        clip=newClip(frames,rate);
+        if (clip) for(uint32_t i=0;i<frames;i++) {
+          const uint8_t* sample=data+pos+i*channels*2;
+          const int16_t left=(int16_t)rd16(sample);
+          clip->pcm[i]=channels==1?left:(int16_t)(((int32_t)left+(int16_t)rd16(sample+2))/2);
+        }
+        break;
+      }
+      pos+=size+(size&1u);
+    }
+  }
+  heap_caps_free(data);
+  if (!clip) err="Expected 16-bit PCM WAV (8-48 kHz, mono/stereo)";
+  return clip;
+}
+
 Clip* clipFor(const Req& r, bool& owned) {
   owned = false;
+  if (r.type == REQ_HA) {
+    owned=true; String err;
+    Clip* c=loadHaWav(r.path,err);
+    portENTER_CRITICAL(&s_mux);
+    snprintf(s_fileErr,sizeof(s_fileErr),"%s",err.c_str());
+    portEXIT_CRITICAL(&s_mux);
+    return c;
+  }
   if (r.type == REQ_TONE) {
     owned = true;
     return renderTone(r.hz, r.ms);
@@ -419,10 +513,10 @@ void playClip(const Clip* c, uint16_t gain, uint32_t reqMs, int16_t* buf) {
     for (uint32_t i = 0; i < n; i++) {
       int32_t v = ((int32_t)c->pcm[pos + i] * gain) >> 12;
       if (cut) v = v * (int32_t)(n - i) / (int32_t)n;
-      buf[i] = (int16_t)v;
+      for (size_t ch = 0; ch < OUTPUT_CHANNELS; ++ch) buf[i * OUTPUT_CHANNELS + ch] = (int16_t)v;
     }
     size_t written = 0;
-    const esp_err_t err = i2s_channel_write(s_tx, buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
+    const esp_err_t err = i2s_channel_write(s_tx, buf, n * OUTPUT_CHANNELS * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
     if (err != ESP_OK) {
       s_writeErrors = s_writeErrors + 1;
       s_lastErr = err;
@@ -432,7 +526,8 @@ void playClip(const Clip* c, uint16_t gain, uint32_t reqMs, int16_t* buf) {
       s_latencyMs = millis() - reqMs;
       first = false;
     }
-    pos += written / sizeof(int16_t);
+    if (!written) { s_writeErrors = s_writeErrors + 1; break; }
+    pos += written / (OUTPUT_CHANNELS * sizeof(int16_t));
     if (cut) break;
   }
   s_playing = false;
@@ -443,6 +538,8 @@ bool takeReq(Req& r) {
   const bool has = s_has;
   if (has) {
     r = s_req;
+    s_busy=true;
+    if(r.type==REQ_EXCL)s_exclusiveStarted=true;
     s_stop = false;  // a stop after this point cancels this request, also while it loads
   }
   s_has = false;
@@ -451,13 +548,22 @@ bool takeReq(Req& r) {
 }
 
 void audioTask(void*) {
-  static int16_t buf[CHUNK];
+  static int16_t buf[CHUNK * OUTPUT_CHANNELS];
   for (;;) {
+    portENTER_CRITICAL(&s_mux);s_busy=false;portEXIT_CRITICAL(&s_mux);
     const uint32_t woke = ulTaskNotifyTake(pdTRUE, s_tx ? pdMS_TO_TICKS(IDLE_OFF_MS) : portMAX_DELAY);
     Req r;
     if (!takeReq(r)) {
       // Without BCLK the NS4168 powers down.
       if (!woke) closeChannel();
+      continue;
+    }
+    if (r.type == REQ_EXCL) {
+      closeChannel();
+      vTaskPrioritySet(nullptr, PRIO_PLAY);
+      r.fn(r.arg);
+      vTaskPrioritySet(nullptr, PRIO_WORK);
+      portENTER_CRITICAL(&s_mux); s_exclusive=false;s_exclusiveStarted=false;s_wakeExclusive=false;s_wakeInterrupted=false; portEXIT_CRITICAL(&s_mux);
       continue;
     }
     if (r.type == REQ_WARM) {
@@ -466,7 +572,9 @@ void audioTask(void*) {
       continue;
     }
     bool owned;
+    s_loading = true;
     Clip* c = clipFor(r, owned);
+    s_loading = false;
     if (!c) continue;
     vTaskPrioritySet(nullptr, PRIO_PLAY);
     playClip(c, r.gain, r.reqMs, buf);
@@ -478,7 +586,7 @@ void audioTask(void*) {
 bool startTask() {
   if (s_task) return true;
   // Internal stack: the LittleFS fallback reads flash, which a PSRAM stack must not do.
-  if (xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, PRIO_WORK, &s_task, 0) != pdPASS) {
+  if (xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, PRIO_WORK, &s_task, 0) != pdPASS) {
     s_task = nullptr;
     return false;
   }
@@ -488,8 +596,16 @@ bool startTask() {
 bool submit(const Req& r) {
   if (!startTask()) return false;
   portENTER_CRITICAL(&s_mux);
+  if (s_exclusive) {
+    if(!s_wakeExclusive||!s_exclusiveStarted||r.type==REQ_EXCL){portEXIT_CRITICAL(&s_mux);return false;}
+    s_wakeInterrupted=true;
+  }
+  if (r.type == REQ_EXCL) {
+    if(r.preemptible&&(s_busy||s_has)){portEXIT_CRITICAL(&s_mux);return false;}
+    s_exclusive=true;s_exclusiveStarted=false;s_wakeExclusive=r.preemptible;s_wakeInterrupted=false;
+  }
   // A click never replaces a sound that is playing or waiting.
-  const bool drop = r.low && (s_playing || (s_has && !s_req.low));
+  const bool drop = r.low && (s_playing || s_loading || (s_has && !s_req.low));
   if (!drop) {
     s_req = r;
     s_has = true;
@@ -520,6 +636,9 @@ bool eventOn(AudioSound s) {
 }  // namespace
 
 void audioInit() {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  if (!s_task) { pinMode(PIN_AMP, OUTPUT); digitalWrite(PIN_AMP, LOW); }
+#endif
   if (!audioSettings.enabled || !startTask()) return;
   // Built-in sounds are rendered once, off the UI loop.
   Req r = {};
@@ -537,7 +656,7 @@ void audioEvent(AudioSound s) {
 void audioClick() { audioEvent(SND_CLICK); }
 
 bool audioTimerDing(const String& file) {
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
   return false;
 #else
   if (!audioSettings.enabled || !audioSettings.volume) return false;
@@ -574,9 +693,30 @@ bool audioPlayTone(uint16_t hz, uint16_t ms, uint8_t vol) {
   return submit(r);
 }
 
+bool audioPlayHa(const String& path, uint8_t volume) {
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+  return false;
+#else
+  if (!audioSettings.enabled || path.length()>=sizeof(s_req.path) ||
+      !(path.startsWith("/api/") || path.startsWith("/local/") || path.startsWith("/media/")) ||
+      path.indexOf('\r')>=0 || path.indexOf('\n')>=0 || path.indexOf('#')>=0) return false;
+  Req r={}; r.type=REQ_HA; r.gain=gainFor(volume); r.reqMs=millis();
+  strlcpy(r.path,path.c_str(),sizeof(r.path));
+  return submit(r);
+#endif
+}
+
+bool audioExclusiveBusy(){portENTER_CRITICAL(&s_mux);bool busy=s_exclusive;portEXIT_CRITICAL(&s_mux);return busy;}
+bool audioWakeInterrupted(){portENTER_CRITICAL(&s_mux);bool interrupted=s_wakeInterrupted;portEXIT_CRITICAL(&s_mux);return interrupted;}
+bool audioRunExclusive(void (*fn)(void*), void* arg, bool preemptible) {
+  if (!fn) return false;
+  Req r={}; r.type=REQ_EXCL; r.fn=fn; r.arg=arg;r.preemptible=preemptible;
+  return submit(r);
+}
+
 void audioStop() {
   portENTER_CRITICAL(&s_mux);
-  s_has = false;
+  if (!s_exclusive) s_has = false;
   s_stop = true;
   portEXIT_CRITICAL(&s_mux);
 }
@@ -718,12 +858,91 @@ bool audioProbeFile(const String& path, uint32_t& rate, uint8_t& channels, uint3
   return true;
 }
 
+bool audioVoiceCompanionName(const String& choice) {
+  if (!choice.startsWith("companion:")) return false;
+  const String name = choice.substring(10);
+  if (!audioRemoteName(name)) return false;
+  const int sep = name.lastIndexOf('-'), dot = name.lastIndexOf('.');
+  if (sep < 1 || sep > 48 || dot != sep + 17) return false;
+  for (int i=0;i<sep;i++) {
+    const char c=name[i];
+    if (!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-')) return false;
+  }
+  for (int i=sep+1;i<dot;i++) {
+    const char c=name[i];
+    if (!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return false;
+  }
+  return true;
+}
+static String voiceCacheDir() { return deck::wallOnSd() ? "/touchdeck/voice" : "/voice"; }
+static String voiceCachePath(const String& choice) {
+  return voiceCacheDir()+"/"+choice.substring(10)+".pcm";
+}
+bool audioVoiceCached(const String& choice) {
+  if (!audioVoiceCompanionName(choice)) return false;
+  File f=deck::wallFs().open(voiceCachePath(choice),"r");
+  return f && !f.isDirectory() && f.size()>0 && f.size()<=64000 && !(f.size()%2);
+}
+bool audioVoiceCacheStore(const String& choice,const uint8_t* pcm,size_t bytes,String& err) {
+  if (!audioVoiceCompanionName(choice)||!pcm||!bytes||bytes>64000||bytes%2) {err="Invalid voice cue";return false;}
+  if (audioVoiceCached(choice)) return true;
+  auto& fs=deck::wallFs();
+  if (deck::wallOnSd()) fs.mkdir("/touchdeck");
+  fs.mkdir(voiceCacheDir());
+  const String path=voiceCachePath(choice), tmp=path+".tmp";
+  fs.remove(tmp);
+  File f=fs.open(tmp,"w");
+  if (!f) {err="Cannot create voice cache";return false;}
+  const bool ok=f.write(pcm,bytes)==bytes;f.close();
+  if (!ok) {fs.remove(tmp);err="Cannot write voice cache";return false;}
+  if (fs.exists(path)) fs.remove(path);
+  if (!fs.rename(tmp,path)) {fs.remove(tmp);err="Cannot publish voice cache";return false;}
+  return true;
+}
+void audioVoiceCacheRemove(const String& choice) {
+  if (audioVoiceCompanionName(choice)) deck::wallFs().remove(voiceCachePath(choice));
+}
+int16_t* audioLoadVoicePcm(const String& name, size_t& frames, String& err) {
+  frames = 0;
+  if (audioVoiceCompanionName(name)) {
+    File f=deck::wallFs().open(voiceCachePath(name),"r");
+    const size_t bytes=f?f.size():0;
+    if (!bytes||bytes>64000||bytes%2||f.isDirectory()) {err="Companion cue not cached";return nullptr;}
+    auto* pcm=(int16_t*)heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (!pcm) {err="No voice chime memory";return nullptr;}
+    if (f.read((uint8_t*)pcm,bytes)!=bytes) {heap_caps_free(pcm);err="Cannot read voice cache";return nullptr;}
+    frames=bytes/2;return pcm;
+  }
+  uint32_t rate, ms; uint8_t channels;
+  if (!audioProbe(name, rate, channels, ms, err)) return nullptr;
+  if (ms > 2000) { err = "Voice chimes must be at most 2 seconds"; return nullptr; }
+  Clip* c = loadWav(name.c_str(), err);
+  if (!c) return nullptr;
+  const size_t n = (uint64_t)c->frames * 16000 / c->rate;
+  if (!n || n > 32000) { freeClip(c); err = "Invalid voice chime length"; return nullptr; }
+  auto* out = (int16_t*)heap_caps_malloc(n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!out) { freeClip(c); err = "No voice chime memory"; return nullptr; }
+  for (size_t i = 0; i < n; ++i) {
+    const uint32_t pos = i * c->rate;
+    const uint32_t k = pos / 16000, frac = pos % 16000;
+    const int32_t v = (int32_t)c->pcm[k] * (int32_t)(16000 - frac) + (int32_t)c->pcm[min<uint32_t>(k + 1, c->frames - 1)] * (int32_t)frac;
+    out[i] = (int16_t)(v / 16000);
+  }
+  freeClip(c);
+  frames = n;
+  return out;
+}
+
 void audioFilesChanged() { s_fileGen = s_fileGen + 1; }
 
 void audioStatusJson(JsonObject o) {
   o["task"] = s_task != nullptr;
   o["on"] = s_tx != nullptr;
   o["playing"] = (bool)s_playing;
+  o["loading"] = (bool)s_loading;
+  o["queued"] = (bool)s_has;
+  o["volume"] = audioSettings.volume;
+  o["enabled"] = audioSettings.enabled;
   o["rate"] = s_rate;
   o["plays"] = s_plays;
   o["latency_ms"] = s_latencyMs;

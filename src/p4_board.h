@@ -21,12 +21,16 @@ bool testStaticReload();
 bool testLiveReload();
 bool liveReloadActive();
 void confirmDmaBoot();
+// Guition only: persist a single automatic retry after a healthy fallback.
+bool rearmDmaRecovery();
 bool setDmaBootEnabled(bool enabled);
 void enableRadio();
 void prepareBacklight();
 void blankBacklightForRestart();
 bool hasPresentedFrame();
 void setBacklight(uint8_t level);  // Tactula brightness, 0–255
+// Waveshare-only development trial, called from the main display loop.
+void pollPanelSleepTrial();
 struct BacklightStats {
     uint32_t duty, frequencyHz, writes;
 };

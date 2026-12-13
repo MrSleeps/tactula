@@ -95,6 +95,10 @@ String haServerVersion();
 void haSetEntities(const std::vector<String>& ids);
 // Loop-owned additional subscription for active notification audio outputs.
 void haSetAudioEntities(const std::vector<String>& ids);
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+// Independent loop-owned module subscriptions.
+void haSetModuleEntities(const std::vector<String>& ids);
+#endif
 
 // Entities another module follows itself: their subscribe_entities events
 // skip the store and go to the hook on the HA task. full = {"s","a"} of a
@@ -104,6 +108,10 @@ using HaRawHook = void (*)(const char* id, JsonObjectConst ev, bool full);
 constexpr size_t HA_RAW_ID = 72;  // longest entity id, with the terminator
 // Kept in PSRAM: dozens of short Strings would sit in internal RAM.
 void haSetRawEntities(const char* const* ids, size_t count, HaRawHook hook);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+bool haSetNativeRawEntities(const std::vector<String>& ids,bool force=false);
+void nativeHaRawEvent(const char* id,JsonObjectConst ev,bool full);
+#endif
 
 // One entity found by haRegistryLookup.
 struct HaRegEntry {
@@ -125,6 +133,36 @@ bool haCameraSnapshot(const String& entity, uint8_t*& bytes, size_t& length);
 bool haRenderTemplate(const String& tmpl, String& out, String& err);
 // Copy of one entity. False when the id is not in the subscribed set.
 bool haGetEntity(const String& id, HaEntity& out);
+// A bounded wait for the initial HA state, not an unavailable entity.
+bool haNativeStatePending(const String& id);
+// Exact comma-separated state matches, without copying entity attributes.
+// Missing, disconnected, unknown and unavailable entities never match.
+bool haEntityStateMatches(const String& id, const String& states);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+constexpr unsigned HA_ATTRIBUTE_LIMIT=32;
+struct HaAttributeRequest {
+  char entity[64], attribute[32], member[32];
+  bool array;
+  uint16_t textLimit=128; // bytes in the cached UTF-8 value
+  bool operator==(const HaAttributeRequest& other) const {
+    return textLimit==other.textLimit&&array==other.array&&!strcmp(entity,other.entity)&&!strcmp(attribute,other.attribute)&&!strcmp(member,other.member);
+  }
+};
+void haSetModuleSubscriptions(const std::vector<String>& ids,const std::vector<HaAttributeRequest>& requests,const std::vector<String>& projectionOnly);
+void haAttributeStatus(const HaAttributeRequest&,JsonObject);
+int haReadAttribute(const HaAttributeRequest&,unsigned index,char* out,size_t cap,unsigned& count,unsigned offset=0,unsigned* total=nullptr);
+struct HaNewsPoint { char title[129], summary[129], published[49]; };
+// Cached feed entries, scoped to a subscribed sensor. 1=entry, -1=unavailable, -2=end.
+int haNewsEntry(const String& entity,unsigned index,HaNewsPoint& out,unsigned& count);
+struct HaForecastPoint {
+  char datetime[40], condition[32], temperature[20], low[20], rain[12];
+};
+// 1=point, 0=loading, -1=unavailable, -2=end of forecast.
+int haWeatherForecast(const String& entity,bool daily,unsigned index,HaForecastPoint& out);
+#endif
+// Cheap per-entity revision for UI scheduling; no state/string copies.
+// Returns false when the link is down or the entity has not been received.
+bool haEntityRevision(const String& id,uint32_t& version);
 // Bumps on any entity change or link change.
 uint32_t haStoreVersion();
 
@@ -145,6 +183,11 @@ bool haNumericState(const String& state, float& value);
 // service_data object as JSON text (may be empty). False when not connected.
 bool haCallService(const String& domain, const String& service, const String& target,
                    const String& dataJson);
+// Native calls can opt into bounded trailing-edge coalescing. Accepted
+// calls remain queued after their originating surface closes.
+bool haCallNativeService(const String& domain,const String& service,const String& target,
+                         const String& dataJson,uint16_t delayMs,
+                         const String& supersedeService=String(),uint16_t refreshMs=0);
 // Tracked calls reserve a result slot until the UI takes the result. Zero = refused.
 struct HaCallResult {
   bool ok = false;
@@ -172,6 +215,10 @@ const char* haEntityListPath();
 bool haRefreshSdEntityList(String& err);
 File haOpenSdEntityList();
 #endif
+
+// Bounded HA-origin audio download; caller frees with heap_caps_free.
+bool haEndpoint(String& host,uint16_t& port,String& token,String& err);
+bool haDownloadAudio(const String& path, uint8_t*& bytes, size_t& length, String& err);
 
 }  // namespace deck
 

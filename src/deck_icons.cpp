@@ -24,6 +24,7 @@ struct Entry {
 
 uint8_t* s_names = nullptr;  // the indexed names as Pascal strings
 size_t s_size = 0;
+uint32_t s_crc32 = 0;
 Entry* s_index = nullptr;
 size_t s_count = 0;
 lv_fs_drv_t s_fsDrv;
@@ -491,6 +492,23 @@ bool iconsLoad(const char* path, String& err) {
   Entry* index = got == size ? buildIndex(data, size, count, err) : nullptr;
   if (got != size) err = "short read";
   uint8_t* names = index ? packNames(data, index, count) : nullptr;
+  // Fingerprint the exact bytes already read at load time. No extra flash
+  // scan or persistent buffer: use a small CRC32 table on the stack.
+  uint32_t crc=0;
+  if(names){
+    uint32_t table[256];
+    for(unsigned i=0;i<256;++i){
+      uint32_t x=i;
+      for(unsigned bit=0;bit<8;++bit)x=(x>>1)^((x&1u)?0xedb88320u:0u);
+      table[i]=x;
+    }
+    crc=0xffffffffu;
+    for(size_t i=0;i<size;++i){
+      crc=(crc>>8)^table[(crc^data[i])&255u];
+      if((i&0xffffu)==0&&esp_task_wdt_status(nullptr)==ESP_OK)esp_task_wdt_reset();
+    }
+    crc^=0xffffffffu;
+  }
   heap_caps_free(data);
   if (!names) {
     if (index && !err.length()) err = "out of memory";
@@ -502,6 +520,7 @@ bool iconsLoad(const char* path, String& err) {
   heap_caps_free(s_names);
   s_names = names;
   s_size = size;
+  s_crc32 = crc;
   s_index = index;
   s_count = count;
   registerFs();
@@ -517,11 +536,13 @@ void iconsUnload() {
   s_names = nullptr;
   s_count = 0;
   s_size = 0;
+  s_crc32 = 0;
 }
 
 bool iconsReady() { return s_index != nullptr; }
 size_t iconsCount() { return s_count; }
 size_t iconsFileSize() { return s_size; }
+uint32_t iconsFileCrc32() { return s_crc32; }
 
 const char* brandFontPath() { return "/touchdeck/icons/cbi.otf"; }
 const char* brandNamesPath() { return "/touchdeck/icons/cbi.names"; }

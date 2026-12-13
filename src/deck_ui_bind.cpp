@@ -1,3 +1,9 @@
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#endif
+#endif
 // Deck UI: tiles bound to Home Assistant, HTTP sensors and the PC; tile actions.
 #include "deck_ui_int.h"
 
@@ -533,6 +539,17 @@ void setSliderFill(TileRt& r, float frac) {
 void applyHaToTile(TileRt& r, bool force) {
   const TileDef& d = *r.def;
   if (d.type == TILE_TEXT) {
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+    if (d.sub=="__module_widget") {
+      const uint32_t revision=deck::modulesWidgetRevision();
+      if (!force && r.haVersion==revision) return;
+      r.haVersion=revision;
+      r.fitW=r.fitH=0;
+      fitTile(r);
+      markPageStale(r.page);
+      return;
+    }
+#endif
     if (!d.entity.length()) return;
     HaEntity e;
     if (!haGetEntity(d.entity, e) || (!force && e.version == r.haVersion)) return;
@@ -554,6 +571,7 @@ void applyHaToTile(TileRt& r, bool force) {
     applyWeatherClock(r);
     return;
   }
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (d.type == TILE_HA_MEDIA) {
     if (!force && e.version == r.haVersion) return;
     r.haVersion = e.version;
@@ -561,6 +579,8 @@ void applyHaToTile(TileRt& r, bool force) {
     markPageStale(r.page);
     return;
   }
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (d.type == TILE_CLIMATE) {
     if (!force && e.version == r.haVersion) return;
     r.haVersion = e.version;
@@ -568,6 +588,7 @@ void applyHaToTile(TileRt& r, bool force) {
     markPageStale(r.page);
     return;
   }
+#endif
   if (!force && e.version == r.haVersion) return;
   if (e.version != r.haVersion)
     if (Wish* w = findWish(d.entity)) rememberLevel(*w, e);
@@ -731,6 +752,29 @@ bool ledToHa(uint8_t v) {
 
 void haSync() {
   syncWishes();
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  // Frame updates run only for tiles on the active page, on the UI loop.
+  // Bound the sweep to 20 Hz and let each module select a slower interval.
+  for(auto& r:s_tiles)if(r.def->type==TILE_TEXT&&r.def->sub=="__module_widget"&&deck::nativeActionPending(r.obj)) {
+    bool allowed=!r.off&&r.page==sh.active&&!dashboardIsLocked()&&tilePinAccess(r);
+    if(deck::nativeDispatchAction(r.obj,allowed))markPageStale(r.page);
+  }
+  nativeDetailTick();
+  static uint32_t moduleFrameAt=0;
+  if(millis()-moduleFrameAt>=50) {
+    moduleFrameAt=millis();
+    const int page=pageIndexOf(activePageId());
+    for(auto& r:s_tiles)if(r.page==page && r.def->type==TILE_TEXT && r.def->sub=="__module_widget" && lv_obj_is_visible(r.obj))
+      if(deck::nativeFrame(r.obj))markPageStale(r.page);
+  }
+#endif
+  static uint32_t moduleSyncAt=0;
+  if (millis()-moduleSyncAt>=250) {
+    moduleSyncAt=millis();
+    for (auto& r:s_tiles) if (r.def->type==TILE_TEXT && r.def->sub=="__module_widget") applyHaToTile(r,false);
+  }
+#endif
   const uint32_t v = haStoreVersion();
   if (v != s_haSeen) {
     s_haSeen = v;
@@ -944,13 +988,29 @@ std::vector<String> entityIds() {
   }
   // One extra HA state subscription only when there is a Weather tile.
   // A photo frame may use a weather entity that is not on any dashboard.
-  if (presenceSettings.frame && presenceSettings.frameClock && presenceSettings.frameWeatherEntity.length()) {
+  if (presenceSettings.frameClock && presenceSettings.frameWeatherEntity.length()) {
     ids.push_back(presenceSettings.frameWeatherEntity);
     hasWeatherTile = true;
   }
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  // Keep inherited Weather Plus data in the core HA state cache for photo frames.
+  if (presenceSettings.frameClock && !presenceSettings.frameWeatherEntity.length()) {
+    for (const auto& r : s_tiles) {
+      if (r.def && r.def->sub == "__module_widget" &&
+          r.def->text.startsWith("module:weather-plus:") &&
+          r.def->moduleSelection.startsWith("weather.")) {
+        ids.push_back(r.def->moduleSelection);
+        hasWeatherTile = true;
+      }
+    }
+  }
+#endif
   // HA provides the sunrise/sunset boundary through this native entity.
   if (hasWeatherTile) ids.push_back("sun.sun");
   for (const auto& s : s_whenStates) ids.push_back(s.first);
+  // A hold condition may refer to an entity not used by any visible tile.
+  for (const auto& page : s_cfg.pages)
+    if (page.returnHoldEntity.length()) ids.push_back(page.returnHoldEntity);
   if (s_cfg.ledEntity.length()) ids.push_back(s_cfg.ledEntity);
   if (presenceSettings.timerRemote && presenceSettings.timerRepeat && presenceSettings.timerPlayer.length())
     ids.push_back(presenceSettings.timerPlayer);

@@ -978,6 +978,32 @@ input[type="range"]::-webkit-slider-thumb {
 .note.warn {
   border-left-color: var(--warn);
 }
+#overviewWarnings .note {
+  margin: 10px 0 0;
+}
+#overviewWarnings .note > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#overviewWarnings .note strong {
+  color: var(--ink);
+}
+#overviewWarnings #overviewNativeFailures,
+#overviewWarnings #overviewUnexpectedReset {
+  border-left-color: var(--err);
+}
+#overviewWarnings #overviewNativeFailures .note-k,
+#overviewWarnings #overviewUnexpectedReset .note-k {
+  color: var(--err);
+}
+#overviewWarnings .note p {
+  margin: 5px 0 10px;
+}
+@media (max-width: 560px) {
+  #overviewWarnings .note { flex-direction: column; gap: 4px; }
+}
+
 .note-k {
   font: 10px var(--mono);
   letter-spacing: 0.05em;
@@ -1415,3 +1441,167 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
 input::placeholder, textarea::placeholder { color: var(--mute); opacity: 1; }
 select:not(.select-wrap select):not(.input-suffix select) { appearance: auto; }
 .check-row input:focus-visible + .check-box { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Native module manager — reuse portal cards, buttons and form controls. */
+.native-module-list {display:grid;gap:14px;margin-top:16px;}
+.native-module-item {padding:18px;background:var(--card-2);border:1px solid var(--line-soft);border-radius:var(--r-md);min-width:0;}
+.native-module-head,.native-selected {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.native-module-head .card-title {margin:0;overflow-wrap:anywhere;}
+.native-module-head .field-hint {display:block;margin-top:3px;}
+.native-state[data-state="connected"] {color:var(--accent-d);border-color:var(--accent);}
+.native-module-meta {margin:6px 0 16px;}
+.native-autostart {margin:12px 0;}
+.native-actions {display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:16px;}
+.native-advanced {margin-top:16px;color:var(--mute);font-size:13px;}
+.native-advanced summary {cursor:pointer;}
+.native-advanced .field {margin:14px 0 8px;}
+.native-advanced input {width:100%;box-sizing:border-box;}
+.native-module-error {color:var(--ink);overflow-wrap:anywhere;margin:10px 0;}
+.native-drop {margin-top:18px;}
+.native-upload-icon {display:block;margin:0 auto 12px;color:var(--accent);}
+.native-drop-limit {margin:12px auto 0;}
+.native-selected {margin-top:12px;padding:12px 14px;border:1px solid var(--line-soft);border-radius:var(--r-md);background:var(--card-2);}
+.native-selected strong {overflow-wrap:anywhere;}
+.native-selected.hidden {display:none;}
+[data-page="modules"] .note {margin-top:18px;}
+
+
+/* Extensions store: responsive cards and independent management views. */
+.extension-tabs {display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;}
+.extension-filters {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;margin:16px 0;}
+.extension-filters input,.extension-filters select {width:100%;min-width:0;}
+.extension-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:14px;margin-top:16px;}
+.extension-card {display:flex;flex-direction:column;align-items:flex-start;gap:10px;min-width:0;}
+.extension-card .native-actions {margin-top:auto;width:100%;}
+.extension-card .native-actions .btn {width:100%;}
+.extension-description {margin:0;line-height:1.45;overflow-wrap:anywhere;}
+.extension-card .field-hint {margin:0;overflow-wrap:anywhere;}
+.extension-icon {width:56px;height:56px;border-radius:14px;display:grid;place-items:center;flex:none;background:var(--card-2);border:1px solid currentColor;font-size:28px;overflow:hidden;}
+.extension-icon img {display:block;width:100%;height:100%;object-fit:contain;}
+.native-module-head .extension-icon {width:42px;height:42px;font-size:22px;}
+[data-extension-panel].hidden {display:none!important;}
+@media(max-width:520px){.extension-filters{grid-template-columns:1fr;}}
+
+
+/* Tactula v3: shared portal design system. No external fonts or assets. */
+:root {--sidebar-w:256px;--topbar-h:68px;--r-sm:8px;--r-md:12px;--r-lg:18px;--ok:#19875c;}
+[data-mode="dark"] {--ok:#65d4a4;}
+[data-accent="ember"] {--accent:#bd5a24;--accent-d:#a34b1c;--accent-soft:#bd5a241b;--accent-line:#bd5a2455;}
+[data-accent="forest"] {--accent:#23805b;--accent-d:#176b49;--accent-soft:#23805b1b;--accent-line:#23805b55;}
+[data-accent="graphite"] {--accent:#58677d;--accent-d:#43536b;--accent-soft:#58677d1b;--accent-line:#58677d55;}
+[data-mode="dark"][data-accent="ember"] {--paper:#171312;--paper-2:#211a17;--sidebar:#1c1715;--card:#29201c;--card-2:#231b18;--inset:#1b1614;--line:#40312a;--line-soft:#342720;--line-2:#554036;--accent:#ee9763;--accent-d:#ffc5a3;--accent-soft:#ee976324;--accent-line:#ee976355;}
+[data-mode="dark"][data-accent="forest"] {--paper:#101916;--paper-2:#16211c;--sidebar:#121e19;--card:#1c2b24;--card-2:#17251e;--inset:#121c17;--line:#304438;--line-soft:#27372e;--line-2:#40594a;--accent:#63c69a;--accent-d:#a2ebcb;--accent-soft:#63c69a24;--accent-line:#63c69a55;}
+[data-mode="dark"][data-accent="graphite"] {--paper:#121418;--paper-2:#1b1e23;--sidebar:#171a1f;--card:#24282e;--card-2:#1e2228;--inset:#171a20;--line:#363c46;--line-soft:#2d333b;--line-2:#4b5360;--accent:#b5c1d2;--accent-d:#d7e0ef;--accent-soft:#b5c1d224;--accent-line:#b5c1d255;}
+.acc-sw[data-accent-choice="ember"] i{background:#ee9763}.acc-sw[data-accent-choice="forest"] i{background:#63c69a}.acc-sw[data-accent-choice="graphite"] i{background:#a4adbb}
+.topbar{background:var(--sidebar);padding-inline:24px;gap:18px}
+.tb-brand{min-width:calc(var(--sidebar-w) - 48px)}.tb-name{font-size:24px;letter-spacing:-.06em}.tb-hostname{font:12px var(--sans)}.brand-mark{width:36px;height:36px;flex-basis:36px}
+.tb-ver,.tag{font:600 11px/1.5 var(--sans);padding:3px 9px}
+.sidebar{padding:20px 13px;gap:18px;scrollbar-width:thin}
+.nav-group{gap:3px}.nav-group+.nav-group{margin-top:22px}
+.nav-label,.rail-label{font:650 11px/1.4 var(--sans);letter-spacing:.045em;text-transform:uppercase;color:var(--mute)}
+.nav-item{display:flex;align-items:center;gap:11px;min-height:42px;padding:10px 12px;font-size:14px;font-weight:500;border-radius:10px}
+.nav-icon{width:19px;height:19px;flex:none;color:var(--dim)}
+.nav-item.active{background:var(--accent-soft);color:var(--accent-d);box-shadow:none;font-weight:650}
+.nav-item.active .nav-icon{color:var(--accent)}.nav-item.active:before{display:none}
+.status-readout{background:var(--card);border:1px solid var(--line);box-shadow:none;font-family:var(--sans);padding:14px}
+.status-readout:after,.screen-shell:after{display:none}
+.sr-led{background:var(--ok);box-shadow:none}.sr-led.offline{background:var(--dim)}
+.sr-title{font:650 12px var(--sans);letter-spacing:0;text-transform:none;color:var(--ink)}
+.sr-row{grid-template-columns:32px minmax(0,1fr);font-size:12px}.sr-row dt{color:var(--dim);text-transform:uppercase}.sr-row dd{color:var(--ink-soft);text-shadow:none}
+.about{font:12px var(--sans)}
+.content{padding:36px clamp(22px,3vw,52px) 120px}
+.content-inner{width:100%;max-width:1500px;margin-inline:auto}
+.page-header{margin-bottom:26px}.page-h1{font-size:clamp(27px,2.5vw,36px);font-weight:700;letter-spacing:-.035em;line-height:1.2}.page-lede{font-size:15px;line-height:1.6;max-width:76ch}
+.card{padding:24px;border-radius:var(--r-lg);box-shadow:none;margin-bottom:20px}
+.card-head{margin-bottom:18px;min-width:0}.card-title{font-size:17px;font-weight:650;line-height:1.35}
+.field-label{font:600 13px/1.4 var(--sans);text-transform:none;letter-spacing:0;color:var(--ink-soft)}
+.field-hint{font-size:13px;line-height:1.5;color:var(--mute)}
+.btn{min-height:38px;border-radius:10px;font-weight:600;letter-spacing:0}
+.btn-accent,.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+[data-mode="dark"] .btn-accent,[data-mode="dark"] .btn.primary{color:var(--paper)}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.mode-toggle button{font:600 12px var(--sans)}
+.overview-grid{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:20px}
+.screen-shell{background:#080b10;border:6px solid #30343c;box-shadow:0 8px 24px #0003;border-radius:20px;padding:8px}
+.screen-shell img{border-radius:8px;image-rendering:auto}
+.quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.quick-link{display:flex;align-items:center;gap:12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card-2);color:var(--ink);text-decoration:none;min-width:0}
+.quick-link:hover{border-color:var(--accent);background:var(--accent-soft)}
+.quick-link svg{width:24px;height:24px;flex:none;color:var(--accent)}
+.quick-link strong,.quick-link small{display:block}.quick-link strong{font-size:14px}.quick-link small{font-size:12px;color:var(--mute);line-height:1.4;margin-top:3px}.quick-arrow{margin-left:auto;font-size:24px;color:var(--dim)}
+.overview-diagnostics summary{cursor:pointer;list-style:none;margin-bottom:0}.overview-diagnostics[open] summary{margin-bottom:18px}.overview-diagnostics summary:before{content:"›";font-size:24px;color:var(--dim)}.overview-diagnostics[open] summary:before{transform:rotate(90deg)}
+.extension-tabs{padding:5px;background:var(--card-2);border:1px solid var(--line);border-radius:13px;width:max-content;max-width:100%;gap:4px}
+.extension-tabs .btn{border:0;background:transparent}.extension-tabs .btn.btn-accent{background:var(--accent-soft);color:var(--accent-d)}
+.extension-grid,#nativeList{grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr));gap:16px}
+.native-module-item{padding:20px;border-radius:15px;min-width:0}
+.native-module-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;justify-content:initial;gap:12px;align-items:center}
+.native-module-head .extension-icon{width:48px;height:48px}
+.extension-icon{border:0;background:var(--accent-soft);color:var(--accent-d);border-radius:14px}
+.extension-card .extension-icon{width:64px;height:64px}
+.extension-card{gap:12px}.extension-card .card-title{font-size:19px}
+.native-actions{gap:8px;flex-wrap:wrap}
+.extension-filters{max-width:760px}
+#extensionOperationStatus:empty{display:none}
+#extensionOperationStatus:not(:empty){margin:0 0 14px}
+[data-page="modules"] [data-extension-panel="discover"],[data-page="modules"] [data-extension-panel="installed"]{background:transparent;border:0;padding:0}
+[data-page="modules"] [data-extension-panel="developer"]{max-width:900px}
+.native-module-item .native-advanced{border-top:1px solid var(--line);padding-top:10px}
+/* Explicit settings layouts: no automatic splitting merely because a page has a form. */
+.settings-grid,.settings-grid-form{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start}
+.settings-grid>.card,.settings-grid-form>.card,.settings-grid>form>.card{min-width:0;margin:0}
+.settings-grid>form{min-width:0;margin:0}
+.settings-grid>.settings-wide,.settings-grid-form>.settings-wide,.settings-grid-form>:not(.card):not(.settings-stack){grid-column:1/-1}
+.settings-grid .field>input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),.settings-grid .field>select,.settings-grid .select-wrap,.settings-grid-form .field>input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),.settings-grid-form .field>select,.settings-grid-form .select-wrap{max-width:100%;width:100%}
+.settings-grid .field-hint,.settings-grid-form .field-hint{max-width:76ch}
+.settings-grid .card-title,.settings-grid-form .card-title{margin-bottom:12px}
+.settings-grid .card-head .card-title,.settings-grid-form .card-head .card-title{margin-bottom:0}
+@media(min-width:1100px){
+ .settings-grid,.settings-grid-form{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .settings-grid>.card:only-child,.settings-grid-form>.card:only-child{grid-column:1/-1}
+}
+@media(max-width:880px){.tb-brand{min-width:0}.topbar{gap:8px;padding-inline:12px}.content{padding:24px 18px 120px}.overview-grid{grid-template-columns:1fr}.sidebar{gap:14px}}
+@media(max-width:560px){:root{--topbar-h:62px}.tb-name{font-size:18px}.brand-mark{width:28px;height:28px;flex-basis:28px}.tb-hostname{max-width:15ch;font-size:10px}.tb-right{gap:6px}.acc-pick{gap:1px}.acc-sw{width:18px;height:18px}.acc-sw i{width:10px;height:10px}.mode-toggle button{font-size:0;padding:6px}.card{padding:18px 16px}.content{padding-inline:14px}.native-module-item{padding:16px}.extension-tabs{width:100%}.extension-tabs .btn{flex:1;padding-inline:8px;font-size:12px}.quick-grid{grid-template-columns:1fr}}
+@media(max-width:380px){.tb-hostname{display:none}.tb-name{display:none}}
+
+/* Keep wrapped select controls and their arrow within the same field width. */
+.settings-grid .select-wrap>select,.settings-grid-form .select-wrap>select{width:100%;max-width:none;padding-right:38px}
+.settings-grid .range-row,.settings-grid-form .range-row{max-width:none}
+.settings-grid .grid-2>:only-child,.settings-grid-form .grid-2>:only-child{grid-column:1/-1}
+.settings-grid .field,.settings-grid-form .field{min-width:0}
+
+
+/* Maintenance: independent stacks preserve the natural flow of unequal cards. */
+.maintenance-grid>.settings-stack{display:flex;flex-direction:column;gap:20px;min-width:0}
+.maintenance-grid>.settings-stack>.card{margin:0;min-width:0}
+@media(min-width:1100px){.maintenance-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}}
+
+/* Page-specific task layouts, sharing the same visual components. */
+.settings-stack{display:flex;flex-direction:column;gap:20px;min-width:0}
+.settings-stack>.card{margin:0;min-width:0}
+.settings-stack:not(:has(>.card:not(.hidden))){display:none}
+.settings-stack:only-child{grid-column:1/-1}
+.display-layout:has(>.settings-stack:last-child:not(:has(>.card:not(.hidden))))>.settings-stack:first-child{grid-column:1/-1}
+.wallpaper-layout{display:flex;flex-direction:column;gap:20px}
+.wallpaper-layout>.card{margin:0}
+[data-page="debug"] #debugLogViewer{width:100%}
+[data-page="icons"] #deckIconsSection{display:grid;gap:20px;margin-bottom:20px}
+[data-page="icons"] #deckIconsSection>.card{margin:0;min-width:0}
+@media(min-width:1100px){
+ .time-layout{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
+ .network-layout{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+ .audio-layout{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
+ .display-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ .screen-layout{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
+ .integration-layout{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+ .integration-layout>.card .grid-2{grid-template-columns:1fr}
+ .storage-layout{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ .security-layout{grid-template-columns:repeat(2,minmax(0,1fr))}
+ [data-page="icons"] #deckIconsSection{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* Installed Home Assistant extensions sit beneath the connection entry. */
+.nav-module-children:empty{display:none}
+.nav-module-children .nav-item{padding-left:28px;width:100%}
+
+/* Extension icons share the Pages & Tiles MDI font, not a module-specific SVG list. */
+.extension-glyph{display:inline-grid;place-items:center;width:1em;height:1em;line-height:1;flex:none}.extension-glyph svg{width:100%;height:100%}.extension-mdi-glyph{font-family:dkmdi!important;font-style:normal;font-weight:normal;line-height:1;font-size:inherit}.nav-icon.extension-glyph{width:19px;height:19px;font-size:19px}

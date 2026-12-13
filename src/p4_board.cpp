@@ -3,8 +3,10 @@
 #include <chipguy_JC8012P4A1C_display.h>
 #include <driver/gpio.h>
 #include <esp_cache.h>
+#include <hal/axi_icm_ll.h>
 #include <atomic>
 #include <Preferences.h>
+#include <esp_system.h>
 #include "debug_log.h"
 
 #if defined(TACTULA_P4_CACHE_SAFE_SCANOUT)
@@ -37,10 +39,15 @@ size_t nextNativeRange = 0;
 uint32_t backlightWrites = 0;
 std::atomic<bool> firstFramePresented{false};
 std::atomic<bool> liveReload{false};
-// Persist the provisional boot state before touching DMA. A reset before
-// the application proves healthy forces the original driver next time.
-constexpr uint8_t DMA_AUTO = 0, DMA_PENDING = 1, DMA_LEGACY = 2;
+// Preserve the original NVS values 0-2. Legacy (2) from older firmware
+// is treated as a recoverable fallback once; explicit disable now has its
+// own value. Persist each attempt BEFORE touching the DMA engine.
+constexpr uint8_t DMA_AUTO = 0, DMA_PENDING = 1, DMA_RECOVERY = 2,
+                  DMA_RETRY_READY = 3, DMA_RETRY_PENDING = 4,
+                  DMA_LOCKED = 5, DMA_DISABLED = 6;
 bool bootReloadPending = false;
+bool recoveryBoot = false;
+bool retryAttempt = false;
 bool storeDmaBootMode(uint8_t mode) {
     Preferences prefs;
     if (!prefs.begin("p4dma", false)) return false;
@@ -51,15 +58,37 @@ bool storeDmaBootMode(uint8_t mode) {
 bool armDmaBoot() {
     Preferences prefs;
     if (!prefs.begin("p4dma", false)) return false;
-    const uint8_t mode = prefs.getUChar("bootmode", DMA_AUTO);
-    if (mode != DMA_AUTO) {
-        if (mode == DMA_PENDING) prefs.putUChar("bootmode", DMA_LEGACY);
+    uint8_t mode = prefs.getUChar("bootmode", DMA_AUTO);
+    const auto reason = esp_reset_reason();
+    // A requested restart (including OTA) or power cycle is not evidence
+    // that the display driver crashed. Other interrupted attempts fall back.
+    const bool normalReset = reason == ESP_RST_SW || reason == ESP_RST_POWERON ||
+                             reason == ESP_RST_EXT || reason == ESP_RST_DEEPSLEEP;
+    if (mode == DMA_PENDING)
+        mode = normalReset ? DMA_AUTO : DMA_RECOVERY;
+    else if (mode == DMA_RETRY_PENDING)
+        mode = normalReset ? DMA_RETRY_READY : DMA_LOCKED;
+
+    if (mode == DMA_RECOVERY || mode == DMA_LOCKED || mode == DMA_DISABLED) {
+        const bool saved = prefs.putUChar("bootmode", mode) == 1;
         prefs.end();
-        debugSerial.println("Deck: P4 boot DMA legacy (recovery or disabled)");
+        recoveryBoot = saved && mode == DMA_RECOVERY;
+        debugSerial.println(mode == DMA_RECOVERY ?
+            "Deck: P4 boot DMA legacy (automatic recovery)" :
+            mode == DMA_LOCKED ?
+            "Deck: P4 boot DMA legacy (automatic retry failed)" :
+            "Deck: P4 boot DMA legacy (explicitly disabled)");
         return false;
     }
-    const bool ok = prefs.putUChar("bootmode", DMA_PENDING) == 1;
+    if (mode != DMA_AUTO && mode != DMA_RETRY_READY) {
+        prefs.end();
+        debugSerial.println("Deck: P4 boot DMA legacy (unknown boot state)");
+        return false;
+    }
+    retryAttempt = mode == DMA_RETRY_READY;
+    const bool ok = prefs.putUChar("bootmode", retryAttempt ? DMA_RETRY_PENDING : DMA_PENDING) == 1;
     prefs.end();
+    if (ok && retryAttempt) debugSerial.println("Deck: P4 automatic live DMA retry");
     return ok;
 }
 constexpr gpio_num_t backlightPin = static_cast<gpio_num_t>(JC8012P4A1C_Board::LCD_BACKLIGHT_PIN);
@@ -109,8 +138,12 @@ bool beginPanel(uint8_t rotation, bool allocateDrawBuffers) {
     }
     Serial.println("P4: cache-safe scanout IRAM checks passed");
 #endif
-    // Proven timing for the newer JD9365 panel: 80 MHz DPI at ~59.94 Hz.
-    display.setPanelTiming(JC8012PanelTiming{80000000, 20, 20, 162, 4, 10, 38});
+    // Guition flicker trial: reduce DPI bandwidth by 25%, retaining the
+    // validated JD9365 porches. 60 MHz / (1002 * 1332) is about 44.96 Hz.
+    constexpr uint32_t pixelClockHz = 60000000;
+    display.setPanelTiming(JC8012PanelTiming{pixelClockHz, 20, 20, 162, 4, 10, 38});
+    debugSerial.printf("Guition DSI: pixel clock=%u MHz, target refresh ~45 Hz\n",
+                       (unsigned)(pixelClockHz / 1000000));
     if (!allocateDrawBuffers) display.setDrawBuffers(false);
     nextFramebuffer = 1;
     flipPending = false;
@@ -118,13 +151,22 @@ bool beginPanel(uint8_t rotation, bool allocateDrawBuffers) {
     pendingNativeWrite = nullptr;
     firstFramePresented.store(false, std::memory_order_relaxed);
     if (!display.begin(rotation)) return false;
+    // Match the Waveshare scanout QoS experiment; preserve write priorities
+    // and leave PSRAM speed unchanged.
+    constexpr uint32_t scanoutReadPriority = 15;
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(0, AXI_ICM.mst_awqos_reg0.reg_gdma_mst1_awqos, scanoutReadPriority);
+    axi_icm_ll_set_dw_gdma_qos_arbiter_prio(1, AXI_ICM.mst_awqos_reg0.reg_gdma_mst2_awqos, scanoutReadPriority);
+    debugSerial.printf("Guition DSI: AXI DW-GDMA read QoS M0=%u M1=%u\n",
+                       (unsigned)AXI_ICM.mst_arqos_reg0.reg_gdma_mst1_arqos,
+                       (unsigned)AXI_ICM.mst_arqos_reg0.reg_gdma_mst2_arqos);
     display.setBacklight(0);
     if (allocateDrawBuffers && armDmaBoot()) {
         if (testLiveReload()) {
             bootReloadPending = true;
             debugSerial.println("Deck: P4 boot live DMA reload active before splash");
         } else {
-            storeDmaBootMode(DMA_LEGACY);
+            const uint8_t fallback = retryAttempt ? DMA_LOCKED : DMA_RECOVERY;
+            recoveryBoot = storeDmaBootMode(fallback) && fallback == DMA_RECOVERY;
             debugSerial.println("Deck: P4 boot reload refused; original driver retained");
         }
     }
@@ -153,9 +195,21 @@ void confirmDmaBoot() {
     }
 }
 
+// Called from the application loop only after a stable recovery boot and
+// when no firmware or extension update is active. Never switch DMA live
+// while the renderer is using it; the caller performs one normal restart.
+bool rearmDmaRecovery() {
+    if (!recoveryBoot || !hasPresentedFrame()) return false;
+    if (!storeDmaBootMode(DMA_RETRY_READY)) return false;
+    recoveryBoot = false;
+    debugSerial.println("Deck: P4 recovery stable; automatic live DMA retry armed");
+    return true;
+}
+
 bool setDmaBootEnabled(bool enabled) {
-    if (!storeDmaBootMode(enabled ? DMA_AUTO : DMA_LEGACY)) return false;
+    if (!storeDmaBootMode(enabled ? DMA_AUTO : DMA_DISABLED)) return false;
     bootReloadPending = false;
+    recoveryBoot = false;
     return true;
 }
 

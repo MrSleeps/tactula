@@ -18,6 +18,10 @@ bool audioTimerDing(const String& file = String());
 // Portal Test button: ignores the enabled switch and the night. file "" = built-in.
 bool audioTest(AudioSound s, uint8_t vol, const String& file, String& err);
 bool audioPlayTone(uint16_t hz, uint16_t ms, uint8_t vol);
+bool audioPlayHa(const String& path, uint8_t volume);
+bool audioRunExclusive(void (*fn)(void*), void* arg, bool preemptible=false);
+bool audioExclusiveBusy();
+bool audioWakeInterrupted();
 void audioStop();
 
 const char* audioDir();
@@ -36,6 +40,12 @@ bool audioProbe(const String& name, uint32_t& rate, uint8_t& channels, uint32_t&
 bool audioProbeFile(const String& path, uint32_t& rate, uint8_t& channels, uint32_t& ms, String& err);
 // After an upload or delete: cached file clips are dropped.
 void audioFilesChanged();
+// Load a short local WAV as 16 kHz mono PCM in PSRAM; caller frees it.
+int16_t* audioLoadVoicePcm(const String& name, size_t& frames, String& err);
+bool audioVoiceCompanionName(const String& choice);
+bool audioVoiceCached(const String& choice);
+bool audioVoiceCacheStore(const String& choice, const uint8_t* pcm, size_t bytes, String& err);
+void audioVoiceCacheRemove(const String& choice);
 void audioStatusJson(JsonObject o);
 void audioFilesJson(JsonArray a);
 

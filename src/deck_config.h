@@ -157,6 +157,11 @@ struct TileDef {
   bool groupPlainChildren = true, groupPlain = false; // latter is resolved at parse time
   String entity, label, sub, icon;
   String text, layer;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  String moduleSelection;
+  String moduleOptions; // bounded JSON object of module-defined string options
+  bool moduleSelectionSet=false;
+#endif
   uint8_t textSize = 1, textAlign = 1, textVAlign = 1;
   WhenDef layerWhen;
   bool noName = false;  // "label": "" (or blank): show no name instead of HA's
@@ -166,7 +171,9 @@ struct TileDef {
   bool clockDateNever = false;  // Clock: "date": "never" hides the date.
   uint8_t weatherIcons = 0; // Weather Clock: MDI=0, Meteocons Fill=1, Flat=2, Skycons animated=3
   bool weatherApparent = false; // Weather Clock: "weatherTemperature": "apparent"
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   bool climateDial = false; // Climate controls: "climateLayout": "circular"
+#endif
   bool mediaWebOs = false; // Media controls: "mediaRemote": "webos"
   uint8_t bambuLook = 0; // Bambu: dashboard=0 (default in ALL themes), classic=1; legacy 2 supported
   uint8_t bambuAmsUnit = 1; // Bambu AMS detail widget: unit 1..6
@@ -214,6 +221,8 @@ struct PageDef {
   String group;  // adjacent pages with the same group form one column
   WhenDef when;
   bool buttonOnly = false; // only built while explicitly opened
+  bool returnHoldAlways = false; // per-page idle return override
+  String returnHoldEntity, returnHoldStates; // comma-separated exact HA states
   bool autoShow = false;  // "auto": slide here when it appears, back when it goes
   bool shown = true;      // runtime, as for tiles
   uint8_t cols[2] = {4, 3};

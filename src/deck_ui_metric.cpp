@@ -391,6 +391,53 @@ static bool showSkyconsFrame(lv_obj_t* image) {
   return true;
 }
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+// Reuse the existing S3 eight-frame outline atlas and LVGL image decoder.
+// The viewport is a child of the native icon label, so host surface cleanup
+// destroys it automatically. Never retain module-owned pointers.
+bool nativeWeatherArtwork(lv_obj_t* label,const char* condition,int size,bool enabled,uint32_t rgb) {
+  if(!label||!lv_obj_check_type(label,&lv_label_class))return false;
+  auto* viewport=lv_obj_get_child(label,0);
+  auto hide=[&](){if(viewport)lv_obj_add_flag(viewport,LV_OBJ_FLAG_HIDDEN);return false;};
+#if defined(BOARD_IS_JC8012P4A1C)
+  // P4 uses a different decoded-frame cache; keep its static fallback for now.
+  return hide();
+#else
+  if(!enabled||!condition||!*condition||size<16||!deck::wallOnSd())return hide();
+  size=std::min(size,SKYCONS_FRAME_SIZE);
+  String slug=outlineWeatherSlug(String(condition));slug.replace("-","_");
+  String source=String("B:/touchdeck/icons/bedroom/wc_outline_anim_")+slug+"_off.png";
+  if(!viewport){
+    viewport=lv_obj_create(label);lv_obj_remove_style_all(viewport);
+    lv_obj_remove_flag(viewport,(lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_OVERFLOW_VISIBLE));
+    auto* image=lv_image_create(viewport);
+    lv_obj_remove_flag(image,(lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE));
+    lv_image_set_inner_align(image,LV_IMAGE_ALIGN_TOP_LEFT);lv_image_set_pivot(image,0,0);
+  }
+  auto* image=lv_obj_get_child(viewport,0);if(!image)return hide();
+  const void* old=lv_image_get_src(image);
+  if(!old||lv_image_src_get_type(old)!=LV_IMAGE_SRC_FILE||strcmp((const char*)old,source.c_str())){
+    if(!deck::wallFs().exists(source.substring(2)))return hide();
+    deck::iconsRegisterSdFs();
+    lv_image_header_t info{};
+    if(lv_image_decoder_get_info(source.c_str(),&info)!=LV_RESULT_OK||
+      info.w!=SKYCONS_FRAME_COUNT*SKYCONS_FRAME_SIZE||info.h!=SKYCONS_FRAME_SIZE)return hide();
+    lv_image_set_src(image,source.c_str());lv_obj_set_size(image,info.w,info.h);
+  }
+  lv_obj_set_size(viewport,size,size);lv_obj_align(viewport,LV_ALIGN_CENTER,0,0);
+  lv_image_set_scale(image,size*LV_SCALE_NONE/SKYCONS_FRAME_SIZE);
+  const auto colour=lv_color_hex(rgb&0xffffff);
+  if(lv_color_to_u32(lv_obj_get_style_image_recolor(image,LV_PART_MAIN))!=lv_color_to_u32(colour))
+    lv_obj_set_style_image_recolor(image,colour,0);
+  if(lv_obj_get_style_image_recolor_opa(image,LV_PART_MAIN)!=LV_OPA_COVER)
+    lv_obj_set_style_image_recolor_opa(image,LV_OPA_COVER,0);
+  lv_obj_set_y(image,0);showSkyconsFrame(image);
+  lv_obj_remove_flag(viewport,LV_OBJ_FLAG_HIDDEN);
+  return true;
+#endif
+}
+#endif
+
 void fitWeatherClockImage(TileRt& r, int x, int y, int iconW, int headerH, int maxFrameSize) {
   if (!r.pngIcon) return;
   if (r.def->weatherIcons != 3) {

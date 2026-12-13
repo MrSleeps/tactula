@@ -16,6 +16,13 @@
 #include "tactula_settings.h"
 #include "config.h"
 #include <src/libs/tjpgd/tjpgd.h>
+#if LV_USE_LODEPNG
+// LVGL builds LodePNG as C; its bundled header places C++ overloads inside
+// extern "C" unless the optional C++ wrapper is disabled for this include.
+#define LODEPNG_NO_COMPILE_CPP
+#include <src/libs/lodepng/lodepng.h>
+#undef LODEPNG_NO_COMPILE_CPP
+#endif
 
 namespace deck {
 namespace {
@@ -829,6 +836,52 @@ bool wallDecodeCamera(const uint8_t* data, size_t bytes, int w, int h, uint16_t*
   return decodeCameraOrArtwork(data, bytes, w, h, pixels, false);
 }
 bool wallDecodeArtwork(const uint8_t* data, size_t bytes, int w, int h, uint16_t* pixels) {
+#if LV_USE_LODEPNG
+  static const uint8_t signature[] = {137,80,78,71,13,10,26,10};
+  if (data && bytes >= 24 && !memcmp(data,signature,sizeof(signature))) {
+    if (!pixels || w < 1 || h < 1) return false;
+    auto be32 = [](const uint8_t* p) -> uint32_t {
+      return (uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|p[3];
+    };
+    // Bound uncompressed size before calling the decoder on the worker.
+    const uint32_t sw=be32(data+16), sh=be32(data+20);
+    if (!sw || !sh || sw>1024 || sh>1024 || uint64_t(sw)*sh>512u*512u ||
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM)<size_t(sw)*sh*12+256u*1024u) return false;
+    // LVGL's fork of LodePNG returns an owned lv_draw_buf_t, not the
+    // upstream library's flat RGBA allocation. Its data is still RGBA
+    // here (LVGL's own PNG decoder swaps red/blue after this call).
+    unsigned char* result=nullptr;
+    unsigned iw=0,ih=0;
+    const unsigned error=lodepng_decode32(&result,&iw,&ih,data,bytes);
+    auto* decoded=reinterpret_cast<lv_draw_buf_t*>(result);
+    if (error || !decoded || iw!=sw || ih!=sh || !decoded->data ||
+        decoded->header.stride<sw*4u ||
+        uint64_t(decoded->header.stride)*(sh-1)+sw*4u>decoded->data_size) {
+      if(decoded)lv_draw_buf_destroy(decoded);
+      return false;
+    }
+    const uint8_t* rgba=decoded->data;
+    const size_t stride=decoded->header.stride;
+    // Fit rather than crop app logos. Composite transparency onto a neutral
+    // dark background because the native artwork surface uses RGB565.
+    constexpr uint8_t bg=24;
+    constexpr uint16_t matte=(bg>>3)<<11 | (bg>>2)<<5 | (bg>>3);
+    std::fill(pixels,pixels+size_t(w)*h,matte);
+    int dw=w,dh=std::max(1,int(uint64_t(w)*sh/sw));
+    if(dh>h){dh=h;dw=std::max(1,int(uint64_t(h)*sw/sh));}
+    const int dx=(w-dw)/2,dy=(h-dh)/2;
+    for(int y=0;y<dh;++y)for(int x=0;x<dw;++x){
+      const auto* p=rgba+size_t(uint64_t(y)*sh/dh)*stride+4*size_t(uint64_t(x)*sw/dw);
+      const unsigned a=p[3];
+      const unsigned r=(p[0]*a+bg*(255-a)+127)/255;
+      const unsigned g=(p[1]*a+bg*(255-a)+127)/255;
+      const unsigned b=(p[2]*a+bg*(255-a)+127)/255;
+      pixels[size_t(y+dy)*w+x+dx]=(r>>3)<<11|(g>>2)<<5|(b>>3);
+    }
+    lv_draw_buf_destroy(decoded);
+    return true;
+  }
+#endif
   return decodeCameraOrArtwork(data, bytes, w, h, pixels, true);
 }
 
@@ -837,9 +890,13 @@ bool wallLoadPicture(const char* path, int w, int h, uint16_t* pixels) {
 }
 
 bool wallValidateJpeg(const char* path, bool portrait) {
-#if defined(BOARD_IS_JC8012P4A1C)
-  if (jpegLoad(path, portrait ? 800 : 1280, portrait ? 1280 : 800, nullptr)) return true;
-#endif
+  // Use the board's panel geometry rather than assuming all P4s are 1280x800.
+  constexpr int shortSide = NATIVE_W < NATIVE_H ? NATIVE_W : NATIVE_H;
+  constexpr int longSide = NATIVE_W > NATIVE_H ? NATIVE_W : NATIVE_H;
+  if (jpegLoad(path, portrait ? shortSide : longSide,
+               portrait ? longSide : shortSide, nullptr)) return true;
+  // The renderer also supports legacy S3 JPEGs on larger panels.
+  if (shortSide == 320 && longSide == 480) return false;
   return jpegLoad(path, portrait ? 320 : 480, portrait ? 480 : 320, nullptr);
 }
 

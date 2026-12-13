@@ -3,18 +3,65 @@
 #include "debug_log.h"
 #include "p4_trace.h"
 #include "deck_ui_int.h"
+#if defined(TACTULA_TTF_BENCH) && TACTULA_TTF_BENCH && !defined(TACTULA_TTF_UI)
+#include "deck_ttf_bench.h"
+#endif
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "tactula_module_sdk.h"
+#include "deck_native.h"
+#endif
+#endif
 #include "deck_auth.h"
 #if defined(BOARD_IS_JC8012P4A1C)
 #include "p4_board.h"
 #endif
 #include <utility>
 #include "deck_mqtt.h"
+#if defined(BOARD_IS_WAVESHARE_7B)
+#include "agent.h"
+#endif
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
 #include "deck_office_bambu.h"
 #endif
 #include "psram_json.h"
 
 namespace deckui {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+void nativeDisplayDimensions(uint32_t& width,uint32_t& height){
+  width=logicalW();height=logicalH();
+}
+bool nativeTime24h(){return netSettings.use24h;}
+int nativeThemeGet(tactula_native_theme* out) {
+  if(!out||out->size<sizeof(tactula_native_theme))return -1;
+  out->flags=(themeUsesModernLayout(s_theme)?TACTULA_THEME_MODERN:0) |
+    (themeUsesGlassMode(s_theme)||s_theme==THEME_GLASS?TACTULA_THEME_GLASS:0) |
+    (s_theme==THEME_DAYLIGHT?TACTULA_THEME_DAY:0);
+  out->background=C_BG;out->tile=C_TILE;out->border=C_TILE_LINE;out->chip=C_CHIP;
+  out->text=C_TEXT;out->text_on=C_TEXT_ON;out->title=C_TITLE;out->muted=C_DIM;
+  out->ok=C_OK;out->track=C_TRACK;out->panel=C_PANEL;out->button=C_BUTTON;
+  return 0;
+}
+uint32_t nativeThemeColour(uint32_t rgb){return modernColour(rgb&0xffffff);}
+const void* nativeThemeFont(uint32_t px){
+  switch(px){case 12:return deckTextFont(12);case 14:return deckTextFont(14);
+    case 20:return deckTextFont(20);case 28:return deckTextFont(28);
+    case 40:return deckTextFont(40);case 56:return clockFont56();case 72:return clockFont72();default:
+#if defined(TACTULA_TTF_UI) && TACTULA_TTF_UI
+      return deckTextFontExtension(px);
+#else
+      return nullptr;
+#endif
+  }
+}
+const void* nativeThemeIcon(const char* name,uint32_t px,uint32_t* cp){
+  if(!name||!cp||strnlen(name,65)>64||px<8||px>64)return nullptr;
+  *cp=iconCodepoint(String(name));
+  return *cp?iconFont(px,*cp):nullptr;
+}
+#endif
+
 
 // Page images are refreshed one per pass, at most this often (each costs
 // ~40 ms of loop time at 480x320).
@@ -179,6 +226,7 @@ static String s_buttonPage, s_buttonRequest;
 static bool s_buttonCleanup = false;
 static uint32_t s_navAt = 0;
 static String s_navLastPage;
+static bool s_navHeld = false;
 Page s_pages[MAX_PAGES];
 std::vector<TileRt> s_tiles;
 // A web upload/delete can happen while a gesture is active. Refresh when idle.
@@ -446,6 +494,27 @@ bool tilePinAccess(const TileRt& r, bool prompt) {
   openUpdatePin(idx, r.page);
   return false; // never replay a tap/drag after PIN entry
 }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+// Alternative players must already be configured as ordinary, unprotected
+// Media Player tiles. A PIN grant for one tile never unlocks another.
+void nativeMediaOutputs(std::vector<String>& out) {
+  if(s_dashboardLocked)return;
+  for(const auto& r:s_tiles){
+    if(!r.def||r.off||r.def->requirePin||r.def->sub!="__module_widget"||
+       r.def->text!="module:media-player:player")continue;
+    const String id=deck::nativeMediaPlayerSelection(r.def->moduleSelection);
+    if(!id.startsWith("media_player."))continue;
+    if(std::find(out.begin(),out.end(),id)==out.end())out.push_back(id);
+    if(out.size()>=16)return;
+  }
+}
+bool nativeMediaOutputAllowed(const String& id) {
+  if(s_dashboardLocked)return false;
+  for(const auto& r:s_tiles)if(r.def&&!r.off&&!r.def->requirePin&&
+      r.def->sub=="__module_widget"&&r.def->text=="module:media-player:player"&&deck::nativeMediaPlayerSelection(r.def->moduleSelection)==id)return true;
+  return false;
+}
+#endif
 static bool editorNeedsPin() {
   const auto policy = deckAuth::editorPolicy();
   if (policy == deckAuth::RequirePin || (policy == deckAuth::Legacy && deckAuth::widgetPinEnabled())) return true;
@@ -604,8 +673,8 @@ static void openUpdatePin(int target, int page) {
   const int keyH = std::min(large ? 76 : 42, (h - 16 - 2*pad - headH - fieldH - statusH - 6*gap)/4);
   const int ch = 2*pad + headH + fieldH + statusH + 4*keyH + 6*gap;
   const int innerW = cw - 2*pad;
-  const lv_font_t* labelFont = large ? &deck_font_20 : &deck_font_14;
-  const lv_font_t* keyFont = large ? &deck_font_28 : &deck_font_20;
+  const lv_font_t* labelFont = large ? deckTextFont(20) : deckTextFont(14);
+  const lv_font_t* keyFont = large ? deckTextFont(28) : deckTextFont(20);
   // A full-screen scrim consumes taps; dashboard controls cannot receive them.
   s_firmwareConfirm = lv_obj_create(lv_layer_top());
   lv_obj_remove_style_all(s_firmwareConfirm);
@@ -692,7 +761,7 @@ static void openDashboardLockCover() {
   lv_obj_set_style_bg_opa(s_firmwareConfirm, LV_OPA_TRANSP, 0);
   auto* label = lv_label_create(s_firmwareConfirm);
   lv_label_set_text(label, "Locked - tap to unlock");
-  lv_obj_set_style_text_font(label, logicalW() >= 800 ? &deck_font_20 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(label, logicalW() >= 800 ? deckTextFont(20) : deckTextFont(14), 0);
   lv_obj_set_style_text_color(label, lv_color_hex(C_TEXT), 0);
   lv_obj_set_style_bg_color(label, lv_color_hex(C_PANEL), 0);
   lv_obj_set_style_bg_opa(label, LV_OPA_COVER, 0);
@@ -738,7 +807,7 @@ static void addPinShield(TileRt& r, size_t index) {
   lv_obj_center(shield);
   auto* label = lv_label_create(shield);
   lv_label_set_text(label, "PIN");
-  lv_obj_set_style_text_font(label, &deck_font_12, 0);
+  lv_obj_set_style_text_font(label, deckTextFont(12), 0);
   lv_obj_set_style_text_color(label, lv_color_white(), 0);
   lv_obj_set_style_bg_color(label, lv_color_hex(C_PANEL), 0);
   lv_obj_set_style_bg_opa(label, LV_OPA_80, 0);
@@ -774,9 +843,9 @@ static void openFirmwareConfirmation(lv_event_t*) {
   const int gap = large ? 16 : 10;
   const int buttonH = large ? 60 : 40;
   const int innerW = cw - 2 * pad;
-  const lv_font_t* titleFont = large ? &deck_font_28 : &deck_font_20;
-  const lv_font_t* bodyFont = large ? &deck_font_20 : &deck_font_14;
-  const lv_font_t* buttonFont = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* titleFont = large ? deckTextFont(28) : deckTextFont(20);
+  const lv_font_t* bodyFont = large ? deckTextFont(20) : deckTextFont(14);
+  const lv_font_t* buttonFont = large ? deckTextFont(20) : deckTextFont(14);
   const char* heading = st.staged ? "Install verified update?" :
                         st.downloading ? "Firmware downloading" :
                         "Firmware update available";
@@ -868,6 +937,64 @@ static void openFirmwareConfirmation(lv_event_t*) {
   }
 }
 
+#if defined(BOARD_IS_WAVESHARE_7B)
+// Resolve icons through the installed MDI font; no baked glyph assets or
+// module-specific codepoints. A short text fallback preserves the privacy
+// indication when the icon pack is missing or the font cache is exhausted.
+static lv_obj_t* makeVoiceHeaderIcon(Page& p,const char* name,const char* fallback,uint32_t colour) {
+  auto* label=lv_label_create(p.root);
+  const uint32_t cp=iconCodepoint(name);
+  const lv_font_t* font=cp?iconFont(20,cp):nullptr;
+  if(font){char glyph[5];iconUtf8(cp,glyph);lv_obj_set_style_text_font(label,font,0);lv_label_set_text(label,glyph);}
+  else{lv_obj_set_style_text_font(label,deckTextFont(12),0);lv_label_set_text(label,fallback);}
+  lv_obj_set_style_text_color(label,lv_color_hex(colour),0);
+  lv_obj_remove_flag(label,LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(label,LV_OBJ_FLAG_SCROLLABLE);
+  return label;
+}
+
+static void layoutVoiceHeader(Page& p,bool force=false) {
+  if(!p.title||!p.wifi||!p.updateBadge)return;
+  const bool supported=s_header&&agentVoiceControlsSupported();
+  const bool micOff=supported&&!agentVoiceControlState(VOICE_MICROPHONE);
+  const bool speakerOff=supported&&!agentVoiceControlState(VOICE_INTERNAL_SPEAKER);
+  constexpr int slot=28;
+  const int wifiRight=p.hasClockTile?12:62;
+  int count=0;bool changed=false;
+  auto update=[&](lv_obj_t*& label,bool visible,const char* name,const char* fallback,uint32_t colour){
+    bool created=false;
+    if(visible&&!label){label=makeVoiceHeaderIcon(p,name,fallback,colour);created=true;}
+    if(!label)return;
+    const bool wasVisible=!lv_obj_has_flag(label,LV_OBJ_FLAG_HIDDEN);
+    if(visible!=wasVisible){showObj(label,visible);changed=true;}
+    if(visible){
+      // Keep the visible icons packed immediately left of Wi-Fi, independent
+      // of the clock tile and regardless of which switch is disabled.
+      if(force||created||changed||p.voiceHeaderCount!=(micOff+speakerOff))
+        lv_obj_align(label,LV_ALIGN_TOP_RIGHT,-wifiRight-20-slot*count,5);
+      ++count;
+    }
+    changed=changed||created;
+  };
+  update(p.voiceMicOff,micOff,"mdi:microphone-off","MIC",C_CRIT);
+  update(p.voiceSpeakerOff,speakerOff,"mdi:volume-off","SPK",C_WARN);
+  if(force||count!=p.voiceHeaderCount)
+    lv_obj_align(p.updateBadge,LV_ALIGN_TOP_RIGHT,-wifiRight-19-slot*count,0);
+  // Elide long names only while voice indicators need space. Leave the
+  // ordinary header layout unchanged when the switches are both on.
+  const bool otaVisible=!lv_obj_has_flag(p.updateBadge,LV_OBJ_FLAG_HIDDEN);
+  const int titleWidth=count?std::max(1,logicalW()-12-wifiRight-20-slot*count-(otaVisible?36:0)):0;
+  if(titleWidth!=p.voiceTitleWidth){
+    lv_label_set_long_mode(p.title,titleWidth?LV_LABEL_LONG_MODE_DOTS:LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(p.title,titleWidth?titleWidth:LV_SIZE_CONTENT);
+    lv_obj_set_height(p.title,titleWidth?HEADER_H-5:LV_SIZE_CONTENT);
+    p.voiceTitleWidth=titleWidth;changed=true;
+  }
+  if(changed||count!=p.voiceHeaderCount)p.stale=true;
+  p.voiceHeaderCount=static_cast<uint8_t>(count);
+}
+#endif
+
 // Shows or hides a tiles page's top bar; the grid takes the freed height.
 void layoutHeader(Page& p) {
   if (!p.grid) return;
@@ -891,6 +1018,9 @@ void layoutHeader(Page& p) {
   // Reclaim the clock's space for the Wi-Fi indicator on clock-tile pages.
   lv_obj_align(p.wifi, LV_ALIGN_TOP_RIGHT, p.hasClockTile ? -12 : -62, 8);
   if (p.updateBadge) lv_obj_align(p.updateBadge, LV_ALIGN_TOP_RIGHT, p.hasClockTile ? -31 : -81, 0);
+#if defined(BOARD_IS_WAVESHARE_7B)
+  layoutVoiceHeader(p,true);
+#endif
   const int top = s_header ? HEADER_H : 0;
   lv_obj_set_pos(p.grid, 0, top);
   lv_obj_set_size(p.grid, w, h - top);
@@ -1016,7 +1146,7 @@ void addTilesPage(const PageDef& def) {
   }
 #endif
   lv_label_set_text(t, pageTitle.c_str());
-  lv_obj_set_style_text_font(t, &deck_font_20, 0);
+  lv_obj_set_style_text_font(t, deckTextFont(20), 0);
   lv_obj_set_style_text_color(t, lv_color_hex(C_TITLE), 0);
   lv_obj_set_pos(t, 12, 5);
   p.clock = lv_label_create(p.root);
@@ -1307,7 +1437,9 @@ void destroyPages(bool keepGlass = false) {
   if (s_firmwareConfirm) closeFirmwareConfirm(nullptr);
   lockWidgets();
   s_editorGrant = -1;
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   inlineClimateFlush();  // Don't lose an unsent setpoint during page rebuild.
+#endif
   clearGlassCache();
   edClose();
   closeModal();
@@ -1352,19 +1484,32 @@ void syncSwipeZones() {
     lv_obj_get_coords(s_pages[a].root, &root);
     for (const TileRt& r : s_tiles) {
       if (r.page != a || n == MAX_PAGE_TILES) continue;
-      lv_obj_t* control = r.fill ? r.obj :
-          r.climDial && !r.off && !lv_obj_has_flag(r.climDial, LV_OBJ_FLAG_HIDDEN) ? r.climDial : nullptr;
+      lv_obj_t* control = r.fill ? r.obj : nullptr;
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
+      if(!control&&r.climDial&&!r.off&&!lv_obj_has_flag(r.climDial,LV_OBJ_FLAG_HIDDEN))control=r.climDial;
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
       const bool volume = !r.off && r.haMediaVolume &&
                           !lv_obj_has_flag(r.haMediaVolume, LV_OBJ_FLAG_HIDDEN);
       if (volume) control = r.haMediaVolume;
+      int extraHit=volume?9:0;
+#else
+      int extraHit=0;
+#endif
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      if(!control&&r.obj&&!r.off){
+        control=deck::nativeDragControl(r.obj);
+        if(control)extraHit=deck::NATIVE_DRAG_HIT_PAD;
+      }
+#endif
       if (!control) continue;
       lv_area_t t;
       lv_obj_get_coords(control, &t);
-      if (volume) {
-        t.x1 -= 9;
-        t.x2 += 9;
-        t.y1 -= 9;
-        t.y2 += 9;
+      if (extraHit) {
+        t.x1 -= extraHit;
+        t.x2 += extraHit;
+        t.y1 -= extraHit;
+        t.y2 += extraHit;
       }
       z[n++] = {(int16_t)(t.x1 - root.x1), (int16_t)(t.y1 - root.y1), (int16_t)(t.x2 - root.x1),
                 (int16_t)(t.y2 - root.y1)};
@@ -1696,6 +1841,9 @@ void updateHeaders() {
       else lv_obj_add_flag(page.updateBadge, LV_OBJ_FLAG_HIDDEN);
       page.stale = true;
     }
+#if defined(BOARD_IS_WAVESHARE_7B)
+    layoutVoiceHeader(page);
+#endif
   }
   const int wifi = WiFi.status() == WL_CONNECTED ? 1 : 0;
   if (wifi != s_lastWifi) {
@@ -1794,9 +1942,23 @@ static void navigationTick() {
   if (s_navLastPage != activeId) {
     s_navLastPage = activeId;
     s_navAt = millis();
+    s_navHeld = false;
   }
   if (!s_cfg.returnMinutes || s_autoTo.length() || s_pages[sh.active].def->autoShow) return;
   const uint32_t now = millis(), wait = uint32_t(s_cfg.returnMinutes) * 60000UL;
+  const PageDef& page = *s_pages[sh.active].def;
+  const bool held = page.returnHoldAlways ||
+      (page.returnHoldEntity.length() &&
+       haEntityStateMatches(page.returnHoldEntity, page.returnHoldStates));
+  if (held) {
+    s_navHeld = true;
+    return;
+  }
+  if (s_navHeld) {
+    // Give the user a full inactivity interval once the hold ends.
+    s_navHeld = false;
+    s_navAt = now;
+  }
   if (now - s_navAt < wait || now - touchLastActivity() < wait) return;
   int target = pageIndexOf(s_cfg.returnPage);
   if (target < 0 || s_pages[target].def->buttonOnly) {
@@ -1868,7 +2030,9 @@ void frameCatchUp() {
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   bambuSync();
 #endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   inlineClimateTick();
+#endif
   httpSync();
   whenSync();
   s_frameSync = false;
@@ -1948,6 +2112,33 @@ using namespace deckui;
 
 static String s_deckBootSource;
 static String s_deckBootError;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+void deckStartupModuleOrder(std::vector<String>& out) {
+  // Use the actual first displayed page (including conditional visibility),
+  // then the remaining configured pages; grouped children are ordinary tiles.
+  auto collect=[&](const PageDef& page){
+    for(const auto& t:page.tiles){
+      if(t.sub!="__module_widget"||!t.text.startsWith("module:"))continue;
+      const int sep=t.text.indexOf(':',7);if(sep<0)continue;
+      const String id=t.text.substring(7,sep);
+      if(id.length()&&std::find(out.begin(),out.end(),id)==out.end())out.push_back(id);
+    }
+  };
+  const PageDef* active=nullptr;
+  if(s_count&&sh.active>=0&&sh.active<s_count)active=s_pages[sh.active].def;
+  if(active)collect(*active);
+  else for(const auto& p:s_cfg.pages)if(!p.buttonOnly&&p.shown){active=&p;collect(p);break;}
+  for(const auto& p:s_cfg.pages)if(&p!=active)collect(p);
+}
+void deckModuleSelections(const String& module,const String& fallback,std::vector<String>& out,bool inheritEmpty) {
+  const String prefix=String("module:")+module+":";
+  for(const auto& p:s_cfg.pages) for(const auto& t:p.tiles) {
+    if(t.sub!="__module_widget" || !t.text.startsWith(prefix))continue;
+    const String& v=(t.moduleSelectionSet&&(!inheritEmpty||t.moduleSelection.length()))?t.moduleSelection:fallback;
+    if(v.length() && std::find(out.begin(),out.end(),v)==out.end())out.push_back(v);
+  }
+}
+#endif
 String deckBootConfigSource() { return s_deckBootSource; }
 String deckBootConfigError() { return s_deckBootError; }
 
@@ -1968,6 +2159,9 @@ bool deckBegin(uint8_t rotation) {
   loadBootConfig();
 #endif
   lv_init();
+#if defined(TACTULA_TTF_UI) && TACTULA_TTF_UI
+  deckTextFontInit();
+#endif
   lv_tick_set_cb(tickCb);
   s_disp = lv_display_create(logicalW(), logicalH());
   lv_display_set_color_format(s_disp, LV_COLOR_FORMAT_RGB565);
@@ -1983,7 +2177,7 @@ bool deckBegin(uint8_t rotation) {
   setPalette(dispSettings.theme);
   lv_obj_t* scr = lv_screen_active();
   lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
-  lv_obj_set_style_text_font(scr, &deck_font_14, 0);
+  lv_obj_set_style_text_font(scr, deckTextFont(14), 0);
   lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
   return true;
@@ -2019,7 +2213,15 @@ void deckLoadDashboard() {
 #if defined(BOARD_IS_JC8012P4A1C)
   deckShowBootSplash("Building dashboard...");
 #endif
+  const uint32_t initialBuildMs = millis();
   buildPages();
+#if defined(TACTULA_TTF_UI) && TACTULA_TTF_UI
+  debugSerial.printf("TTF UI initial dashboard build_ms=%u internal_free=%u psram_free=%u\n",
+      (unsigned)(millis() - initialBuildMs), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+#else
+  (void)initialBuildMs;
+#endif
   s_indev = lv_indev_create();
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(s_indev, indevRead);
@@ -2027,6 +2229,9 @@ void deckLoadDashboard() {
   touchBegin();
   debugSerial.printf("Deck: LVGL %d.%d.%d up, %d pages, %dx%d\n", LVGL_VERSION_MAJOR,
                 LVGL_VERSION_MINOR, LVGL_VERSION_PATCH, s_count, logicalW(), logicalH());
+#if defined(TACTULA_TTF_BENCH) && TACTULA_TTF_BENCH && !defined(TACTULA_TTF_UI)
+  deckTtfBenchSchedule();
+#endif
 }
 
 #if defined(BOARD_IS_JC8012P4A1C)
@@ -2272,7 +2477,8 @@ void deckTick() {
 #endif
   if (!renderOnly) {
     presenceTick();
-    frameTick();
+    if (frameActive()) p4Trace::run(p4Trace::Stage::PhotoFrame, [&] { frameTick(); });
+    else frameTick();
   }
   const bool screenLocked = displaySleepingForTouch() || manualDisplayOff() ||
       frameActive() || getScreenState() != SCREEN_DECK;
@@ -2374,7 +2580,7 @@ void deckTick() {
       !touchIsDown() && compMode() == COMP_NONE && !sh.owned);
 
   if (frameActive()) {
-    frameTick();
+    p4Trace::run(p4Trace::Stage::PhotoFrame, [&] { frameTick(); });
     if (!compOwnsScreen()) {
       dailyBarSync();
       p4Trace::run(p4Trace::Stage::Render, [&] { lv_timer_handler(); });
@@ -2399,7 +2605,9 @@ void deckTick() {
     updateHeaders();
     blinkClocks();
     animateWeatherClocks();
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
     tickHaMediaSheet();
+#endif
     qpUpdateStatus(false);
   });
   p4Trace::run(p4Trace::Stage::HomeAssistant, [&] { haSync(); });
@@ -2409,7 +2617,9 @@ void deckTick() {
   p4Trace::run(p4Trace::Stage::PrinterUi, [&] { bambuSync(); });
 #endif
   p4Trace::run(p4Trace::Stage::ClimateHttp, [] {
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
     inlineClimateTick();
+#endif
     httpSync();
   });
   p4Trace::run(p4Trace::Stage::Layout, [] {
@@ -2437,7 +2647,7 @@ void deckRefreshNow() {
 }
 
 void deckApplyRotation(uint8_t rotation) {
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
   // The BSP configures PPA and touch rotation at panel startup.
   if (s_disp && (rotation & 3) != panelRotation())
     debugSerial.println("Display: P4 rotation will apply on restart");
@@ -2542,6 +2752,7 @@ bool deckApplyConfig(const String& text, String& err) {
   s_buttonPage = s_buttonRequest = "";
   s_buttonCleanup = false;
   s_navAt = millis();
+  s_navHeld = false;
   buildPages();
   s_deckBootSource = "/deck.json";
   s_deckBootError = "";
@@ -2581,6 +2792,58 @@ void deckRefreshPrinterPage() {
                 (unsigned)s_cfg.pages.size());
 }
 #endif
+
+void deckPageReturnJson(JsonObject out) {
+  out["returnMinutes"] = s_cfg.returnMinutes;
+  out["returnPage"] = s_cfg.returnPage;
+  JsonArray pages = out["pages"].to<JsonArray>();
+  for (const auto& page : s_cfg.pages) {
+    if (page.buttonOnly) continue;
+    JsonObject item = pages.add<JsonObject>();
+    item["id"] = page.id;
+    item["name"] = page.name;
+  }
+}
+
+bool deckSetPageReturn(uint16_t minutes, const String& page, String& err) {
+  if (minutes == s_cfg.returnMinutes && page == s_cfg.returnPage) return true;
+  if (minutes > 1440) {
+    err = "Automatic page return must be 0 to 1440 minutes.";
+    return false;
+  }
+  if (!s_disp || s_deckBootError.length()) {
+    err = "Dashboard layout is not available for saving. Check Pages & tiles.";
+    return false;
+  }
+  if (page.length()) {
+    bool found = false;
+    for (const auto& p : s_cfg.pages)
+      if (p.id == page && !p.buttonOnly) { found = true; break; }
+    if (!found) {
+      err = "Choose an available normal dashboard page.";
+      return false;
+    }
+  }
+  String text;
+  deckConfigText(text);
+  JsonDocument doc(psramJson());
+  if (deserializeJson(doc, text) || !doc["pages"].is<JsonArray>()) {
+    err = "Could not read the saved dashboard.";
+    return false;
+  }
+  // Preserve the layout and tile actions; update only navigation preferences.
+  if (!doc["pageReturn"].is<JsonObject>()) doc["pageReturn"].to<JsonObject>();
+  doc["pageReturn"]["returnMinutes"] = minutes;
+  doc["pageReturn"]["returnPage"] = page;
+  text = "";
+  serializeJson(doc, text);
+  DeckConfig checked;
+  if (!deckConfigStore(text, checked, err)) return false;
+  s_cfg.returnMinutes = checked.returnMinutes;
+  s_cfg.returnPage = checked.returnPage;
+  s_navAt = millis();
+  return true;
+}
 
 String deckLedEntity() { return s_cfg.ledEntity; }
 

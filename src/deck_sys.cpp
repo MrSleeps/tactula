@@ -6,6 +6,7 @@
 #include "wifi_manager.h"
 #include <WiFi.h>
 #include <lvgl.h>
+#include "deck_text_font.h"
 
 namespace deck {
 namespace {
@@ -82,17 +83,17 @@ void badge(lv_obj_t* parent, const char* symbol, uint32_t bg, uint32_t fg, bool 
   lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(c, lv_color_hex(bg), 0);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_t* l = text(c, symbol, largeScreen ? &deck_font_28 : &deck_font_20, fg);
+  lv_obj_t* l = text(c, symbol, largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(20), fg);
   lv_obj_center(l);
 }
 
 void buildSplash(lv_obj_t* col, bool largeScreen) {
   logoMark(col, largeScreen ? 42 : 30);
   gap(col, largeScreen ? 16 : 6);
-  text(col, PRODUCT_NAME, &lv_font_montserrat_40, C_TITLE);
-  text(col, "v" FW_VERSION, largeScreen ? &deck_font_28 : &deck_font_14, C_DIM);
+  text(col, PRODUCT_NAME, deckui::deckTextFont(40), C_TITLE);
+  text(col, "v" FW_VERSION, largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(14), C_DIM);
   gap(col, largeScreen ? 16 : 8);
-  s_splashStatus = text(col, "Starting...", largeScreen ? &deck_font_28 : &deck_font_20, C_TEXT);
+  s_splashStatus = text(col, "Starting...", largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(20), C_TEXT);
   const int dotSize = largeScreen ? 16 : 8;
   lv_obj_t* dots = box(col, LV_FLEX_FLOW_ROW, dotSize);
   s_splashStep = 0;
@@ -115,34 +116,41 @@ void buildConnected(lv_obj_t* col, bool largeScreen) {
   }
   badge(col, LV_SYMBOL_OK, 0x192E50, 0x48A5FF, largeScreen);
   gap(col, largeScreen ? 16 : 6);
-  text(col, "Connected to Wi-Fi", largeScreen ? &lv_font_montserrat_40 : &deck_font_20, C_TITLE);
-  auto* ssid = text(col, WiFi.SSID().c_str(), largeScreen ? &deck_font_28 : &deck_font_14, C_BLUE);
+  text(col, "Connected to Wi-Fi", largeScreen ? deckui::deckTextFont(40) : deckui::deckTextFont(20), C_TITLE);
+  auto* ssid = text(col, WiFi.SSID().c_str(), largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(14), C_BLUE);
   lv_obj_set_width(ssid, logicalW() - 32);
   lv_label_set_long_mode(ssid, LV_LABEL_LONG_MODE_DOTS);
-  text(col, WiFi.localIP().toString().c_str(), largeScreen ? &deck_font_28 : &deck_font_20, C_TEXT);
+  text(col, WiFi.localIP().toString().c_str(), largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(20), C_TEXT);
   if (netSettings.mdnsEnabled && netSettings.hostname[0]) {
     String host = String("http://") + netSettings.hostname + ".local";
-    auto* label = text(col, host.c_str(), largeScreen ? &deck_font_20 : &deck_font_14, C_DIM);
+    auto* label = text(col, host.c_str(), largeScreen ? deckui::deckTextFont(20) : deckui::deckTextFont(14), C_DIM);
     lv_obj_set_width(label, logicalW() - 32);
     lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
   }
   gap(col, largeScreen ? 10 : 4);
-  text(col, "Loading dashboard...", largeScreen ? &deck_font_20 : &deck_font_14, C_DIM);
+  text(col, "Loading dashboard...", largeScreen ? deckui::deckTextFont(20) : deckui::deckTextFont(14), C_DIM);
 }
 
 // Same setup view is used by the 10.1-inch P4 firmware. The original
 // JC3248 layout, fonts, colour palette and QR encoding are preserved.
+// Use the large system-screen typography on the 1024x600 Waveshare too.
+// Test the short side so the same choice survives portrait rotation.
+bool largeSystemScreen(int w, int h) { return w >= 600 && h >= 600; }
+
 void buildApSetup(lv_obj_t* root, bool landscape) {
   tactula_setup::buildApSetup(root, landscape, getAPSSID(),
                               WIFI_AP_PASSWORD, WiFi.softAPIP().toString(),
-                              logicalW() >= 800 && logicalH() >= 800);
+                              largeSystemScreen(logicalW(), logicalH()));
 }
 
 void buildOta(lv_obj_t* col, int w, int h) {
-  const bool large = w >= 800 && h >= 800;
+  const bool large = largeSystemScreen(w, h);
   const int shortSide = w < h ? w : h;
-  const int diameter = large ? (shortSide * 60 / 100) : shortSide * 85 / 100;
-  const int stroke = large ? 20 : 9;
+  // Keep the 7B's update ring spacious enough for large text. Preserve
+  // the original ring proportions on smaller and 800px-short-side screens.
+  const bool medium = large && shortSide < 800;
+  const int diameter = shortSide * (medium ? 80 : (large ? 60 : 85)) / 100;
+  const int stroke = medium ? 15 : (large ? 20 : 9);
   auto* ring = lv_obj_create(col);
   lv_obj_remove_style_all(ring);
   lv_obj_set_size(ring, diameter, diameter);
@@ -168,10 +176,10 @@ void buildOta(lv_obj_t* col, int w, int h) {
   lv_obj_set_width(content, diameter * 79 / 100);
   lv_obj_center(content);
   logoMark(content, large ? 26 : 23);
-  s_otaTitle = text(content, "Updating firmware", large ? &deck_font_28 : &deck_font_20, C_TITLE);
-  s_otaPct = text(content, "0%", large ? &lv_font_montserrat_40 : &deck_font_28, C_BLUE);
-  s_otaInfo = text(content, "Receiving", large ? &deck_font_20 : &deck_font_14, C_TEXT);
-  s_otaNote = text(content, "Keep the power on.", large ? &deck_font_20 : &deck_font_14, C_DIM);
+  s_otaTitle = text(content, "Updating firmware", large ? deckui::deckTextFont(28) : deckui::deckTextFont(20), C_TITLE);
+  s_otaPct = text(content, "0%", large ? deckui::deckTextFont(40) : deckui::deckTextFont(28), C_BLUE);
+  s_otaInfo = text(content, "Receiving", large ? deckui::deckTextFont(20) : deckui::deckTextFont(14), C_TEXT);
+  s_otaNote = text(content, "Keep the power on.", large ? deckui::deckTextFont(20) : deckui::deckTextFont(14), C_DIM);
   for (auto* label : {s_otaTitle, s_otaInfo, s_otaNote}) {
     lv_obj_set_width(label, diameter * 76 / 100);
     lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
@@ -192,7 +200,7 @@ void build(ScreenState st) {
   destroy();
   if (st == SCREEN_DECK) return;
   const int w = logicalW(), h = logicalH();
-  const bool largeScreen = w >= 800 && h >= 800;
+  const bool largeScreen = largeSystemScreen(w, h);
   // Opaque and clickable: covers the pages and swallows their taps.
   s_root = lv_obj_create(lv_layer_sys());
   lv_obj_remove_style_all(s_root);

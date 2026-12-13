@@ -175,8 +175,10 @@ void touchTask(void*) {
         s_activity = true;
         x0 = x;
         y0 = y;
-        state = G_PENDING;
         noSwipe = uiNoSwipeAt(x, y);
+        // Slider/dial ownership is captured for the entire contact, rather
+        // than waiting until the pointer has already crossed swipe slop.
+        state = noSwipe ? G_PASS : G_PENDING;
         nsamples = 0;
       }
       lastX = x;
@@ -192,7 +194,8 @@ void touchTask(void*) {
       if ((state == G_PENDING || state == G_WAIT) && !s_suppress) {
         const GestureState was = state;
         const int dx = x - x0, dy = y - y0;
-        if (noSwipe && (abs(dx) >= SLOP_PX || abs(dy) >= SLOP_PX)) {
+        if (state == G_PENDING && !noSwipe) noSwipe = uiNoSwipeAt(x0, y0);
+        if (noSwipe) {
           state = G_PASS;  // a slider tile takes the drag
         } else if (abs(dx) >= SLOP_PX && abs(dx) > abs(dy)) {
           // Finger moving left reveals the next page.

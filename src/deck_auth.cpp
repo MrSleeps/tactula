@@ -1,4 +1,7 @@
 #include "optional_preferences.h"
+#include "debug_log.h"
+#include <esp_err.h>
+#include <nvs.h>
 #include "deck_auth.h"
 
 #include <Preferences.h>
@@ -80,10 +83,26 @@ bool sameFingerprint(const uint8_t a[HASH_SIZE], const uint8_t b[HASH_SIZE]) {
 }
 
 bool derive(const uint8_t* password, size_t length, const Record& record,
-            uint8_t output[HASH_SIZE]) {
-  return mbedtls_pkcs5_pbkdf2_hmac_ext(
+            uint8_t output[HASH_SIZE], int* error = nullptr) {
+  const int result = mbedtls_pkcs5_pbkdf2_hmac_ext(
       MBEDTLS_MD_SHA256, password, length,
-      record.salt, SALT_SIZE, record.iterations, HASH_SIZE, output) == 0;
+      record.salt, SALT_SIZE, record.iterations, HASH_SIZE, output);
+  if (error) *error = result;
+  return result == 0;
+}
+
+void logPasswordStorageError(const char* stage, esp_err_t error) {
+  debugSerial.printf("Auth: password save %s failed: %s (0x%x)\n",
+                     stage, esp_err_to_name(error), (unsigned)error);
+  nvs_stats_t stats = {};
+  const esp_err_t status = nvs_get_stats(nullptr, &stats);
+  if (status == ESP_OK) {
+    debugSerial.printf("Auth: NVS used=%u free=%u total=%u namespaces=%u\n",
+                       (unsigned)stats.used_entries, (unsigned)stats.free_entries,
+                       (unsigned)stats.total_entries, (unsigned)stats.namespace_count);
+  } else {
+    debugSerial.printf("Auth: NVS statistics unavailable: %s\n", esp_err_to_name(status));
+  }
 }
 }  // namespace
 
@@ -196,13 +215,30 @@ bool setPassword(const String& password) {
   next.version = VERSION;
   next.iterations = ITERATIONS;
   esp_fill_random(next.salt, sizeof(next.salt));
+  int cryptoError = 0;
   if (!derive(reinterpret_cast<const uint8_t*>(password.c_str()),
-              password.length(), next, next.hash)) return false;
+              password.length(), next, next.hash, &cryptoError)) {
+    debugSerial.printf("Auth: password derivation failed: %d\n", cryptoError);
+    return false;
+  }
 
-  Preferences prefs;
-  if (!prefs.begin(NAMESPACE, false)) return false;
-  const bool ok = prefs.putBytes(KEY, &next, sizeof(next)) == sizeof(next);
-  prefs.end();
+  // Use the same default NVS partition, namespace, key and blob as Preferences,
+  // but retain the ESP-IDF error instead of collapsing failures to false.
+  nvs_handle_t handle;
+  esp_err_t result = nvs_open(NAMESPACE, NVS_READWRITE, &handle);
+  if (result != ESP_OK) {
+    logPasswordStorageError("open", result);
+    return false;
+  }
+  const char* stage = "write";
+  result = nvs_set_blob(handle, KEY, &next, sizeof(next));
+  if (result == ESP_OK) {
+    stage = "commit";
+    result = nvs_commit(handle);
+  }
+  nvs_close(handle);
+  const bool ok = result == ESP_OK;
+  if (!ok) logPasswordStorageError(stage, result);
   if (ok) {
     clearCache();
     stored = next;

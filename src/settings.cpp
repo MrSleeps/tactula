@@ -1,5 +1,6 @@
 #include "debug_log.h"
 #include "tactula_settings.h"
+#include "deck_date_format.h"
 #include "config.h"
 #include "led.h"       // sanitizeLedPin()
 #include "haptic.h"    // sanitizeHapticPin()
@@ -153,7 +154,9 @@ bool validWallEvery(int minutes) {
 }
 
 void defaultDisplaySettings(DisplaySettings& ds) {
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  ds.rotation         = 1;   // landscape, mapped to native EK79007 rotation 0
+#elif defined(BOARD_IS_JC8012P4A1C)
   ds.rotation         = 3;   // landscape, matching the validated panel orientation
 #else
   ds.rotation         = 1;   // landscape
@@ -384,6 +387,7 @@ void loadSettings() {
   backlightSettings.nightEnabled = backlightSettings.nightEnabled ? 1 : 0;
   if (backlightSettings.nightStartMinute >= 24 * 60) backlightSettings.nightStartMinute = 22 * 60;
   if (backlightSettings.nightEndMinute >= 24 * 60) backlightSettings.nightEndMinute = 7 * 60;
+  if (!validSystemDateFormat(netSettings.dateFormat)) netSettings.dateFormat = 0;
   netSettings.hostname[sizeof(netSettings.hostname) - 1] = '\0';
   // Previously saved hostnames may lack the product prefix. Keep their
   // suffix but normalize the effective name before WiFi initializes.
@@ -420,6 +424,17 @@ void saveManualDisplayOffSetting() {
   if (!displayPrefs.putBool("manualoff", manualDisplayOffSetting))
     debugSerial.println("Display: could not save manual screen state");
   displayPrefs.end();
+}
+
+bool saveAudioVolume(uint8_t volume) {
+  if(volume>100)return false;
+  if(audioSettings.volume==volume)return true;
+  Preferences audioPrefs;
+  if(!audioPrefs.begin(s_settingsNamespace,false))return false;
+  const bool ok=audioPrefs.putUChar("audvol",volume)==sizeof(uint8_t);
+  audioPrefs.end();
+  if(ok)audioSettings.volume=volume;
+  return ok;
 }
 
 void saveSettings() {

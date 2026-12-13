@@ -203,7 +203,7 @@ struct NetworkSettings {
   uint8_t timezoneIndex;  // persisted timezone mode (legacy byte, unchanged layout)
   char timezoneStr[64];   // POSIX TZ string
   bool use24h;            // top bar clock: 24h (default) or 12h
-  uint8_t dateFormat;     // unused
+  uint8_t dateFormat;     // low 3 bits: date style; bit 3: ordinal (preserves NVS layout)
   bool mdnsEnabled;       // advertise <hostname>.local over mDNS
   char hostname[32];      // sanitized [a-z0-9-], default "tactula-<MAC6>"
 };
@@ -231,6 +231,9 @@ bool validWallEvery(int minutes);
 bool validFrameEvery(int minutes);
 void loadSettings();
 void saveSettings();
+// Loop-only volume update, persisted to the same key as the Sounds page.
+// Does not rewrite unrelated settings or start/stop any audio task.
+bool saveAudioVolume(uint8_t volume);
 bool factoryResetSettings();
 void defaultDisplaySettings(DisplaySettings& ds);
 void defaultNetworkSettings(NetworkSettings& ns);

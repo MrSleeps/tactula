@@ -16,7 +16,10 @@
 
 namespace deck {
 
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+static constexpr int NATIVE_W = 1024;
+static constexpr int NATIVE_H = 600;
+#elif defined(BOARD_IS_JC8012P4A1C)
 static constexpr int NATIVE_W = 800;
 static constexpr int NATIVE_H = 1280;
 #else
@@ -53,6 +56,7 @@ void panelShare(void (*fn)(void* ctx, int lo, int hi), void* ctx, int n, int bat
 // right).
 void panelSetRotation(uint8_t rotation);
 uint8_t panelRotation();
+uint8_t panelNativeRotation(); // physical framebuffer transform
 int logicalW();
 int logicalH();
 

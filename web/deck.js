@@ -26,6 +26,17 @@
 .dk-group-item{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--ink);text-align:center;overflow-wrap:anywhere}
 .dk-group-item.boxed{background:var(--card-2);border-radius:6px;padding:3px}
 .dk-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.dk-widget-toolbar{margin:16px 0 10px}
+.dk-widget-menu{position:relative;min-width:0}
+.dk-widget-menu summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}
+.dk-widget-menu summary::-webkit-details-marker{display:none}
+.dk-widget-chevron{width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin-top:-3px}
+.dk-widget-menu[open] .dk-widget-chevron{transform:rotate(225deg);margin-top:3px}
+.dk-widget-menu-items{position:absolute;top:calc(100% + 5px);left:0;z-index:30;min-width:190px;width:max-content;max-width:min(280px,calc(100vw - 48px));max-height:320px;overflow:auto;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);box-shadow:0 8px 24px #0003}
+.dk-widget-menu-items button{display:block;width:100%;border:0;background:transparent;color:var(--ink);text-align:left;font:inherit;font-size:13px;cursor:pointer;padding:9px 12px;border-radius:6px}
+.dk-widget-menu-items button:hover,.dk-widget-menu-items button:focus-visible{background:var(--card-2);color:var(--accent-d)}
+@media(max-width:560px){.dk-widget-menu-items{position:static;margin-top:5px;max-width:100%;min-width:0;width:100%}.dk-widget-menu[open]{flex-basis:100%}}
+
 .dk-status{display:flex;align-items:center;gap:8px;font:13px var(--mono);color:var(--mute);margin-top:12px}
 .dk-dot{width:9px;height:9px;border-radius:50%;background:var(--faint)}.dk-dot.ok{background:var(--ok)}.dk-dot.err{background:var(--err)}.dk-dot.busy{background:var(--warn)}
 .dk-tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}
@@ -46,7 +57,7 @@
 .dk-pin-row .check-text strong{white-space:nowrap}
 .dk-pin-row .ct-hint{display:inline;margin:0;line-height:1.4;overflow-wrap:normal}
 
-.dk-more{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px 12px;padding-top:10px;border-top:1px solid var(--line)}
+.dk-module-setting{grid-column:1/-1;min-width:0;display:grid;gap:6px;padding-top:10px;border-top:1px solid var(--line)}.dk-module-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.dk-module-controls select{flex:1 1 180px;width:auto;min-width:0;max-width:100%}.dk-module-controls .btn{flex:none}.dk-more{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:16px 12px;padding-top:10px;border-top:1px solid var(--line)}
 .dk-more .field{margin:0}.dk-sec,.dk-grp.flat>.field::before{font:600 11px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}.dk-sec{grid-column:1/-1}.dk-grp.flat{display:contents}.dk-grp.flat>.field::before{content:"\\a0";display:block;margin-bottom:8px}.dk-grp.flat>.field:first-child::before{content:var(--t)}.dk-grp.wide{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 12px;min-width:0}.dk-more input[data-group-key="label"]{display:block;width:100%;min-width:0;background:var(--card);color:var(--ink);border:1px solid var(--line-2);border-radius:var(--r-md);font:13px var(--sans)}
 .dk-more input[data-group-key="label"]:focus{outline:2px solid var(--accent);outline-offset:1px}
 .dk-more .field-label{display:flex;align-items:center;min-height:17px;margin-bottom:6px}.dk-more .field-label .tip-btn{width:15px;height:15px;margin-left:6px;font-size:10px}.dk-warn{margin-left:8px;color:var(--warn);font-weight:600;text-transform:none;letter-spacing:0}.dk-more .field-hint.tip{margin:0 0 6px}.dk-oib i{font:18px dkmdi, dkcbi;font-style:normal;line-height:1;margin-right:6px;vertical-align:-3px}.dk-more .wide{grid-column:1/-1}.dk-more select,.dk-more input,.dk-more textarea{max-width:none;padding:7px 10px;font-size:13px}
@@ -90,22 +101,54 @@
 .dk-ibtn i{font:28px dkmdi, dkcbi;font-style:normal;line-height:1}.dk-ibtn small{font:10px var(--mono);color:var(--dim);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* Two-pane page editor on large desktops; all existing controls remain in the DOM. */
 @media(min-width:1500px){
-  .content-inner:has(> #deckSection.active){max-width:1560px}
+  .content-inner:has(> #deckSection.active){max-width:1500px;margin-inline:auto}
   #dkPage .dk-split{display:grid;grid-template-columns:minmax(0, min(48%, 700px)) minmax(0, 1fr);column-gap:24px;align-items:start}
   #dkPage .dk-left{position:sticky;top:calc(var(--topbar-h, 56px) + 12px);min-width:0}
   #dkPage .dk-right{min-width:0}
   #dkPage .dk-left .dk-grid{max-width:700px;margin-top:0}
 }
 @media(max-width:560px){.dk-tile{grid-template-columns:36px minmax(0,1fr)}.dk-tact{grid-column:1/-1}.dk-save{margin:18px -16px -18px;padding:12px 16px}}
+
+/* Visual editing workspace: selected widget inspector, not a full list of forms. */
+#deckSection .dk-workspace{padding:20px;overflow:visible}
+#dkPage .dk-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px, 34%);gap:24px;align-items:start}
+#dkPage .dk-left{min-width:0;position:sticky;top:calc(var(--topbar-h) + 18px)}
+#dkPage .dk-right{min-width:0;background:var(--card-2);border:1px solid var(--line);border-radius:14px;padding:18px}
+#dkPage .dk-right [hidden],#dkPage [data-tile-row][hidden]{display:none!important}
+#dkPage .dk-grid{max-width:100%;margin:12px auto;background:var(--inset);border:5px solid var(--line-2);border-radius:14px;padding:8px}
+#dkPage .dk-grid.pt{max-width:min(100%, 520px)}
+.content-inner:has(> #deckSection.active){max-width:1500px;margin-inline:auto}
+/* Preserve the device aspect ratio while fitting the preview to the viewport.
+   --dk-ratio is supplied by renderPage and covers both S3 and P4. */
+#dkPage .dk-left .dk-grid:not(.pt),#dkPage .dk-left .dk-grid.pt{width:min(100%, calc(var(--dk-canvas-height) * var(--dk-ratio)));max-width:100%;margin-inline:auto}
+#dkPage .dk-left{--dk-canvas-height:clamp(220px, calc(100dvh - 320px), 640px)}
+@media(max-width:1050px){#dkPage .dk-left{--dk-canvas-height:clamp(220px, 54dvh, 580px)}}
+.dk-canvas-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.dk-canvas-top .dk-row{margin:0!important}
+.dk-inspector-tabs{display:flex;gap:6px;margin-bottom:20px}
+.dk-inspector-tabs .btn{flex:1}
+#dkPage .dk-phead,#dkPage .dk-page-properties .grid-2{grid-template-columns:1fr}
+#dkPage .dk-page-properties .field input,#dkPage .dk-page-properties .field select{max-width:100%}
+#dkPage .dk-tile{grid-template-columns:36px minmax(0,1fr);padding:0;border:0;background:transparent}
+#dkPage .dk-tact{grid-column:1/-1;justify-content:flex-start}
+#dkPage .dk-more{grid-template-columns:minmax(0,1fr)}
+#dkPage .dk-more .dk-grp.wide{grid-template-columns:minmax(0,1fr)}
+#dkPage .dk-group-membership{min-width:0}
+#dkPage .dk-widget-toolbar{margin:14px 0}
+#dkPage .dk-widget-toolbar .field-label{font-size:13px}
+#dkPage .dk-gt.sel{outline:2px solid var(--accent);outline-offset:-2px}
+#dkPage .dk-cap{margin:10px 0}
+@media(max-width:1050px){#dkPage .dk-split{grid-template-columns:1fr}#dkPage .dk-left{position:static}}
+@media(max-width:560px){#deckSection .dk-workspace{padding:12px}#dkPage .dk-right{padding:12px}}
 `;
   const st = document.createElement("style");
   st.textContent = CSS;
   document.head.appendChild(st);
   const sec = document.getElementById("deckSection");
   if (!sec) return;
-  sec.innerHTML = `<div class="page-header"><h1 class="page-h1">Deck</h1><p class="page-lede">Build and edit your touchscreen pages and tiles. Configure the Home Assistant connection under Home Assistant in the sidebar.</p></div>
+  sec.innerHTML = `<div class="page-header"><h1 class="page-h1">Dashboard editor</h1><p class="page-lede">Build your pages, arrange widgets and customise their appearance.</p></div>
 <div id="dkBootWarning" class="card" role="alert" hidden style="border-color:var(--warn);margin-bottom:16px"></div>
-<div class="card"><div class="card-head"><h2 class="card-title">Pages and tiles</h2></div>
+<div class="card dk-workspace"><div class="card-head"><h2 class="card-title">Pages</h2></div>
 <label class="check-row standalone" style="margin-bottom:14px"><input type="checkbox" id="dkHeader"><span class="check-box"></span><span class="check-text"><strong>Show the top bar</strong><span class="ct-hint">Page name, WiFi and clock above the tiles. Also switchable in the quick panel on the device.</span></span></label>
 <div class="dk-tabs" id="dkTabs"></div><div id="dkPage"></div>
 <div class="dk-save"><span class="dk-msg" id="dkMsg">No changes</span><button type="button" class="btn btn-accent" id="dkSave">Save to device</button></div></div>`;
@@ -221,6 +264,22 @@
         '<label class="check-row standalone"><input type="checkbox" id="dkPAuto"' +
         (p.auto ? " checked" : "") +
         '><span class="check-box"></span><span class="check-text"><strong>Switch to it when it appears</strong><span class="ct-hint">The deck slides to this page when the condition starts to hold, and back to the page shown before when it stops. A page that goes away while shown always hands over to another page first.</span></span></label>';
+    return h;
+  }
+  function pageReturnField(p) {
+    const hold = p.returnHold;
+    const mode = hold === true ? "never" : hold && typeof hold === "object" ? "entity" : "normal";
+    let h = '<div class="field"><label class="field-label" for="dkPRMode">Automatic page return</label><select id="dkPRMode">' +
+      opt("normal", "Follow global timeout", mode === "normal") +
+      opt("never", "Never automatically leave this page", mode === "never") +
+      opt("entity", "Stay while an entity is in a state", mode === "entity") +
+      '</select><p class="field-hint">Only affects the automatic return timer. Swiping, sleep, photo frame and locking still work normally.</p></div>';
+    if (mode === "entity") {
+      h += '<div class="grid-2"><div class="field"><label class="field-label" for="dkPREntity">Home Assistant entity</label><input id="dkPREntity" value="' +
+        esc(hold.entity || "") + '" placeholder="media_player.living_room" spellcheck="false"></div>' +
+        '<div class="field"><label class="field-label" for="dkPRStates">Keep page open in these states</label><input id="dkPRStates" value="' +
+        esc(hold.states || "") + '" placeholder="playing, paused" spellcheck="false" maxlength="128"><p class="field-hint">Separate states with commas, e.g. on, playing, paused. When none match, the normal timeout starts again.</p></div></div>';
+    }
     return h;
   }
   /* Tile colours: a picker, presets, Auto = the key left out of deck.json. */
@@ -1329,7 +1388,109 @@
   }
   const pages = () => deck.pages;
   const MAX_PAGES = 8; // firmware MAX_DECK_PAGES, counts every page in deck.json
-  let bambuAvailable = false;
+  let bambuAvailable = false, legacyClimate = true, legacyMedia = true;
+  let moduleWidgets = [], moduleRegistryAvailable = false;
+  const moduleOptions=new Map(), moduleDiscoveries=new Map();
+  async function discoverModuleOptions(id,force=false) {
+    if(moduleDiscoveries.has(id))return moduleDiscoveries.get(id);
+    if(!force&&moduleOptions.has(id))return moduleOptions.get(id);
+    const pending=(async()=>{
+      const result=await api("/api/modules/native/options?id="+encodeURIComponent(id));
+      if(!Array.isArray(result?.options))throw new Error(result?.message||"Discovery failed");
+      if(result.options.length)moduleOptions.set(id,result.options);
+      else if(force)moduleOptions.delete(id);
+      return result.options;
+    })();
+    moduleDiscoveries.set(id,pending);
+    try{return await pending;}finally{moduleDiscoveries.delete(id);}
+  }
+  async function refreshModuleWidgets() {
+    try {
+      const r=await api("/api/modules/widgets",{cache:"no-store"});
+      moduleRegistryAvailable=Array.isArray(r?.widgets);
+      moduleWidgets=moduleRegistryAvailable?r.widgets:[];
+      const ids=[...new Set(moduleWidgets.filter(hasModuleSelector).map(w=>w.module_id))];
+      await Promise.allSettled(ids.map(id=>discoverModuleOptions(id)));
+    } catch(e) { moduleRegistryAvailable=false; moduleWidgets=[]; }
+  }
+  function widgetToolbar(){
+    const entry=(id,label)=>'<button type="button" id="'+id+'">'+esc(label)+'</button>';
+    const menu=(label,items)=>'<details class="dk-widget-menu"><summary class="btn"><span>'+esc(label)+'</span><span aria-hidden="true" class="dk-widget-chevron"></span></summary><div class="dk-widget-menu-items">'+items+'</div></details>';
+    const builtin=(label,items)=>menu(label,items.map(([id,name])=>entry(id,name)).join(""));
+    let html='<div class="dk-widget-toolbar"><span class="field-label">Add a widget</span><div class="dk-row">';
+    const moduleEntry=w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>';
+    const isBambuWidget=w=>w.module_id==="bambu";
+    const isMediaWidget=w=>!isBambuWidget(w)&&(w.category==="Media"||w.module_id==="media-player");
+    const isHaWidget=w=>!isBambuWidget(w)&&!isMediaWidget(w)&&(w.category==="Home Assistant"||w.setting?.kind==="ha_entity");
+    const haBuiltins=[["dkAddTile","Entity tile"],...(legacyClimate?[["dkAddClimate","Climate controls"]]:[]),...(legacyMedia?[["dkAddHaMedia","Media controls"]]:[]),["dkAddTemperature","Temperature"]];
+    html+=menu("Home Assistant",haBuiltins.map(([id,name])=>entry(id,name)).join("")+moduleWidgets.filter(isHaWidget).map(moduleEntry).join(""));
+    const mediaWidgets=moduleWidgets.filter(isMediaWidget);
+    if(mediaWidgets.length)html+=menu("Media",mediaWidgets.map(moduleEntry).join(""));
+    html+=builtin("Display",[["dkAddClock","Clock"],["dkAddWeatherClock","Weather clock"],["dkAddWeather","Weather"],["dkAddText","Text / heading"],["dkAddGroup","Group"]]);
+    html+=builtin("Controls",[["dkAddHttp","HTTP button"],["dkAddAction","Action"],["dkAddNav","Navigation"],["dkAddHttpSensor","HTTP sensor"]]);
+    const bambuWidgets=moduleWidgets.filter(isBambuWidget);
+    if(bambuWidgets.length)html+=menu("Bambu printer",bambuWidgets.map(moduleEntry).join(""));
+    if(bambuAvailable)html+=builtin("Bambu (built-in)",[["dkAddBambu","Bambu widget"]]);
+    const groups=new Map();
+    for(const w of moduleWidgets){
+      if(isBambuWidget(w)||isHaWidget(w)||isMediaWidget(w))continue;
+      const key=w.module_id||w.id;
+      if(!groups.has(key))groups.set(key,{label:w.category||String(key).replace(/[-_]+/g," ").replace(/^./,c=>c.toUpperCase()),widgets:[]});
+      groups.get(key).widgets.push(w);
+    }
+    const other=[];
+    for(const group of groups.values()){
+      if(group.widgets.length===1&&!group.widgets[0].category){other.push(...group.widgets);continue;}
+      html+=menu(group.label,group.widgets.map(w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>').join(""));
+    }
+    if(other.length)html+=menu("Other modules",other.map(w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>').join(""));
+    return html+'</div></div>';
+  }
+  document.addEventListener("click",e=>{document.querySelectorAll(".dk-widget-menu[open]").forEach(menu=>{if(!menu.contains(e.target))menu.open=false;});});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape"){const menu=document.querySelector(".dk-widget-menu[open]");if(menu){menu.open=false;menu.querySelector("summary").focus();}}});
+  function moduleWidget(t) { return moduleWidgets.find(w=>w.id===t.moduleWidget); }
+  function hasModuleSelector(w){return w?.setting?.kind==='ha_device'||w?.setting?.kind==='ha_entity';}
+  function moduleSetting(t,i,w) {
+    if(!hasModuleSelector(w))return "";
+    const news=w.module_id==="news";
+    const noun=news?"news feeds":w.setting.kind==="ha_entity"?"entities":"devices", single=news?"news feed":w.setting.kind==="ha_entity"?"entity":"device";
+    const options=moduleOptions.get(w.module_id)||[];
+    // Do not replace a saved selection just because discovery omitted an offline device.
+    const media=w.module_id==="media-player", inherits=media||w.setting.inherits_default===true;
+    if(!inherits&&t.moduleSelection===undefined){
+      const initial=w.setting.default||(options.length===1?options[0].value:"");
+      if(initial){t.moduleSelection=initial;setDirty(true);}
+    }
+    const value=inherits?(t.moduleSelection||""):(t.moduleSelection??w.setting.default??"");
+    const list=[...options];
+    if(inherits){
+      const preferred=w.setting.default||"";
+      const name=options.find(o=>o.value===preferred)?.label||preferred;
+      const defaultLabel=preferred?"Use default ("+name+")":"Use default (not configured)";
+      if(value&&!list.some(o=>o.value===value))list.push({value,label:value+" (saved)"});
+      return '<div class="dk-module-setting"><label for="dkModuleSelection'+i+'">'+esc(media?"Media player":w.setting.label)+'</label><div class="dk-module-controls"><select id="dkModuleSelection'+i+'" data-module-selection="'+i+'"><option value=""'+(!value?' selected':'')+'>'+esc(defaultLabel)+'</option>'+list.map(o=>'<option value="'+esc(o.value)+'"'+(o.value===value?' selected':'')+'>'+esc(o.label)+'</option>').join("")+'</select><button type="button" class="btn" data-module-discover="'+i+'">'+(media?"Refresh players":"Refresh "+noun)+'</button></div></div>';
+    }
+    if(value&&!list.some(o=>o.value===value))list.push({value,label:value+" (saved)"});
+    if(list.length===1&&value===list[0].value){
+      return '<div class="dk-module-setting"><label>'+esc(w.setting.label)+'</label><div class="dk-module-controls"><span>'+esc(list[0].label)+'</span><button type="button" class="btn" data-module-discover="'+i+'">Refresh '+noun+'</button></div></div>';
+    }
+    if(!list.length)return '<div class="dk-module-setting"><label>'+esc(w.setting.label)+'</label><div class="dk-module-controls"><span>No '+noun+' found</span><button type="button" class="btn" data-module-discover="'+i+'">Discover '+noun+'</button></div></div>';
+    return '<div class="dk-module-setting"><label for="dkModuleSelection'+i+'">'+esc(w.setting.label)+'</label><div class="dk-module-controls"><select id="dkModuleSelection'+i+'" data-module-selection="'+i+'"><option value="">Select '+single+'</option>'+list.map(o=>'<option value="'+esc(o.value)+'"'+(o.value===value?' selected':'')+'>'+esc(o.label)+'</option>').join('')+'</select><button type="button" class="btn" data-module-discover="'+i+'">Refresh '+noun+'</button></div></div>';
+  }
+  function moduleExtraOptions(t,i,w){
+    return (w?.options||[]).map(o=>{
+      const value=t.moduleOptions?.[o.key]??o.default;
+      if(o.values==="@color"){
+        const custom=/^#[0-9a-f]{6}$/i.test(value);
+        return '<div class="dk-module-setting"><label>'+esc(o.label)+'</label><div class="dk-row"><input type="color" data-module-option="'+i+'" data-option-key="'+esc(o.key)+'" value="'+(custom?esc(value):"#ffffff")+'"><button type="button" class="btn'+(custom?'':' on')+'" data-module-color-auto="'+i+'" data-option-key="'+esc(o.key)+'">Auto</button><button type="button" class="btn'+(custom&&value.toLowerCase()==="#ffffff"?' on':'')+'" data-module-color-white="'+i+'" data-option-key="'+esc(o.key)+'">White</button></div></div>';
+      }
+      return '<div class="dk-module-setting"><label>'+esc(o.label)+'</label><select data-module-option="'+i+'" data-option-key="'+esc(o.key)+'">'+o.values.split("|").map(v=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(v)+'</option>').join("")+'</select></div>';
+    }).join("");
+  }
+  function moduleRow(t,i) {
+    const w=moduleWidget(t);
+    return '<div class="dk-tile"><span class="dk-ic">M</span><div class="dk-tmain"><b>'+esc(w?.name || t.label || "Module unavailable")+'</b><div class="dk-tsub">'+esc(w?w.entity:"Missing module · reinstall to restore")+'</div></div><div class="dk-tact">'+sizeSel(t,i)+'<button type="button" class="btn" data-u="'+i+'">↑</button><button type="button" class="btn" data-x="'+i+'">×</button></div>'+moduleSetting(t,i,w)+moduleExtraOptions(t,i,w)+'<div class="dk-more"><div class="field wide">'+lbl("Widget background","Standalone removes the entire tile background and border.")+'<select data-clock-box="'+i+'">'+opt("0","Standalone (no box or border)",t.box===false)+opt("1","Boxed (background and border)",t.box!==false)+'</select></div>'+(t.box!==false?lookOff(t,i):'')+'</div></div>';
+  }
   let bambuEnabled = false;
   const visible = () => ["deck", "homeassistant"].includes(document.querySelector(".page.active")?.dataset.page);
 
@@ -1697,6 +1858,7 @@
   }
   function gtile(t, k, a) {
     if (t.type === 'group') return groupPreview(t, k, a);
+    if (t.type === 'module') return '<div class="dk-gt'+(k===sel?' sel':'')+'" data-g="'+k+'"'+(a?' style="grid-area:'+garea(a)+';justify-content:center;text-align:center"':'')+'><b>'+esc(moduleWidget(t)?.name || t.label || "Module unavailable")+'</b>'+(a?'<span class="dk-rs" data-rs="'+k+'"></span>':'')+'</div>';
     if (t.type === 'text') return '<div class="dk-gt'+(k===sel?' sel':'')+'" data-g="'+k+'"'+(a?' style="grid-area:'+garea(a)+';white-space:pre-wrap;justify-content:center;text-align:'+['left','center','right'][t.textAlign ?? 1]+'"':'')+'>'+esc(t.text || 'Text')+(a?'<span class="dk-rs" data-rs="'+k+'"></span>':'')+'</div>';
     const en = entMap[t.entity], d = domainOf(t.entity);
     const ck = t.type === "clock" || t.type === "weather-clock";
@@ -1862,10 +2024,8 @@
     };
   }
   function selectTile(i) {
-    sel = i;
+    sel = i; more = i; inspectorMode = "widget";
     renderPage();
-    const row = document.querySelector('[data-tile-row="' + i + '"]');
-    if (row) row.scrollIntoView({block:'nearest',behavior:'smooth'});
   }
   const insideRect = (ev,b) => ev.clientX >= b.left && ev.clientX <= b.right &&
                                ev.clientY >= b.top && ev.clientY <= b.bottom;
@@ -2038,7 +2198,7 @@
         pinAll(p, at);
         if (tgt.j >= 0) setPos(p.tiles[tgt.j], cell(tgt.to.x, tgt.to.y, tgt.to.w, tgt.to.h));
         setPos(p.tiles[k], cell(tgt.x, tgt.y, tgt.w, tgt.h));
-        sel = k;
+        sel = k; more = k; inspectorMode = "widget";
         setDirty(true);
       }
       renderPage();
@@ -2068,7 +2228,7 @@
           (b.onclick = () => {
             cur = +b.dataset.i;
             sel = -1;
-            more = -1;
+            more = -1; inspectorMode = "page";
             render();
           }),
       );
@@ -2080,6 +2240,7 @@
         tiles: [],
       });
       cur = pages().length - 1;
+      sel = -1; more = -1; inspectorMode = "page";
       setDirty(true);
       render();
     };
@@ -2135,6 +2296,7 @@
     renderTabs();
     renderPage();
   }
+  let inspectorMode = "page", inspectorAdvanced = false;
   function renderPage() {
     const ps = pages();
     const el = $("dkPage");
@@ -2143,6 +2305,7 @@
       return;
     }
     const p = ps[cur];
+    if (sel < 0 || !p.tiles[sel]) { sel = -1; inspectorMode = "page"; }
     if (groupingPage !== p || groupingOrientation !== ori) {
       resetGrouping();
       groupingPage = p;
@@ -2174,8 +2337,9 @@
             "</button>",
         )
         .join("") +
-      "</div>" +
-      whenBar(p) + layerPanel(p);
+      "</div>";
+    const orientationToolbar = h;
+    h = '<div class="dk-page-properties">' + whenBar(p) + layerPanel(p);
     h +=
       '<div class="grid-2 dk-phead"><div class="field"><label class="field-label">Page name</label><input type="text" id="dkPName" value="' +
       esc(p.name || "") +
@@ -2188,21 +2352,16 @@
         .map((n) => "<option" + (n === r ? " selected" : "") + ">" + n + "</option>")
         .join("") +
       '</select><button type="button" class="btn" id="dkPLeft" style="margin-left:auto">Move left</button><button type="button" class="btn" id="dkPRight">Move right</button><button type="button" class="btn" id="dkPDup">Duplicate</button><button type="button" class="btn btn-danger" id="dkPDel">Delete page</button></div></div></div>';
-    if ((p.id === "office_printer" || p.id === "office_ams") && !bambuEnabled)
-      h += '<p class="field-hint" style="margin:6px 0 12px">Saved layout · Hidden on the touchscreen while the Bambu printer is disabled. Your edits are preserved and return when the printer is enabled.</p>';
+    if(!bambuAvailable && (p.id==="office_printer"||p.id==="office_ams"||p.tiles.some(t=>t.type==="bambu")))
+      h += '<div class="note warn"><span class="note-k">Legacy printer layout</span><div><p>This layout uses the built-in v2 printer. Convert it to the installed Bambu module to keep its widgets and navigation.</p><button type="button" class="btn" id="dkMigrateBambu">Convert legacy printer layouts</button></div></div>';
+    else if ((p.id === "office_printer" || p.id === "office_ams") && !bambuEnabled && p.tiles.some(t=>t.type==="bambu"))
+      h += '<p class="field-hint">Saved layout · Hidden while the built-in printer is disabled.</p>';
     h += pageWhenField(p);
-    const nav = deck.pageReturn || {};
-    const choices = ps.filter(x => !x.buttonOnly);
+    h += pageReturnField(p);
     h += '<div class="field"><label class="field-label" for="dkPButtonOnly">Page navigation</label><select id="dkPButtonOnly">' +
       opt("normal", "Normal swipe navigation", !p.buttonOnly) +
       opt("button", "Only when opened by a navigation button", !!p.buttonOnly) +
       '</select><p class="field-hint">Button-only pages are omitted from normal navigation until opened. Entity conditions still apply.</p></div>';
-    h += '<div class="grid-2"><div class="field"><label class="field-label" for="dkReturnMinutes">Automatic page return (minutes)</label><input id="dkReturnMinutes" type="number" min="0" max="1440" step="1" value="' +
-      esc(String(nav.returnMinutes || 0)) + '"><p class="field-hint">0 disables return. Applies to all pages.</p></div>' +
-      '<div class="field"><label class="field-label" for="dkReturnPage">Return to page</label><select id="dkReturnPage">' +
-      opt("", "First available normal page", !nav.returnPage || !choices.some(x => x.id === nav.returnPage)) +
-      choices.map(x => opt(x.id, x.name || x.id, nav.returnPage === x.id)).join("") +
-      '</select></div></div>';
     h +=
       '<label class="check-row standalone dk-page-stack"><input type="checkbox" id="dkPStack"' +
       (stackedAt(ps, cur) ? " checked" : "") +
@@ -2210,7 +2369,9 @@
       '><span class="check-box"></span><span class="check-text"><strong>Below the previous page</strong><span class="ct-hint">Stacked pages form one column: swipe up and down between them, left and right to the next column. Move left/right moves a column head with its column, or swaps a stacked page within its column.</span></span></label>';
     // Large screens keep the page preview alongside the editable tile list.
     // At smaller widths the same sections stack in their original order.
-    h += '<div class="dk-split"><div class="dk-left">';
+    const pageProperties = h + '</div>';
+    h = '<div class="dk-split"><div class="dk-left"><div class="dk-canvas-top"><div><h2 class="card-title">'+esc(p.name || p.id)+'</h2><p class="field-hint">Arrange widgets on your touchscreen</p></div>'+orientationToolbar+'</div>';
+    h += widgetToolbar();
     h += '<div class="dk-row dk-group-toolbar" style="margin-bottom:8px">' +
       '<button type="button" class="btn' + (groupingMode ? ' btn-accent' : '') + '" id="dkGroupSelect" aria-pressed="' + groupingMode + '">' +
       (groupingMode ? 'Cancel selection' : 'Select tiles') + '</button>' +
@@ -2235,7 +2396,7 @@
       2 * c +
       ",minmax(0,1fr));grid-template-rows:repeat(" +
       2 * r +
-      ",minmax(0,1fr));aspect-ratio:" +
+      ",minmax(0,1fr));--dk-ratio:" + ((land ? landscapeWidth : landscapeHeight) / Math.max(1, (land ? landscapeHeight : landscapeWidth) - hd)) + ";aspect-ratio:" +
       (land ? landscapeWidth : landscapeHeight) +
       "/" +
       ((land ? landscapeHeight : landscapeWidth) - hd) +
@@ -2249,16 +2410,17 @@
         lost.map((k) => gtile(p.tiles[k], k, null)).join("") +
         "</div>";
     h +=
-      '<p class="field-hint">Drag a tile to move it, or onto another tile, which then moves to where the dragged one was; the corner handle resizes. Both go in half-cell steps. Tap a tile to find it in the list.</p>';
+      '<p class="field-hint">Drag a tile to move it, or onto another tile, which then moves to where the dragged one was; the corner handle resizes. Both go in half-cell steps. Select a widget to edit it in the inspector.</p>';
     if (sel >= 0 && p.tiles[sel] && ps.length > 1)
       h +=
         '<div class="dk-row"><span class="dk-tsub" style="margin:0">Move the selected tile to</span><select id="dkMvPg" style="width:auto">' +
         ps.map((q, i) => (i === cur ? "" : opt(String(i), q.name || q.id, false))).join("") +
         '</select><button type="button" class="btn" id="dkMv">Move</button></div>';
     h +=
-      '</div><div class="dk-right"><div class="dk-tiles">' +
+      '<p class="dk-cap">'+ +cells.toFixed(2)+' of '+c*r+' cells used</p></div><aside class="dk-right"><div class="dk-inspector-tabs"><button type="button" class="btn'+(inspectorMode==="page"?' btn-accent':'')+'" id="dkInspectPage">Page</button><button type="button" class="btn'+(inspectorMode==="widget"?' btn-accent':'')+'" id="dkInspectWidget">Widget</button></div><div id="dkPageProperties"'+(inspectorMode==="page"?'':' hidden')+'>'+pageProperties+'</div><div id="dkWidgetProperties"'+(inspectorMode==="widget"?'':' hidden')+'><label class="field"><span class="field-label">Selected widget</span><select id="dkWidgetSelect">'+opt("", "Choose a widget",sel<0)+p.tiles.map((t,i)=>opt(String(i),t.label||t.text||t.entity||t.moduleWidget||t.type||"Widget",i===sel)).join("")+'</select></label><div class="dk-tiles">' +
       p.tiles
         .map((t, i) => {
+          if (t.type === "module") return moduleRow(t,i);
           if (t.type === "text") return textRow(t, i);
           if (t.type === "group") return groupRow(t, i);
           if (t.type === "bambu") return bambuRow(t, i);
@@ -2315,7 +2477,7 @@
                 (SLIDER.includes(d) || t.type === "slider"
                   ? '<option value="slider"' + (t.type === "slider" ? " selected" : "") + ">Slider</option>"
                   : "") +
-                (d === "climate" || t.type === "climate"
+                (legacyClimate && (d === "climate" || t.type === "climate")
                   ? '<option value="climate"' + (t.type === "climate" ? " selected" : "") +
                     '>Climate controls</option>'
                   : "") +
@@ -2338,25 +2500,21 @@
         })
         .map((html, i) => {
           html = html.replace('<div class="dk-tile', '<div data-tile-row="' + i + '" class="dk-tile');
+          if(i!==sel)html=html.replace('data-tile-row="'+i+'"','data-tile-row="'+i+'" hidden');
           const end = html.lastIndexOf('</div>');
           const t = p.tiles[i];
-          const pin = t.type === "group" || t.type === "text" || t.type === "clock" ? "" :
+          const pin = t.type === "group" || t.type === "text" || t.type === "module" || t.type === "clock" ? "" :
             '<label class="check-row standalone dk-pin-row"><input type="checkbox" data-require-pin="' + i + '"' +
             (t.requirePin === true ? ' checked' : '') + '><span class="check-box"></span><span class="check-text"><strong>Require PIN</strong><span class="ct-hint">Use the widget PIN from Security.</span></span></label>';
           return html.slice(0, end) + pin + groupMembership(t, i) + layerMembership(p,t,i) + html.slice(end);
         })
         .join("") +
       "</div>";
-    h +=
-      '<p class="dk-cap">' +
-      +cells.toFixed(2) +
-      " of " +
-      c * r +
-      ' cells used</p><div class="dk-row" style="margin-top:12px"><button type="button" class="btn btn-accent" id="dkAddTile">+ Add tile from Home Assistant</button><button type="button" class="btn" id="dkAddClimate">+ Add climate controls</button><button type="button" class="btn" id="dkAddHttp">+ Add HTTP button</button><button type="button" class="btn" id="dkAddHaMedia">+ Add media controls</button><button type="button" class="btn" id="dkAddClock">+ Add clock</button><button type="button" class="btn" id="dkAddWeatherClock">+ Weather clock</button><button type="button" class="btn" id="dkAddGroup">+ Add group</button><button type="button" class="btn" id="dkAddText">+ Add text / heading</button><button type="button" class="btn" id="dkAddAction">+ Add action</button><button type="button" class="btn" id="dkAddNav">+ Add navigation</button><button type="button" class="btn" id="dkAddTemperature">+ Add temperature</button><button type="button" class="btn" id="dkAddWeather">+ Add weather</button><button type="button" class="btn" id="dkAddHttpSensor">+ Add HTTP sensor</button>' +
-      (bambuAvailable ? '<button type="button" class="btn" id="dkAddBambu">+ Add Bambu widget</button>' : '') +
-      "</div>" +
-      '<p class="field-hint">Chart and Bar need a wide tile (2x1 on most grids, a 2x0.5 one fits them in a row between the name and the number, a narrower one shows the number), so picking one makes a 1x1 tile 2x1.</p></div></div>';
+    h += (sel<0?'<p class="dk-empty">Select a widget on the canvas to edit its settings.</p>':'')+'</div></aside></div>';
     el.innerHTML = h;
+    $("dkInspectPage").onclick=()=>{inspectorMode="page";renderPage();};
+    $("dkInspectWidget").onclick=()=>{if(sel<0&&p.tiles.length){sel=0;more=0;}inspectorMode="widget";renderPage();};
+    $("dkWidgetSelect").onchange=e=>{if(e.target.value!=="")selectTile(Number(e.target.value));};
     el.querySelectorAll("[data-layer-preview]").forEach(x=>x.onclick=()=>{
       const id=x.dataset.layerPreview;
       if(id) {
@@ -2366,11 +2524,42 @@
       } else layerPreview.delete(p);
       renderPage();
     });
+    if($("dkMigrateBambu"))$("dkMigrateBambu").onclick=async()=>{
+      await refreshModuleWidgets();
+      const widgets=moduleWidgets.filter(w=>w.module_id==="bambu");
+      const map=new Map(widgets.map(w=>[w.id.split(":").pop(),w]));
+      const legacy=deck.pages.flatMap(page=>page.tiles.filter(t=>t.type==="bambu"));
+      if(!legacy.length||legacy.some(t=>!map.has(t.sub||"hero"))){alert("Start the current Bambu module first; all legacy widget types must be available.");return;}
+      const options=moduleOptions.get("bambu")||[];
+      const preferred=widgets[0]?.setting?.default||"";
+      const device=options.length===1?options[0].value:preferred;
+      if(!device){alert("Configure the default Bambu printer in Modules first.");return;}
+      if(!confirm("Convert "+legacy.length+" legacy Bambu widgets to module widgets? Export a backup first if you want to return to v2. Changes will only be written when you save."))return;
+      for(const page of deck.pages){
+        if(page.id==="office_printer"||page.id==="office_ams"){
+          // Reserved v2 page IDs are skipped by non-Bambu builds.
+          const old=page.id;let next="module_"+old;let n=2;
+          while(deck.pages.some(p=>p!==page&&p.id===next))next="module_"+old+"_"+n++;
+          page.id=next;
+          if(deck.pageReturn?.returnPage===old)deck.pageReturn.returnPage=next;
+          for(const other of deck.pages)for(const tile of other.tiles)for(const action of [tile.tap,tile.hold,tile.doubleTap])if(action?.page===old)action.page=next;
+        }
+        for(const tile of page.tiles){
+          if(tile.type!=="bambu")continue;
+          const key=tile.sub||"hero",w=map.get(key);
+          tile.type="module";tile.moduleWidget=w.id;tile.moduleSelection=device;
+          tile.moduleOptions={appearance:tile.bambuLook==="classic"?"classic":"dashboard"};
+          if(key==="ams")tile.moduleOptions.ams_unit=String(tile.bambuAmsUnit||1);
+          delete tile.sub;delete tile.bambuLook;delete tile.bambuAmsUnit;
+        }
+      }
+      delete deck.bambu_pages_initialized;setDirty(true);render();
+    };
     $("dkAddText").onclick = () => {
       if (p.tiles.length >= 24) return alert("Maximum 24 tiles per page.");
       const t = {id:"text_"+Date.now().toString(36),type:"text",text:"No active print",textSize:2,textAlign:1,textVAlign:1};
       const layer=layerPreview.get(p); if(layer && (p.layers || []).some(l=>l.id===layer)) t.layer=layer;
-      setSize(t,"2x1"); p.tiles.push(t); sel=p.tiles.length-1; setDirty(true); renderPage();
+      setSize(t,"2x1"); p.tiles.push(t); sel=p.tiles.length-1;more=sel;inspectorMode="widget"; setDirty(true); renderPage();
     };
     $("dkAddLayer").onclick = () => {
       const id = prompt("Visibility layer name");
@@ -2575,6 +2764,23 @@
           renderPage();
         }),
     );
+    el.querySelectorAll("[data-module-color-white]").forEach(x=>x.onclick=()=>{const tile=p.tiles[+x.dataset.moduleColorWhite];tile.moduleOptions??={};tile.moduleOptions[x.dataset.optionKey]="#ffffff";setDirty(true);renderPage();});
+    el.querySelectorAll("[data-module-color-auto]").forEach(x=>x.onclick=()=>{const tile=p.tiles[+x.dataset.moduleColorAuto];tile.moduleOptions??={};delete tile.moduleOptions[x.dataset.optionKey];setDirty(true);renderPage();});
+    el.querySelectorAll("[data-module-option]").forEach(x=>x.onchange=()=>{const tile=p.tiles[+x.dataset.moduleOption];tile.moduleOptions??={};tile.moduleOptions[x.dataset.optionKey]=x.value;setDirty(true);renderPage();});
+    el.querySelectorAll("[data-module-selection]").forEach(x=>{
+      const store=()=>{const tile=p.tiles[+x.dataset.moduleSelection];if(tile&&tile.moduleSelection!==x.value){tile.moduleSelection=x.value;setDirty(true);}};
+      x.oninput=store;
+      x.onchange=store;
+    });
+    el.querySelectorAll("[data-module-discover]").forEach(x=>x.onclick=async()=>{
+      const t=p.tiles[+x.dataset.moduleDiscover],w=moduleWidget(t);if(!w)return;
+      x.disabled=true;x.textContent="Discovering…";
+      try {
+        const options=await discoverModuleOptions(w.module_id,true);
+        if(!options.length)alert("No devices found. Check Home Assistant and that the printer is online.");
+      }catch(e){alert(e.message||"Discovery failed");}
+      renderPage();
+    });
     el.querySelectorAll("[data-bambu-view]").forEach((x) => {
       x.onchange = (e) => {
         p.tiles[+x.dataset.bambuView].sub = e.target.value;
@@ -2614,6 +2820,24 @@
       (x) =>
         (x.onclick = () => {
           const t = p.tiles[+x.dataset.x];
+          // Freeze the visible page layout in both orientations before removing
+          // a tile. Otherwise first-free placement closes the hole it leaves.
+          // Hidden conditional tiles retain their existing coordinates.
+          const originalOrientation = ori;
+          try {
+            for (const orientation of ["landscape", "portrait"]) {
+              ori = orientation;
+              const at = layout(p);
+              p.tiles.forEach((tile, k) => {
+                if (tile !== t && !tile.parent && at[k]) {
+                  const a = at[k];
+                  setPos(tile, cell(a.x, a.y, a.w, a.h));
+                }
+              });
+            }
+          } finally {
+            ori = originalOrientation;
+          }
           if (t.type === 'group') releaseGroup(p, t.id);
           p.tiles.splice(+x.dataset.x, 1);
           sel = -1;
@@ -2858,15 +3082,36 @@
           renderPage();
         }),
     );
+    el.querySelectorAll("[data-add-module-widget]").forEach(btn=>btn.onclick=()=>{
+      const w=moduleWidgets.find(w=>w.id===btn.dataset.addModuleWidget);
+      if(!w)return;
+      if(p.tiles.length>=24)return alert("Maximum 24 tiles per page.");
+      const t={id:"mod_"+Date.now().toString(36),type:"module",moduleWidget:w.id,label:w.name};
+      if(hasModuleSelector(w)){
+        const options=moduleOptions.get(w.module_id)||[];
+        t.moduleSelection=(w.module_id==="media-player"||w.setting.inherits_default===true)?"":(w.setting.default||(options.length===1?options[0].value:""));
+      }
+      const layer=layerPreview.get(p);if(layer&&(p.layers||[]).some(l=>l.id===layer))t.layer=layer;
+      setSize(t,(w.default_width||2)+"x"+(w.default_height||1));
+      p.tiles.push(t);sel=p.tiles.length-1;more=sel;inspectorMode="widget";setDirty(true);renderPage();
+    });
+    el.querySelectorAll(".dk-widget-menu").forEach(menu=>{
+      menu.addEventListener("toggle",()=>{
+        if(menu.open)el.querySelectorAll(".dk-widget-menu[open]").forEach(other=>{if(other!==menu)other.open=false;});
+      });
+      menu.addEventListener("click",e=>{
+        if(e.target.closest(".dk-widget-menu-items button"))menu.open=false;
+      });
+    });
     $("dkAddTile").onclick = () => { dom = ""; openPicker(-1); };
-    $("dkAddClimate").onclick = () => { dom = "climate"; openPicker(-2); };
+    if ($("dkAddClimate")) $("dkAddClimate").onclick = () => { dom = "climate"; openPicker(-2); };
     $("dkAddHttpSensor").onclick = () => {
       p.tiles.push({
         id: "s" + Date.now().toString(36),
         type: "sensor",
         http: { url: "", path: "", poll: 30 },
       });
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       setDirty(true);
       renderPage();
     };
@@ -2900,7 +3145,7 @@
     el.querySelectorAll("[data-hst]").forEach(
       (x) => (x.onclick = () => testHttpSensor(p.tiles[+x.dataset.hst], +x.dataset.hst)),
     );
-    $("dkAddHaMedia").onclick = () => {
+    if ($("dkAddHaMedia")) $("dkAddHaMedia").onclick = () => {
       dom = "media_player";
       openPicker(-3); // must choose the player; do not add a default tile
     };
@@ -2928,7 +3173,7 @@
                   type: "bambu", label: "Bambu status", sub: "hero" };
       setSize(t, "2x1");
       p.tiles.push(t);
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       setDirty(true);
       renderPage();
     };
@@ -2977,7 +3222,7 @@
       const t = {id:'wc'+Date.now().toString(36),type:'weather-clock',entity:source,box:false};
       setSize(t,'3x2');
       p.tiles.push(t);
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       sel = more;
       setDirty(true);
       renderPage();
@@ -3045,7 +3290,7 @@
                   label: "Action", icon: "mdi:gesture-tap-button", iconStyle: "plain" };
       setSize(t, "1x1");
       p.tiles.push(t);
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       setDirty(true);
       renderPage();
     };
@@ -3061,7 +3306,7 @@
                   tap: { action: "page", page: target.id } };
       setSize(t, "1x1");
       p.tiles.push(t);
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       setDirty(true);
       renderPage();
     };
@@ -3082,17 +3327,24 @@
       setDirty(true);
       renderPage();
     };
-    $("dkReturnMinutes").onchange = (e) => {
-      deck.pageReturn = deck.pageReturn || {};
-      deck.pageReturn.returnMinutes = Math.max(0, Math.min(1440, Math.floor(Number(e.target.value) || 0)));
-      e.target.value = deck.pageReturn.returnMinutes;
+    $("dkPRMode").onchange = (e) => {
+      const mode = e.target.value;
+      if (mode === "never") p.returnHold = true;
+      else if (mode === "entity") p.returnHold = {entity: "", states: "playing, paused"};
+      else delete p.returnHold;
       setDirty(true);
+      renderPage();
     };
-    $("dkReturnPage").onchange = (e) => {
-      deck.pageReturn = deck.pageReturn || {};
-      deck.pageReturn.returnPage = e.target.value;
-      setDirty(true);
-    };
+    if ($("dkPREntity")) {
+      $("dkPREntity").oninput = (e) => {
+        p.returnHold.entity = e.target.value.trim();
+        setDirty(true);
+      };
+      $("dkPRStates").oninput = (e) => {
+        p.returnHold.states = e.target.value.trim();
+        setDirty(true);
+      };
+    }
     $("dkPWh").onchange = (e) => {
       const v = e.target.value;
       if (!v) {
@@ -3139,7 +3391,7 @@
         icon: "mdi:web",
         tap: { action: "http", method: "GET", url: "http://" },
       });
-      more = p.tiles.length - 1;
+      more = p.tiles.length - 1; sel = more; inspectorMode = "widget";
       setDirty(true);
       renderPage();
     };
@@ -3580,45 +3832,6 @@
     icKey = "icon",
     icBrowse = false,
     icShown = 240;
-  // name -> codepoint from the font's own glyph names (post v2 + cmap format 12).
-  function parseMdi(buf) {
-    const d = new DataView(buf),
-      u = new Uint8Array(buf),
-      T = {};
-    const n = d.getUint16(4);
-    for (let i = 0; i < n; i++) {
-      const r = 12 + 16 * i;
-      T[String.fromCharCode(u[r], u[r + 1], u[r + 2], u[r + 3])] = [d.getUint32(r + 8), d.getUint32(r + 12)];
-    }
-    const [po, pl] = T.post,
-      co = T.cmap[0],
-      g = d.getUint16(po + 32),
-      cu = [];
-    for (let p = po + 34 + 2 * g; p < po + pl; p += 1 + u[p])
-      cu.push(String.fromCharCode.apply(null, u.subarray(p + 1, p + 1 + u[p])));
-    const nm = (gi) => {
-      if (gi >= g) return "";
-      const k = d.getUint16(po + 34 + 2 * gi);
-      return k >= 258 ? cu[k - 258] || "" : "";
-    };
-    const m = new Map();
-    for (let i = 0, ns = d.getUint16(co + 2); i < ns; i++) {
-      const so = co + d.getUint32(co + 8 + 8 * i);
-      if (d.getUint16(so) !== 12) continue;
-      for (let k = 0, ng = d.getUint32(so + 12); k < ng; k++) {
-        const b = so + 16 + 12 * k,
-          s0 = d.getUint32(b),
-          e0 = d.getUint32(b + 4),
-          g0 = d.getUint32(b + 8);
-        for (let c = s0; c <= e0; c++) {
-          const x = nm(g0 + c - s0);
-          if (x && !m.has(x)) m.set(x, c);
-        }
-      }
-      break;
-    }
-    return m;
-  }
   const iconCp = (n) => {
     if (!n) return 0;
     if (n.startsWith("phu:")) return cbi ? cbi.get(n.slice(4)) || 0 : 0;
@@ -3629,14 +3842,8 @@
   const tileCp = (t) => iconCp(t.icon) || iconCp((entMap[t.entity] || {}).icon);
   async function loadMdi(size) {
     try {
-      const r = await fetch("/mdi.ttf?v=" + size);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const buf = await r.arrayBuffer();
-      mdi = parseMdi(buf);
+      mdi = await window.tactulaMdi.load(size);
       mdiNames = [...mdi.keys()].sort();
-      const f = new FontFace("dkmdi", buf);
-      await f.load();
-      document.fonts.add(f);
       if (deck) renderPage();
     } catch (e) {
       mdi = null;
@@ -3679,7 +3886,7 @@
       fd.append("font", blob, "mdi.ttf");
       const s = await api("/api/deck/icons", { method: "POST", body: fd });
       icStatus(s);
-      mdi = null;
+      mdi = null;window.tactulaMdi.reset();
       if (s.loaded) await loadMdi(s.size);
     } catch (e) {
       $("dkIcDot").className = "dk-dot err";
@@ -3730,7 +3937,7 @@
     $("dkIcState").textContent = "Removing MDI icons...";
     try {
       const status = await api("/api/deck/icons/remove", { method: "POST" });
-      mdi = null; mdiNames = [];
+      mdi = null; mdiNames = [];window.tactulaMdi.reset();
       icStatus(status);
       if (deck) renderPage();
     } catch (e) {
@@ -4353,6 +4560,7 @@
   /* Save the deck layout and actions. Show the same toast used by other
      portal settings, without changing any saved layout or firmware settings. */
   let deckToastTimer = 0;
+  let loadedReturnPage = "";
   function deckToast(message, error = false) {
     const toast = document.getElementById("toast");
     if (!toast) return;
@@ -4367,12 +4575,40 @@
     const button = $("dkSave");
     button.disabled = true;
     try {
+      // Capture the currently displayed module selectors before serialising.
+      const page=pages()[cur];
+      if(page)document.querySelectorAll("#dkPage [data-module-selection]").forEach(x=>{
+        const tile=page.tiles[+x.dataset.moduleSelection];if(tile&&tile.type==="module")tile.moduleSelection=x.value;
+      });
+      // Screen settings may have changed since opening the layout editor.
+      const current = await api("/api/config", {cache:"no-store"});
+      if (current?.pageReturn) {
+        const nav = current.pageReturn;
+        const local = deck.pageReturn?.returnPage || "";
+        let target = nav.returnPage || "";
+        // Preserve local page renames/deletions only for the originally selected page.
+        if (target === loadedReturnPage && local !== loadedReturnPage) target = local;
+        if (target && !deck.pages.some(p => p.id === target && !p.buttonOnly)) target = "";
+        deck.pageReturn = {returnMinutes: nav.returnMinutes, returnPage: target};
+      }
+      const body=JSON.stringify(deck);
       const result = await api("/api/deck", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(deck),
+        body,
       });
-      setDirty(false);
+      // Read the persisted layout, not a cached GET response, and verify module
+      // selections before reporting success.
+      const saved=await api("/api/deck",{cache:"no-store"});
+      const expected=JSON.parse(body);
+      loadedReturnPage = expected.pageReturn?.returnPage || "";
+      for(const p of expected.pages)for(const t of p.tiles){
+        if(t.type!=="module"||t.moduleSelection===undefined)continue;
+        const actual=saved?.deck?.pages?.find(q=>q.id===p.id)?.tiles?.find(q=>q.id===t.id);
+        if(!actual||actual.moduleSelection!==t.moduleSelection)
+          throw new Error("Saved entity did not match for "+(t.label||t.moduleWidget||t.id));
+      }
+      setDirty(JSON.stringify(deck)!==body);
       deckToast(result.message || "Deck saved");
     } catch (e) {
       deckToast("Not saved: " + e.message, true);
@@ -4389,12 +4625,15 @@
 
   async function initDeck() {
     try {
-      const r = await api("/api/deck");
+      const r = await api("/api/deck",{cache:"no-store"});
       maxGridCols = Number(r.grid_max_cols) || 6;
       maxGridRows = Number(r.grid_max_rows) || 6;
       landscapeWidth = Number(r.display_landscape_width) || 480;
       landscapeHeight = Number(r.display_landscape_height) || 320;
       bambuAvailable = r.bambu_available === true;
+      legacyClimate = r.legacy_climate !== false;
+      legacyMedia = r.legacy_media !== false;
+      await refreshModuleWidgets();
       ori = r.rotation != null && r.rotation % 2 === 0 ? "portrait" : "landscape";
       deck = r.deck;
       // Migrate the early beta's object without touching unrelated legacy
@@ -4406,6 +4645,7 @@
               returnPage: typeof old.returnPage === "string" ? old.returnPage : "" }
           : { returnMinutes: 0, returnPage: "" };
       }
+      loadedReturnPage = deck.pageReturn.returnPage || "";
       // The GET endpoint reads the saved file, which may differ from what the
       // firmware loaded at boot. Make that discrepancy obvious before editing.
       const bootWarning = $("dkBootWarning");
@@ -4440,6 +4680,9 @@
       if (page === "deck" && !deckInitialised) {
         await initDeck();
         deckInitialised = !!deck;
+      } else if(page==="deck"&&deck){
+        await refreshModuleWidgets();
+        renderPage();
       }
       if (!iconInfoLoaded) {
         await icRefresh();

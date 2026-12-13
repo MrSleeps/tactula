@@ -4,6 +4,9 @@
 #include "deck_daily.h"
 #include "deck_mqtt.h"
 #include "deck_countdown.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#endif
 #include <esp_timer.h>
 #include <src/misc/cache/instance/lv_image_cache.h>
 
@@ -43,6 +46,9 @@ static void modalLightIcon(lv_obj_t* icon, const TileDef& d, const HaEntity* e) 
 lv_obj_t* s_toast = nullptr;
 lv_obj_t* s_modalScrim = nullptr;
 lv_obj_t* s_modalCard = nullptr;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+static lv_obj_t* s_nativeDetailBody=nullptr;
+#endif
 static Countdown s_countdown;
 struct DeckNotification {
   String id, title, message, severity;
@@ -140,7 +146,8 @@ void cardUnderFree() {
 bool mediaCardOpen() {
   return s_modalCard && s_confirmHold < 0 && s_modalTile >= 0 &&
       size_t(s_modalTile) < s_tiles.size() && s_tiles[s_modalTile].def &&
-      s_tiles[s_modalTile].def->type == TILE_HA_MEDIA;
+      (s_tiles[s_modalTile].def->type == TILE_HA_MEDIA ||
+       (s_tiles[s_modalTile].def->sub=="__module_widget" && s_tiles[s_modalTile].def->text=="module:media-player:player"));
 }
 
 bool coverPage() {
@@ -265,6 +272,7 @@ void deckToastShow(const char* text, uint32_t holdMs) {
   lv_anim_start(&out);
 }
 
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 // --- Climate controls on the detail card ---------------------------------------------
 // +/- move the setpoint the card shows at once; the call goes out once the
 // taps stop, so five taps are one set_temperature. The asked value stays on
@@ -288,6 +296,7 @@ uint32_t s_climModeMs = 0;
 constexpr uint32_t CLIMATE_SEND_MS = 700;
 constexpr uint32_t CLIMATE_SETTLE_MS = 5000;
 
+#endif
 void modalCallFailed() {
   deckToastShow(haLink() == HA_CONNECTED ? "Home Assistant is busy, try again" :
                                         "Home Assistant is offline", 1800);
@@ -296,6 +305,7 @@ void modalCallFailed() {
 bool modalTileOk() { return s_modalTile >= 0 && s_modalTile < (int)s_tiles.size(); }
 const String& modalEntity() { return s_tiles[s_modalTile].def->entity; }
 
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 float climateStep(const HaEntity& e) { return e.tempStep > 0 ? e.tempStep : 0.5f; }
 
 float climateClamp(const HaEntity& e, float v) {
@@ -548,8 +558,8 @@ void climateBuild(lv_obj_t* c, int cw, int ch, uint32_t accent, const HaEntity* 
   const int yDial = wide ? header + (panelH - D) / 2 :
       cinematic ? header + std::max(0, (ch - header - D - modesH) / 2) :
       std::max(px(12), (ch - D - modesH) / 2 - px(portrait ? 4 : 2));
-  const lv_font_t* valueFont = large ? &lv_font_montserrat_40 : &deck_font_28;
-  const lv_font_t* infoFont = large ? &deck_font_20 : &deck_font_12;
+  const lv_font_t* valueFont = large ? deckTextFont(40) : deckTextFont(28);
+  const lv_font_t* infoFont = large ? deckTextFont(20) : deckTextFont(12);
   const int left = wide ? panelInset + (panelW - D) / 2 : (cw - D) / 2;
   if (wide) {
     const int rh = panelH;
@@ -576,7 +586,7 @@ void climateBuild(lv_obj_t* c, int cw, int ch, uint32_t accent, const HaEntity* 
       lv_obj_set_pos(val, rx + px(14), y + lv_font_get_line_height(infoFont) + px(5));
       return val;
     };
-    const lv_font_t* actionFont = large ? &deck_font_28 : &deck_font_20;
+    const lv_font_t* actionFont = large ? deckTextFont(28) : deckTextFont(20);
     const int currentH = lv_font_get_line_height(infoFont) + px(5) + lv_font_get_line_height(valueFont);
     const int actionH = lv_font_get_line_height(infoFont) + px(5) + lv_font_get_line_height(actionFont);
     s_climCurrent = metric(compact ? "Current temp" : "Current temperature", metricsY + metricsH / 4 - currentH / 2, valueFont);
@@ -627,7 +637,7 @@ void climateBuild(lv_obj_t* c, int cw, int ch, uint32_t accent, const HaEntity* 
   auto step = [&](int x, const char* symbol, int dir) {
     lv_obj_t* b = qpButton(c, x, yDial + D * (compact ? 75 : 70) / 100, px(40), symbol, false);
     lv_obj_set_size(b, px(40), px(40));
-    lv_obj_set_style_text_font(lv_obj_get_child(b, 0), large ? &deck_font_28 : &deck_font_14, 0);
+    lv_obj_set_style_text_font(lv_obj_get_child(b, 0), large ? deckTextFont(28) : deckTextFont(14), 0);
     lv_obj_set_style_radius(b, cinematic ? LV_RADIUS_CIRCLE : px(11), 0);
     if (cinematic) lv_obj_set_style_bg_color(b, lv_color_hex(modernColour(0x29496A)), 0);
     lv_obj_set_style_border_width(b, 1, 0);
@@ -668,7 +678,7 @@ void climateBuild(lv_obj_t* c, int cw, int ch, uint32_t accent, const HaEntity* 
       lv_obj_t* b = qpButton(row, 0, 0, 10, climateWord(s_climModes[i]).c_str(), false);
       lv_obj_set_width(b, LV_SIZE_CONTENT);
       lv_obj_set_height(b, px(40));
-      lv_obj_set_style_text_font(lv_obj_get_child(b, 0), large ? &deck_font_20 : &deck_font_14, 0);
+      lv_obj_set_style_text_font(lv_obj_get_child(b, 0), large ? deckTextFont(20) : deckTextFont(14), 0);
       lv_obj_set_style_pad_hor(b, px(10), 0);
       lv_obj_set_style_min_width(b, px(52), 0);
       lv_obj_set_style_radius(b, px(10), 0);
@@ -681,6 +691,7 @@ void climateBuild(lv_obj_t* c, int cw, int ch, uint32_t accent, const HaEntity* 
   } else s_climModes.clear();
 }
 
+#endif
 // Pack the available Home Assistant observations into metric cards.
 void refreshWeatherCards(const HaEntity* e) {
   struct Entry { const char* name; float value; String unit; };
@@ -718,6 +729,9 @@ void refreshWeatherCards(const HaEntity* e) {
 }
 
 void closeModal() {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  s_nativeDetailBody=nullptr;
+#endif
   if (s_notificationCard && !s_notificationHistoryCard && !s_notifications.empty()) {
     auto& n = s_notifications.front();
     if (n.seq == s_notifyVisibleSeq && !n.persistent) {
@@ -741,8 +755,12 @@ void closeModal() {
       w->dragging = w->holding = false;
     }
   }
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   climateClose();
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   resetHaMediaSheet();
+#endif
   if (s_modalCard) { lv_anim_delete(s_modalCard, nullptr); lv_obj_delete(s_modalCard); }
   if (s_modalScrim) lv_obj_delete(s_modalScrim);
   if (s_modalUnder) lv_obj_delete(s_modalUnder);
@@ -1036,8 +1054,8 @@ static void openNotificationCard(bool history) {
   const int pad = large ? 24 : 12, bh = toast ? 0 : large ? 56 : 40;
   const int radius = full ? 0 : large ? 36 : 20;
   const int top = full ? 0 : banner ? 6 : toast ? h-ch-20 : h-ch;
-  const auto* titleFont = large ? &deck_font_28 : &deck_font_20;
-  const auto* bodyFont = large ? &deck_font_20 : &deck_font_14;
+  const auto* titleFont = large ? deckTextFont(28) : deckTextFont(20);
+  const auto* bodyFont = large ? deckTextFont(20) : deckTextFont(14);
   // A transparent scrim keeps the existing modal input/priority contract
   // without darkening the dashboard behind compact notifications.
   s_modalScrim = makeScrim(false);
@@ -1320,7 +1338,7 @@ static void onModalWarmth(lv_event_t* e) {
 static void modalColourTitle(lv_obj_t* card, const char* text, int inset, int y, bool large = false) {
   lv_obj_t* title = lv_label_create(card);
   lv_label_set_text(title, text);
-  lv_obj_set_style_text_font(title, large ? &deck_font_20 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(title, large ? deckTextFont(20) : deckTextFont(14), 0);
   lv_obj_set_style_text_color(title, lv_color_hex(C_DIM), 0);
   lv_obj_set_pos(title, inset, y);
 }
@@ -1437,6 +1455,9 @@ static void refreshModalColour(const HaEntity& e) {
 }
 
 void refreshModal() {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(s_nativeDetailBody)return; // independently refreshed by nativeDetailTick
+#endif
   if (s_modalTile < 0 || !s_modalCard) return;
   const TileRt& r = s_tiles[s_modalTile];
   if (s_confirmHold >= 0) {
@@ -1462,11 +1483,14 @@ void refreshModal() {
     lv_obj_align(s_studioPowerKnob, lit ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, lit ? -5 : 5, 0);
   }
   if (haKnown) st = wishText(r.def->entity, e, false);
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (r.def->type == TILE_HA_MEDIA && themeUsesModernLayout(s_theme)) {
     refreshHaMediaSheet(r, haKnown ? &e : nullptr);
   } else if (s_climate) {
     climateRefresh(haKnown ? &e : nullptr);
-  } else if (s_modalWeatherCondition) {
+  } else
+#endif
+  if (s_modalWeatherCondition) {
     const bool good = haKnown && e.known && e.state != "unavailable" && e.state != "unknown";
     lv_label_set_text(s_modalState, good ? weatherTempText(e, true).c_str() : "--");
     lv_label_set_text(s_modalWeatherCondition, good ? weatherCondition(e.state).c_str() : "Waiting for weather");
@@ -1592,7 +1616,7 @@ static void timerMiniSync() {
     lv_obj_set_style_pad_all(s_timerMini, 0, 0);
     s_timerMiniLabel = lv_label_create(s_timerMini);
     lv_obj_remove_flag(s_timerMiniLabel, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_text_font(s_timerMiniLabel, &deck_font_14, 0);
+    lv_obj_set_style_text_font(s_timerMiniLabel, deckTextFont(14), 0);
     // Draw the stopwatch without depending on an installed icon font.
     s_timerMiniWatch = lv_obj_create(s_timerMini);
     lv_obj_remove_style_all(s_timerMiniWatch);
@@ -1634,7 +1658,7 @@ static void timerMiniSync() {
     lv_obj_center(s_timerMiniLabel);
   } else {
     lv_obj_remove_flag(s_timerMiniWatch, LV_OBJ_FLAG_HIDDEN);
-    const int tw = textW(text, &deck_font_14);
+    const int tw = textW(text, deckTextFont(14));
     const int left = (width - 20 - tw) / 2;
     lv_obj_align(s_timerMiniWatch, LV_ALIGN_LEFT_MID, left, 0);
     lv_obj_align(s_timerMiniLabel, LV_ALIGN_LEFT_MID, left + 20, 0);
@@ -1689,8 +1713,8 @@ void openTimerCard() {
                           sheet ? (large ? h * 3 / 4 : h - 8) : (large ? 480 : 308));
   const int radius = sheet ? (large ? 54 : 22) : 22;
   const int pad = large ? 24 : 12, gap = large ? 12 : 5, bh = large ? 62 : 36;
-  const lv_font_t* tf = large ? &deck_font_28 : &deck_font_20;
-  const lv_font_t* bf = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* tf = large ? deckTextFont(28) : deckTextFont(20);
+  const lv_font_t* bf = large ? deckTextFont(20) : deckTextFont(14);
   auto* card = lv_obj_create(lv_layer_top());
   s_modalCard = card;
   lv_obj_remove_style_all(card);
@@ -1739,7 +1763,7 @@ void openTimerCard() {
   label(done ? "Time's up!" : "Countdown timer",tf,pad,done?C_WARN:C_TEXT);
   const int bottom = ch-pad-bh;
   const int controlsTop = bottom-bh-gap;
-  const lv_font_t* digits = &lv_font_montserrat_40;
+  const lv_font_t* digits = deckTextFont(40);
   if (!idle && !done) {
     if (textW("88:88:88", clockFont72()) <= cw-2*pad) digits = clockFont72();
     else if (textW("88:88:88", clockFont56()) <= cw-2*pad) digits = clockFont56();
@@ -1750,10 +1774,10 @@ void openTimerCard() {
   s_timerReadout = label("",digits,readY,C_TEXT);
   timerReadout();
   if (done) {
-    s_timerStatus = label(timerStatusText(),bf,readY+lineH(&lv_font_montserrat_40)+gap,C_DIM);
+    s_timerStatus = label(timerStatusText(),bf,readY+lineH(deckTextFont(40))+gap,C_DIM);
     button("Dismiss",0,1,bottom,TimerCancel,true);
   } else if (idle) {
-    const int top = readY+lineH(&lv_font_montserrat_40)+gap;
+    const int top = readY+lineH(deckTextFont(40))+gap;
     const int presets[] = {15,30,60,300,600,1800};
     for (int i=0;i<6;++i) {
       char b[16];
@@ -1914,16 +1938,105 @@ void countdownTick(bool canShow) {
   }
 }
 
+// Both built-in and extension detail cards use the same modern sheet shell.
+static void styleDetailSurface(lv_obj_t* c,bool sheet,bool compact,bool fullScreen,int radius) {
+  lv_obj_set_style_bg_color(c,lv_color_hex(C_PANEL),0);
+  lv_obj_set_style_bg_opa(c,LV_OPA_COVER,0);
+  lv_obj_set_style_radius(c,sheet?radius:fullScreen?0:22,0);
+  if(sheet){
+    cinematicPopupSurface(c);
+    // Match existing compact sheet readability; large Glass sheets retain
+    // their theme-defined translucency.
+    if(compact)lv_obj_set_style_bg_opa(c,LV_OPA_COVER,0);
+    lv_obj_set_style_outline_width(c,1,0);
+    lv_obj_set_style_outline_pad(c,-1,0);
+    lv_obj_set_style_outline_color(c,lv_color_hex(C_TILE_LINE),0);
+  }
+}
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+static bool openNativeDetail(int tileIdx) {
+  const auto& d=*s_tiles[tileIdx].def;
+  const bool mediaSwitch=d.sub=="__module_widget"&&d.text=="module:media-player:player";
+  const String entity=mediaSwitch?deck::nativeMediaPlayerSelection(d.moduleSelection):(d.sub=="__module_widget"?d.moduleSelection:d.entity);
+  if(d.http.enabled||!deck::nativeDetailAvailable(entity))return false;
+  const int w=logicalW(),h=logicalH();
+  const bool sheet=themeUsesModernLayout(s_theme);
+  const bool large=std::min(w,h)>=800;
+  const bool compact=sheet&&!large;
+  const int radius=compact?22:54;
+  const int cw=sheet?(w*98+50)/100:large?std::min(w-40,1000):w-12;
+  const int ch=sheet?(compact?h-8:h*3/4):large?std::min(h-40,640):h-12;
+  const int pad=large?24:8,bar=large?52:36;
+  s_modalScrim=makeScrim(!sheet);
+  auto* c=s_modalCard=lv_obj_create(lv_layer_top());
+  lv_obj_add_flag(c,LV_OBJ_FLAG_FLOATING);
+  lv_obj_remove_flag(c,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_CHAIN_HOR|LV_OBJ_FLAG_SCROLL_CHAIN_VER));
+  lv_obj_remove_style_all(c);
+  lv_obj_set_size(c,cw,sheet?ch+radius:ch);
+  if(sheet)lv_obj_set_pos(c,(w-cw)/2,h-ch);
+  else lv_obj_center(c);
+  styleDetailSurface(c,sheet,compact,false,radius);
+  if(!sheet&&themeUsesWallpaper(s_theme)&&
+     (s_modalGlass=frostedCopy((w-cw)/2,(h-ch)/2,cw,ch,22)))frostStyle(c,s_modalGlass);
+  lv_obj_add_flag(c,LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(c,LV_OBJ_FLAG_SCROLLABLE);
+  auto* close=lv_obj_create(c);
+  lv_obj_remove_style_all(close);lv_obj_set_size(close,bar,bar);
+  lv_obj_set_pos(close,cw-bar-pad,pad/2);
+  lv_obj_remove_flag(close,LV_OBJ_FLAG_SCROLLABLE);
+  auto* cross=lv_label_create(close);lv_label_set_text(cross,LV_SYMBOL_CLOSE);
+  lv_obj_set_style_text_font(cross,deckTextFont(large?28:20),0);
+  lv_obj_set_style_text_color(cross,lv_color_hex(C_TEXT),0);lv_obj_center(cross);
+  lv_obj_remove_flag(cross,LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(close,onModalScrim,LV_EVENT_SHORT_CLICKED,nullptr);
+  auto* body=lv_obj_create(c);lv_obj_remove_style_all(body);
+  lv_obj_remove_flag(body,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE));
+  const int bw=cw-2*pad,bh=ch-2*pad;
+  lv_obj_set_pos(body,pad,pad);lv_obj_set_size(body,bw,bh);
+  lv_obj_move_foreground(close);
+  if(!deck::nativeRenderDetail(entity,body,bw,bh,mediaSwitch)){closeModal();return false;}
+  s_nativeDetailBody=body;s_modalTile=tileIdx;setModalOpen(true);
+  if(sheet){
+    lv_anim_t anim;lv_anim_init(&anim);lv_anim_set_var(&anim,c);
+    lv_anim_set_exec_cb(&anim,notificationSlideY);
+    lv_anim_set_values(&anim,h,h-ch);lv_anim_set_duration(&anim,180);
+    lv_anim_start(&anim);
+  }else fxCardOpen(c,tileIdx);
+  return true;
+}
+void nativeDetailTick(){
+  if(!s_nativeDetailBody)return;
+  if(!modalTileOk()||s_tiles[s_modalTile].off||s_tiles[s_modalTile].page!=sh.active||
+     dashboardIsLocked()||!tilePinAccess(s_tiles[s_modalTile],false)||
+     !deck::nativeDetailAlive(s_nativeDetailBody)){
+    closeModal();return;
+  }
+  const bool action=deck::nativeActionPending(s_nativeDetailBody);
+  if(action)deck::nativeDispatchAction(s_nativeDetailBody,true);
+  static uint32_t lastFrameCheck=0;
+  if(action||millis()-lastFrameCheck>=50){
+    lastFrameCheck=millis();
+    deck::nativeFrame(s_nativeDetailBody);
+  }
+}
+#endif
 void openModal(int tileIdx) {
   if (tileIdx < 0 || size_t(tileIdx) >= s_tiles.size() || !tilePinAccess(s_tiles[tileIdx])) return;
   if (s_tiles[tileIdx].def->type == TILE_CLOCK) { openTimerCard(); return; }
   closeModal();
   cleanPage();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(openNativeDetail(tileIdx))return;
+#endif
   const TileRt& r = s_tiles[tileIdx];
   const TileDef& d = *r.def;
   const int w = logicalW(), h = logicalH();
   const bool sheet = themeUsesModernLayout(s_theme);
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   const bool media = sheet && d.type == TILE_HA_MEDIA;
+#else
+  constexpr bool media=false;
+#endif
   const uint32_t accent = sheet ? tileAccent(d) : d.hasColor ? d.color : domainColor(entityDomain(d.entity));
   s_modalTile = tileIdx;
   const bool light = !media && modalHasSlider();
@@ -1931,7 +2044,13 @@ void openModal(int tileIdx) {
   float hv;
   const bool haKnown = d.entity.length() && haGetEntity(d.entity, he);
   // Climate-backed temperature headlines open the same thermostat as climate tiles.
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  // Without the extension a thermostat-backed reading has a read-only
+  // detail card, not a second implementation of the controls.
+  const bool climate=false;
+#else
   const bool climate = entityDomain(d.entity) == "climate" && !d.http.enabled;
+#endif
   const bool weather = !climate && ((d.type == TILE_SENSOR && d.style == METRIC_WEATHER) ||
                                     d.type == TILE_WEATHER_CLOCK);
   const bool knownLight = !climate && !weather && entityDomain(d.entity) == "light" && haKnown && he.known;
@@ -1970,18 +2089,7 @@ void openModal(int tileIdx) {
   if (sheet) lv_obj_set_pos(c, (w - cw) / 2, h - ch);
   else if (fullScreen) lv_obj_set_pos(c, 0, 0);
   else lv_obj_center(c);
-  lv_obj_set_style_bg_color(c, lv_color_hex(C_PANEL), 0);
-  lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius(c, sheet ? sheetRadius : fullScreen ? 0 : 22, 0);
-  if (sheet) {
-    cinematicPopupSurface(c);
-    // Keep the palette and gradient, but prevent dashboard text showing
-    // through the compact weather sheet in Glass mode.
-    if (compactSheet) lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_outline_width(c, 1, 0);
-    lv_obj_set_style_outline_pad(c, -1, 0);
-    lv_obj_set_style_outline_color(c, lv_color_hex(C_TILE_LINE), 0);
-  }
+  styleDetailSurface(c,sheet,compactSheet,fullScreen,sheetRadius);
   if (!sheet && themeUsesWallpaper(s_theme) && !fullScreen &&
       (s_modalGlass = frostedCopy((w - cw) / 2, (h - ch) / 2, cw, ch, 22)))
     frostStyle(c, s_modalGlass);
@@ -1996,7 +2104,7 @@ void openModal(int tileIdx) {
   lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
   styleIconChip(chip, accent);
-  lv_obj_set_style_text_font(chip, &deck_font_20, 0);
+  lv_obj_set_style_text_font(chip, deckTextFont(20), 0);
   lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
   s_modalIcon = lv_label_create(chip);
   s_modalIconCp = 0;
@@ -2016,7 +2124,7 @@ void openModal(int tileIdx) {
     title = he.name;
   if (weather && d.weatherPopupTitle.length()) title = d.weatherPopupTitle;
   lv_label_set_text(name, title.c_str());
-  const lv_font_t* nameFont = largePanel ? &deck_font_28 : &deck_font_20;
+  const lv_font_t* nameFont = largePanel ? deckTextFont(28) : deckTextFont(20);
   lv_obj_set_style_text_font(name, nameFont, 0);
   lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_size(name, cw - px(sheet ? (knownLight ? 220 : 136) : 88), lv_font_get_line_height(nameFont));
@@ -2041,7 +2149,7 @@ void openModal(int tileIdx) {
     lv_obj_add_flag(ent, LV_OBJ_FLAG_HIDDEN);
   lv_obj_set_style_text_color(ent, lv_color_hex(C_DIM), 0);
   lv_label_set_long_mode(ent, LV_LABEL_LONG_MODE_DOTS);
-  const lv_font_t* detailFont = largePanel && weather ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* detailFont = largePanel && weather ? deckTextFont(20) : deckTextFont(14);
   lv_obj_set_style_text_font(ent, detailFont, 0);
   lv_obj_set_size(ent, cw - px(sheet ? 136 : 88), lv_font_get_line_height(detailFont));
   lv_obj_set_pos(ent, px(weather ? 68 : 72), px(weather ? 46 : sheet ? 40 : largePanel ? 52 : 41));
@@ -2051,20 +2159,23 @@ void openModal(int tileIdx) {
     lv_obj_set_width(ent, cw - headingInset - px(50));
   }
 
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (media) {
     s_modalState = nullptr;
     buildHaMediaSheet(c, cw, ch, compactSheet ? 52 : px(64), tileIdx, accent, largePanel);
-  } else {
+  } else
+#endif
+  {
     s_modalState = lv_label_create(c);
-    const lv_font_t* stateFont = &deck_font_28;
+    const lv_font_t* stateFont = deckTextFont(28);
     lv_obj_set_style_text_font(s_modalState, stateFont, 0);
     lv_label_set_long_mode(s_modalState, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_size(s_modalState, cw - px(32), lv_font_get_line_height(stateFont));
     lv_obj_set_pos(s_modalState, sheet && knownLight ? px(72) : px(16),
                    sheet && knownLight ? px(38) : px(bothLightControls && compactLightCard ? 60 : 74));
     if (sheet && knownLight) {
-      lv_obj_set_style_text_font(s_modalState, &deck_font_14, 0);
-      lv_obj_set_size(s_modalState, cw - px(220), lv_font_get_line_height(&deck_font_14));
+      lv_obj_set_style_text_font(s_modalState, deckTextFont(14), 0);
+      lv_obj_set_size(s_modalState, cw - px(220), lv_font_get_line_height(deckTextFont(14)));
     }
   }
 
@@ -2090,12 +2201,12 @@ void openModal(int tileIdx) {
     const int colW = (gridW - (columns - 1) * gap) / columns;
     const int gridH = std::max(24, ch - infoY - inset);
     const int rowH = compactWeather ? 54 : wideWeather ? std::max(px(55), (gridH - 2 * gap) / 3) : studioWeather ? px(61) : px(landscape ? 65 : 68);
-    const lv_font_t* tempFont = &lv_font_montserrat_40;
+    const lv_font_t* tempFont = deckTextFont(40);
 #if LV_FONT_MONTSERRAT_48
     if (largePanel) tempFont = &lv_font_montserrat_48;
 #endif
-    const lv_font_t* conditionFont = largePanel ? &deck_font_28 : &deck_font_20;
-    const lv_font_t* metricLabelFont = largePanel ? &deck_font_20 : &deck_font_12;
+    const lv_font_t* conditionFont = largePanel ? deckTextFont(28) : deckTextFont(20);
+    const lv_font_t* metricLabelFont = largePanel ? deckTextFont(20) : deckTextFont(12);
 
     if (studioWeather) {
       studioPanel(c, inset, heroY, heroW, heroH);
@@ -2189,7 +2300,9 @@ void openModal(int tileIdx) {
       s_weatherCardValues[i] = value;
     }
   }
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (climate) climateBuild(c, cw, ch, accent, haKnown ? &he : nullptr, largePanel);
+#endif
   if (temperatureStudio) {
     const int y = px(66), inset = px(16);
     const int ph = px(82);
@@ -2197,10 +2310,10 @@ void openModal(int tileIdx) {
     lv_obj_move_to_index(lv_obj_get_child(c, lv_obj_get_child_count(c) - 1), 0);
     auto* caption = lv_label_create(c);
     lv_label_set_text(caption, "Current temperature");
-    lv_obj_set_style_text_font(caption, largePanel ? &deck_font_20 : &deck_font_14, 0);
+    lv_obj_set_style_text_font(caption, largePanel ? deckTextFont(20) : deckTextFont(14), 0);
     lv_obj_set_style_text_color(caption, lv_color_hex(modernColour(0xA5BCD5)), 0);
     lv_obj_set_pos(caption, inset + px(12), y + px(8));
-    const auto* f = largePanel ? &lv_font_montserrat_40 : &deck_font_28;
+    const auto* f = largePanel ? deckTextFont(40) : deckTextFont(28);
     lv_obj_set_style_text_font(s_modalState, f, 0);
     lv_obj_set_pos(s_modalState, inset + px(12), y + px(33));
     lv_obj_set_size(s_modalState, cw - inset * 4, lv_font_get_line_height(f));
@@ -2233,12 +2346,12 @@ void openModal(int tileIdx) {
     if (useStudio) {
       modalColourTitle(c, "Brightness", panelX + (compactStudio ? 6 : px(14)), panelY + px(10), !compactStudio);
       s_studioBrightness = lv_label_create(c);
-      lv_obj_set_style_text_font(s_studioBrightness, compactStudio ? &deck_font_20 : &deck_font_28, 0);
+      lv_obj_set_style_text_font(s_studioBrightness, compactStudio ? deckTextFont(20) : deckTextFont(28), 0);
       lv_obj_remove_flag(s_studioBrightness, LV_OBJ_FLAG_CLICKABLE);
       lv_obj_set_style_text_color(s_studioBrightness, lv_color_hex(C_TEXT), 0);
       lv_obj_set_style_text_align(s_studioBrightness, LV_TEXT_ALIGN_CENTER, 0);
       lv_obj_set_width(s_studioBrightness, brightW);
-      lv_obj_set_pos(s_studioBrightness, brightnessTrack.inset, brightTop + brightnessTrack.height / 2 - lv_font_get_line_height(compactStudio ? &deck_font_20 : &deck_font_28) / 2);
+      lv_obj_set_pos(s_studioBrightness, brightnessTrack.inset, brightTop + brightnessTrack.height / 2 - lv_font_get_line_height(compactStudio ? deckTextFont(20) : deckTextFont(28)) / 2);
       const int gap = px(4), pad = compactStudio ? 5 : px(12);
       const int cols = splitPresets ? 2 : 4;
       const int bw = (split - panelX - 2 * pad - (cols - 1) * gap) / cols;
@@ -2252,7 +2365,7 @@ void openModal(int tileIdx) {
         lv_obj_set_style_radius(preset, px(8), 0);
         lv_obj_set_style_bg_color(preset, lv_color_hex(modernColour(0x304B6B)), 0);
         lv_obj_set_style_text_color(preset, lv_color_hex(C_TEXT), 0);
-        lv_obj_set_style_text_font(lv_obj_get_child(preset, 0), compactStudio ? &deck_font_12 : &deck_font_20, 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(preset, 0), compactStudio ? deckTextFont(12) : deckTextFont(20), 0);
         lv_obj_add_event_cb(preset, onStudioBrightnessPreset, LV_EVENT_CLICKED, (void*)(uintptr_t)pct);
       }
     }
@@ -2297,7 +2410,7 @@ void openModal(int tileIdx) {
       buildModalWarmth(c, track, warmthY, labelGap, warm, cool);
       if (useStudio) {
         s_studioKelvin = lv_label_create(c);
-        lv_obj_set_style_text_font(s_studioKelvin, &deck_font_14, 0);
+        lv_obj_set_style_text_font(s_studioKelvin, deckTextFont(14), 0);
         lv_obj_set_style_text_align(s_studioKelvin, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_width(s_studioKelvin, compactStudio ? 65 : px(100));
         lv_obj_set_pos(s_studioKelvin, track.inset + track.width - (compactStudio ? 65 : px(100)), warmthY);
@@ -2331,7 +2444,7 @@ void openModal(int tileIdx) {
       for (int i = 0; i < HA_HISTORY_POINTS; i++) s_modalPoints[i] = LV_CHART_POINT_NONE;
       lv_chart_set_series_ext_y_array(s_modalChart, s_modalSeries, s_modalPoints);
       s_modalRange = lv_label_create(c);
-      lv_obj_set_style_text_font(s_modalRange, &deck_font_12, 0);
+      lv_obj_set_style_text_font(s_modalRange, deckTextFont(12), 0);
       lv_label_set_long_mode(s_modalRange, LV_LABEL_LONG_MODE_WRAP);
       lv_obj_set_size(s_modalRange, cw - px(32), px(18));
       lv_obj_set_pos(s_modalRange, px(16), sheet ? chartY + chartH + px(8) : light ? 212 : 196);
@@ -2347,7 +2460,7 @@ void openModal(int tileIdx) {
   lv_obj_set_style_bg_color(primary, lv_color_hex(headerPower ? modernColour(0x29496A) : accent), 0);
   lv_obj_set_style_text_color(primary, lv_color_hex(headerPower ? C_TEXT : C_TEXT_ON), 0);
   s_modalBtnLbl = lv_obj_get_child(primary, 0);
-  const lv_font_t* buttonFont = largePanel ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* buttonFont = largePanel ? deckTextFont(20) : deckTextFont(14);
   lv_obj_set_style_text_font(s_modalBtnLbl, buttonFont, 0);
   lv_label_set_text(s_modalBtnLbl, "Run");
   lv_obj_add_event_cb(primary, onModalPrimary, LV_EVENT_CLICKED, nullptr);
@@ -2386,7 +2499,7 @@ void openModal(int tileIdx) {
     lv_obj_set_ext_click_area(close, inset);
     lv_obj_t* cross = lv_label_create(close);
     lv_label_set_text(cross, LV_SYMBOL_CLOSE);
-    lv_obj_set_style_text_font(cross, largePanel ? &deck_font_28 : &deck_font_14, 0);
+    lv_obj_set_style_text_font(cross, largePanel ? deckTextFont(28) : deckTextFont(14), 0);
     lv_obj_set_style_text_color(cross, lv_color_hex(C_TEXT), 0);
     lv_obj_center(cross);
     lv_obj_remove_flag(cross, LV_OBJ_FLAG_CLICKABLE);
@@ -2446,7 +2559,7 @@ void openConfirm(int tileIdx, bool hold) {
   const int cw = std::min(w - 40, largePanel ? 480 : 360);
   const int ch = largePanel ? 212 : 188;
   const int buttonH = largePanel ? 56 : 44;
-  const lv_font_t* buttonFont = largePanel ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* buttonFont = largePanel ? deckTextFont(20) : deckTextFont(14);
   lv_obj_t* c = lv_obj_create(lv_layer_top());
   s_modalCard = c;
   lv_obj_remove_style_all(c);
@@ -2470,7 +2583,7 @@ void openConfirm(int tileIdx, bool hold) {
   lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
   styleIconChip(chip, accent);
-  lv_obj_set_style_text_font(chip, &deck_font_20, 0);
+  lv_obj_set_style_text_font(chip, deckTextFont(20), 0);
   lv_obj_remove_flag(chip, LV_OBJ_FLAG_CLICKABLE);
   s_modalIcon = lv_label_create(chip);
   lv_label_set_text(s_modalIcon, "");
@@ -2484,9 +2597,9 @@ void openConfirm(int tileIdx, bool hold) {
   if (!d.label.length() && haKnown && he.name.length()) title = he.name;
   lv_obj_t* name = lv_label_create(c);
   lv_label_set_text(name, title.c_str());
-  lv_obj_set_style_text_font(name, &deck_font_20, 0);
+  lv_obj_set_style_text_font(name, deckTextFont(20), 0);
   lv_label_set_long_mode(name, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_size(name, cw - 88, lv_font_get_line_height(&deck_font_20));
+  lv_obj_set_size(name, cw - 88, lv_font_get_line_height(deckTextFont(20)));
   const String state = haKnown ? prettyState(entityDomain(d.entity), he, d.decimals) : tileSub(r);
   lv_obj_set_pos(name, 72, state.length() ? 15 : 26);
   if (state.length()) {
@@ -2494,20 +2607,20 @@ void openConfirm(int tileIdx, bool hold) {
     lv_label_set_text(st, state.c_str());
     // Do not inherit the panel's default font: it can be much larger on P4.
     // Measure the label using the same font that LVGL actually renders.
-    const lv_font_t* statusFont = &deck_font_14;
+    const lv_font_t* statusFont = deckTextFont(14);
     lv_obj_set_style_text_font(st, statusFont, 0);
     lv_obj_set_style_text_color(st, lv_color_hex(C_DIM), 0);
     lv_label_set_long_mode(st, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_size(st, cw - 88, lv_font_get_line_height(statusFont));
-    lv_obj_set_pos(st, 72, 15 + lv_font_get_line_height(&deck_font_20) + 3);
+    lv_obj_set_pos(st, 72, 15 + lv_font_get_line_height(deckTextFont(20)) + 3);
   }
 
   const char* verb = actionVerb(r, a);
   lv_obj_t* q = lv_label_create(c);
   lv_label_set_text_fmt(q, "%s?", verb);
-  lv_obj_set_style_text_font(q, &deck_font_28, 0);
+  lv_obj_set_style_text_font(q, deckTextFont(28), 0);
   lv_label_set_long_mode(q, LV_LABEL_LONG_MODE_DOTS);
-  lv_obj_set_size(q, cw - 32, lv_font_get_line_height(&deck_font_28));
+  lv_obj_set_size(q, cw - 32, lv_font_get_line_height(deckTextFont(28)));
   lv_obj_set_pos(q, 16, 74);
 
   const int bw = (cw - 16 * 2 - 10) / 2;
@@ -2572,15 +2685,15 @@ bool companionPrompt(uint32_t remainingMs, const String& code) {
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(obj, 16, y);
   };
-  label("Pair with Companion?", 16, large ? &deck_font_28 : &deck_font_20, C_TEXT);
+  label("Pair with Companion?", 16, large ? deckTextFont(28) : deckTextFont(20), C_TEXT);
   if (code.length()) {
     label("Compare this code with Home Assistant. Accept only if they match.", large ? 60 : 48,
-          large ? &deck_font_20 : &deck_font_14, C_DIM);
-    label(code.c_str(), large ? 134 : 108, large ? &deck_font_28 : &deck_font_20, C_TEXT);
+          large ? deckTextFont(20) : deckTextFont(14), C_DIM);
+    label(code.c_str(), large ? 134 : 108, large ? deckTextFont(28) : deckTextFont(20), C_TEXT);
   } else {
     label("Home Assistant requested a connection. Only accept if you initiated it.", large ? 70 : 48,
-          large ? &deck_font_20 : &deck_font_14, C_DIM);
-    label("Confirmation test only", large ? 150 : 114, &deck_font_14, C_DIM);
+          large ? deckTextFont(20) : deckTextFont(14), C_DIM);
+    label("Confirmation test only", large ? 150 : 114, deckTextFont(14), C_DIM);
   }
   const int bh = 44;
   const int bw = std::min((cw - 42) / 2, large ? 164 : 132);
@@ -2588,7 +2701,7 @@ bool companionPrompt(uint32_t remainingMs, const String& code) {
   const int by = ch - 16 - bh;
   auto* no = qpButton(c, bx, by, bw, "Decline", false);
   auto* yes = qpButton(c, bx + bw + 10, by, bw, "Accept", false);
-  const lv_font_t* buttonFont = large ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* buttonFont = large ? deckTextFont(20) : deckTextFont(14);
   for (auto* button : {no, yes}) {
     lv_obj_set_height(button, bh);
     lv_obj_t* label = lv_obj_get_child(button, 0);

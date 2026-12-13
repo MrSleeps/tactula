@@ -1,3 +1,9 @@
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#endif
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#endif
 // Deck UI: tile look and building a tile.
 #include "debug_log.h"
 #include "deck_ui_int.h"
@@ -168,7 +174,7 @@ void fitPngIcon(TileRt& r) {
   const int pad = std::min(w, h) >= 80 ? 9 : std::min(w, h) >= 56 ? 7 : 5;
   const bool artworkOnly = r.def->type == TILE_NAV || r.def->noName;
   const bool large = roomyWidget(w - 2 * pad, h - 2 * pad);
-  const int labelH = artworkOnly ? 0 : large ? lv_font_get_line_height(&deck_font_28)
+  const int labelH = artworkOnly ? 0 : large ? lv_font_get_line_height(deckTextFont(28))
                                             : w - 2 * pad < 90 ? 15 : 18;
   const int reserved = artworkOnly ? 0 : labelH + 8;
   const int availableW = std::max(1, w - 2 * pad - 2);
@@ -770,6 +776,8 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
   // Clock without a card: don't draw a tile fill, outline or shadow.
   // Glass-theme backgrounds are also omitted from bakeGlass().
   if (tileBare(def)) {
+    lv_obj_set_style_outline_width(t, 0, 0);
+    lv_obj_set_style_outline_width(t, 0, LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(t, LV_OPA_TRANSP, 0);
     lv_obj_set_style_bg_opa(t, LV_OPA_TRANSP, LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(t, LV_OPA_TRANSP, LV_STATE_PRESSED);
@@ -786,13 +794,43 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
     r.def = &def; r.page = page; r.obj = t;
     r.name = lv_label_create(t);
     String value = def.text;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+    if (def.sub=="__module_widget") {
+      value="";
+      r.sub=lv_label_create(t);
+      lv_label_set_text(r.sub,"--");
+      lv_label_set_long_mode(r.sub,LV_LABEL_LONG_MODE_DOTS);
+      lv_obj_set_style_text_align(r.sub,LV_TEXT_ALIGN_CENTER,0);
+      lv_obj_set_style_text_color(r.sub,lv_color_hex(tileText(def)),0);
+      lv_obj_remove_flag(r.sub,LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_set_style_text_color(r.name,lv_color_hex(C_DIM),0);
+      lv_obj_set_style_text_align(r.name,LV_TEXT_ALIGN_CENTER,0);
+    }
+#endif
     if (def.entity.length()) { value.replace("{{state}}", "--"); value.replace("{{unit}}", ""); }
     lv_label_set_text(r.name, value.c_str());
     lv_label_set_long_mode(r.name, LV_LABEL_LONG_MODE_WRAP);
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+    if (def.sub=="__module_widget") lv_label_set_long_mode(r.name,LV_LABEL_LONG_MODE_DOTS);
+#endif
     const size_t idx = s_tiles.size();
     s_tiles.push_back(r);
     lv_obj_add_event_cb(t, fitEvent, LV_EVENT_SIZE_CHANGED, (void*)(uintptr_t)idx);
     applyHaToTile(s_tiles.back(), true);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    if(def.sub=="__module_widget"){
+      // Extensions may autostart or be installed after this page is built.
+      // Resolve detail capability at tap time, not only during tile creation.
+      lv_obj_add_flag(t,LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_add_event_cb(t,[](lv_event_t* ev){
+        const size_t i=(size_t)(uintptr_t)lv_event_get_user_data(ev);
+        if(i>=s_tiles.size()||s_tiles[i].off||s_tiles[i].page!=sh.active||dashboardIsLocked())return;
+        const auto& d=*s_tiles[i].def;
+        if(d.text=="module:media-player:player"||deck::nativeWidgetHasDetail(d.text))
+          openModal(i);
+      },LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)idx);
+    }
+#endif
     return;
   }
   if (def.type == TILE_GROUP) {
@@ -807,7 +845,7 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
     r.name = lv_label_create(t);
     lv_label_set_text(r.name, def.label.c_str());
     lv_label_set_long_mode(r.name, LV_LABEL_LONG_MODE_DOTS);
-    const auto* nameFont = std::min(logicalW(), logicalH()) >= 800 ? &deck_font_20 : &deck_font_14;
+    const auto* nameFont = std::min(logicalW(), logicalH()) >= 800 ? deckTextFont(20) : deckTextFont(14);
     lv_obj_set_style_text_font(r.name, nameFont, 0);
     lv_obj_set_width(r.name, LV_PCT(100));
     r.groupBody = lv_obj_create(t);
@@ -838,6 +876,7 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
   }
 #endif
 
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (def.type == TILE_HA_MEDIA) {
     lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);
     TileRt r = {};
@@ -853,6 +892,8 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
     return;
   }
 
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   if (def.type == TILE_CLIMATE) {
     // The card's controls live on the tile itself; the empty background
     // does not open another modal and the individual buttons take touches.
@@ -870,6 +911,7 @@ void makeTile(lv_obj_t* grid, const TileDef& def, int page, int col, int row, in
     return;
   }
 
+#endif
   if (def.type == TILE_SENSOR &&
       (def.style == METRIC_CHART || def.style == METRIC_HEADLINE || def.style == METRIC_WEATHER)) {
     TileRt r = {};

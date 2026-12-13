@@ -22,6 +22,7 @@ void iconsUnload();
 bool iconsReady();
 size_t iconsCount();
 size_t iconsFileSize();
+uint32_t iconsFileCrc32();
 
 constexpr size_t BRAND_MAX_FILE = 3 * 1024 * 1024;
 constexpr size_t BRAND_MAX_NAMES = 512 * 1024;

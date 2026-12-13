@@ -7,7 +7,7 @@ void mediaGlyph(lv_obj_t* label, const char* name, const char* fallback, int px)
   const lv_font_t* font = cp ? iconFont(px, cp) : nullptr;
   char text[5];
   if (font) iconUtf8(cp, text);
-  setFont(label, font ? font : &deck_font_20);
+  setFont(label, font ? font : deckTextFont(20));
   setText(label, font ? text : fallback);
 }
 

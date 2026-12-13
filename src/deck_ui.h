@@ -11,6 +11,10 @@
 
 #include "deck_panel.h"
 #include <ArduinoJson.h>
+#include <vector>
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+void deckStartupModuleOrder(std::vector<String>& out);
+#endif
 
 // Bring up the panel and LVGL at the given rotation.
 bool deckBegin(uint8_t rotation);
@@ -38,6 +42,9 @@ void deckPresenceApply();
 String deckLedEntity();
 // Store a new LED entity in deck.json and rebuild; "" unlinks.
 bool deckSetLedEntity(const String& id, String& err);
+// Global page-return settings stored with the dashboard layout.
+void deckPageReturnJson(JsonObject out);
+bool deckSetPageReturn(uint16_t minutes, const String& page, String& err);
 // /api/status "presence": present, asleep, idle_s, sleep_min.
 void deckPresenceJson(JsonObject out);
 // Photo frame bench hooks, loop task only.

@@ -1,9 +1,10 @@
 #pragma once
 // The one Tactula QR onboarding layout shared by JC3248W535 and JC8012P4A1C.
 // Keep this identical between boards: the only board-specific difference
-// is largeScreen scaling for the 10.1-inch 1280x800 display.
+// is largeScreen scaling for larger displays, including 1024x600 and 1280x800.
 #include <Arduino.h>
 #include <lvgl.h>
+#include "deck_text_font.h"
 
 namespace tactula_setup {
 constexpr uint32_t BG = 0x0C1019;
@@ -82,11 +83,11 @@ inline void buildConnecting(lv_obj_t* root, const String& ssid,
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
     if (largeScreen) {
       logoMark(root, 30);
-      text(root, "tactula", &lv_font_montserrat_40, TITLE);
+      text(root, "tactula", deckui::deckTextFont(40), TITLE);
       gap(root, 6 * scale);
     } else {
       logoMark(root, 30);
-      text(root, "tactula", &deck_font_28, TITLE);
+      text(root, "tactula", deckui::deckTextFont(28), TITLE);
     }
     lv_obj_t* spinner = lv_spinner_create(root);
     lv_obj_set_size(spinner, largeScreen ? 56 * scale : 48, largeScreen ? 56 * scale : 48);
@@ -97,12 +98,12 @@ inline void buildConnecting(lv_obj_t* root, const String& ssid,
     lv_obj_set_style_arc_color(spinner, lv_color_hex(ACCENT), LV_PART_INDICATOR);
     gap(root, 8 * scale);
     text(root, "Connecting to Wi-Fi",
-         largeScreen ? &lv_font_montserrat_40 : &deck_font_20, TITLE);
+         largeScreen ? deckui::deckTextFont(40) : deckui::deckTextFont(20), TITLE);
     auto* network = text(root, ssid.c_str(),
-         largeScreen ? &deck_font_28 : &deck_font_14, 0x48A5FF);
+         largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(14), 0x48A5FF);
     lv_obj_set_width(network, lv_pct(90));
     lv_label_set_long_mode(network, LV_LABEL_LONG_MODE_DOTS);
-    text(root, "Establishing connection...", largeScreen ? &deck_font_20 : &deck_font_14, DIM);
+    text(root, "Establishing connection...", largeScreen ? deckui::deckTextFont(20) : deckui::deckTextFont(14), DIM);
 }
 
 // Design faithfully extracted from deck_sys.cpp::buildApSetup. Large-screen
@@ -112,10 +113,10 @@ inline void buildApSetup(lv_obj_t* root, bool landscape,
                          const String& ssid, const String& password,
                          const String& portalIp, bool largeScreen = false) {
     const int scale = largeScreen ? 2 : 1;
-    const lv_font_t* titleFont = largeScreen ? &lv_font_montserrat_40 : &deck_font_28;
-    const lv_font_t* stepFont = largeScreen ? &deck_font_28 : &deck_font_14;
-    const lv_font_t* infoFont = largeScreen ? &deck_font_28 : &deck_font_20;
-    const lv_font_t* noteFont = largeScreen ? &deck_font_20 : &deck_font_14;
+    const lv_font_t* titleFont = largeScreen ? deckui::deckTextFont(40) : deckui::deckTextFont(28);
+    const lv_font_t* stepFont = largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(14);
+    const lv_font_t* infoFont = largeScreen ? deckui::deckTextFont(28) : deckui::deckTextFont(20);
+    const lv_font_t* noteFont = largeScreen ? deckui::deckTextFont(20) : deckui::deckTextFont(14);
 
     lv_obj_t* wrap = box(root, landscape ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN,
                          (landscape ? 28 : 16) * scale);

@@ -17,7 +17,7 @@ namespace p4Trace {
 enum class Stage : uint8_t {
     Wifi, Web, Ota, Backlight, Daily, PrinterService, PrinterUi, SystemScreen, Mqtt,
     TileImages, Wallpaper, HomeAssistant, Layout, Render, Snapshots, UiHousekeeping,
-    ClimateHttp, Diagnostics, HeapInspect, DiagnosticOutput, FaultOutput, Count
+    ClimateHttp, Diagnostics, HeapInspect, DiagnosticOutput, FaultOutput, PhotoFrame, Extensions, Count
 };
 enum class Worker : uint8_t { PanelBuild, PanelSend, WallpaperDecode, HaRegistry, Count };
 enum class HttpPhase : uint8_t { Client, Auth, Handler, Upload, Write, Cleanup };
@@ -33,7 +33,7 @@ inline const char* stageName(unsigned i) {
     static constexpr const char* names[] = {
         "wifi", "web", "ota", "backlight", "daily", "printer_svc", "printer_ui", "system", "mqtt",
         "icons", "wallpaper", "ha", "layout", "lvgl", "snapshots", "ui_misc", "climate_http",
-        "diagnostics", "heap_inspect", "diag_output", "fault_output"
+        "diagnostics", "heap_inspect", "diag_output", "fault_output", "photo_frame", "extensions"
     };
     static_assert(sizeof(names) / sizeof(names[0]) == static_cast<unsigned>(Stage::Count),
                   "Missing P4 trace stage name");

@@ -1,0 +1,14 @@
+{
+  "name": "TactulaElf",
+  "version": "2.1.0",
+  "build": {
+    "includeDir": "include",
+    "srcDir": "src"
+  },
+  "frameworks": [
+    "arduino"
+  ],
+  "platforms": [
+    "espressif32"
+  ]
+}

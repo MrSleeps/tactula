@@ -666,7 +666,11 @@
 #define LV_FONT_MONTSERRAT_34 0
 #define LV_FONT_MONTSERRAT_36 0
 #define LV_FONT_MONTSERRAT_38 0
+#if defined(TACTULA_TTF_TRIM) && TACTULA_TTF_TRIM
+#define LV_FONT_MONTSERRAT_40 0  /* replacement symbol-only font supplied by Tactula */
+#else
 #define LV_FONT_MONTSERRAT_40 1
+#endif
 #define LV_FONT_MONTSERRAT_42 0
 #define LV_FONT_MONTSERRAT_44 0
 #define LV_FONT_MONTSERRAT_46 0
@@ -695,7 +699,11 @@
  *  #define LV_FONT_CUSTOM_DECLARE   LV_FONT_DECLARE(my_font_1) LV_FONT_DECLARE(my_font_2)
  *  @endcode
  */
+#if defined(TACTULA_TTF_TRIM) && TACTULA_TTF_TRIM
+#define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(deck_font_12) LV_FONT_DECLARE(deck_font_14) LV_FONT_DECLARE(deck_font_20) LV_FONT_DECLARE(deck_font_28) LV_FONT_DECLARE(deck_font_clock_56) LV_FONT_DECLARE(deck_font_clock_72) LV_FONT_DECLARE(lv_font_montserrat_40)
+#else
 #define LV_FONT_CUSTOM_DECLARE LV_FONT_DECLARE(deck_font_12) LV_FONT_DECLARE(deck_font_14) LV_FONT_DECLARE(deck_font_20) LV_FONT_DECLARE(deck_font_28) LV_FONT_DECLARE(deck_font_clock_56) LV_FONT_DECLARE(deck_font_clock_72)
+#endif
 
 /** Always set a default font */
 #if defined(BOARD_IS_JC8012P4A1C)

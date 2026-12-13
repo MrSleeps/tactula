@@ -1,6 +1,7 @@
 // Idle photo frame: loop owns LVGL and buffers; the worker only decodes JPEGs.
 #include "debug_log.h"
 #include "deck_ui_int.h"
+#include "deck_date_format.h"
 #include <esp_random.h>
 
 namespace deckui {
@@ -48,7 +49,36 @@ String s_weatherStillPath;
 TileDef s_frameClockDef{};
 bool s_hasWeather = false;
 uint32_t s_weatherIconCp = 0;
-int s_clockW = 220, s_clockH = 64;
+int s_clockW = 220, s_clockH = 64, s_clockMaxW = 220;
+constexpr int CLOCK_PAD = 12;
+// Space the visible glyphs, not the font's advance/line boxes. Use stable
+// representative glyphs so the overlay does not move as the minutes change.
+int clockPadY() { return s_width >= 800 ? 16 : 10; }
+int clockRowGap() { return s_width >= 800 ? 12 : 6; }
+struct FrameInk {
+  int top, bottom;
+  int height() const { return bottom - top; }
+};
+FrameInk frameInk(const lv_font_t* font, const char* sample) {
+  const int line = lv_font_get_line_height(font);
+  const int baseline = line - font->base_line;
+  FrameInk ink{line, 0};
+  for (const char* p = sample; *p; ++p) {
+    lv_font_glyph_dsc_t glyph{};
+    if (!lv_font_get_glyph_dsc(font, &glyph, static_cast<uint8_t>(*p), 0) ||
+        !glyph.box_h) continue;
+    const int bottom = baseline - glyph.ofs_y;
+    ink.top = std::min(ink.top, bottom - static_cast<int>(glyph.box_h));
+    ink.bottom = std::max(ink.bottom, bottom);
+  }
+  return ink.bottom > ink.top ? ink : FrameInk{0, line};
+}
+FrameInk frameTimeInk(const lv_font_t* font) {
+  return frameInk(font, netSettings.use24h ? "08" : "08APM");
+}
+FrameInk frameDetailInk(const lv_font_t* font) {
+  return frameInk(font, "Agjy09");
+}
 uint8_t s_clockCorner = 0;
 uint32_t s_clockMovedAt = 0, s_clockMoveAt = 0;
 bool s_clockMoving = false, s_clockRepositioned = false;
@@ -269,6 +299,22 @@ void selectClock() {
       break;
     }
   }
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  // Native Weather Plus widgets store the entity in moduleSelection, not entity.
+  if (!s_hasWeather) {
+    for (int pass = 0; pass < 2 && !s_hasWeather; ++pass) {
+      for (const auto& tile : s_tiles) {
+        if (!tile.def || tile.off || (pass == 0 && tile.page != sh.active)) continue;
+        const auto& def = *tile.def;
+        if (def.sub != "__module_widget" || !def.text.startsWith("module:weather-plus:") ||
+            !def.moduleSelection.startsWith("weather.")) continue;
+        s_frameClockDef.entity = def.moduleSelection;
+        s_hasWeather = true;
+        break;
+      }
+    }
+  }
+#endif
   // A fixed source overrides the inherited entity, even without a weather tile.
   if (presenceSettings.frameWeatherEntity.length()) {
     s_frameClockDef.entity = presenceSettings.frameWeatherEntity;
@@ -294,6 +340,33 @@ void animateFrameWeather() {
   lv_obj_invalidate(s_weatherStill);
 }
 
+// Align details with the first digit's visible ink rather than its advance box.
+// In particular the large clock's "1" has a substantial positive left bearing.
+int clockDetailIndent(const lv_font_t* font, const char* clock, int maxContent) {
+  lv_font_glyph_dsc_t glyph{};
+  if (!clock[0] || !lv_font_get_glyph_dsc(font, &glyph,
+          static_cast<uint8_t>(clock[0]), static_cast<uint8_t>(clock[1])))
+    return 0;
+  return std::max<int>(0, std::min<int>(glyph.ofs_x, maxContent / 4));
+}
+
+void sizeClockBox(int contentW, int contentBottom, int detailIndent) {
+  const int width = std::min(s_clockMaxW, contentW + 2 * CLOCK_PAD);
+  const int height = contentBottom + clockPadY();
+  if (width != s_clockW || height != s_clockH) {
+    s_clockW = width;
+    s_clockH = height;
+    lv_obj_set_size(s_clockBox, width, height);
+    lv_obj_set_width(s_clockTime, width - 2 * CLOCK_PAD);
+    clockPosition(); // Keep the same corner, including during clock movement.
+  }
+  // The first glyph can change without changing the overall box dimensions.
+  const int dateX = CLOCK_PAD + detailIndent;
+  const int dateW = std::max(1, width - 2 * CLOCK_PAD - detailIndent);
+  if (lv_obj_get_x(s_clockDate) != dateX) lv_obj_set_x(s_clockDate, dateX);
+  if (lv_obj_get_width(s_clockDate) != dateW) lv_obj_set_width(s_clockDate, dateW);
+}
+
 void updateClock(bool force) {
   if (!s_clockBox) return;
   showObj(s_clockBox, presenceSettings.frameClock);
@@ -303,18 +376,44 @@ void updateClock(bool force) {
   if (lv_obj_get_style_bg_opa(s_clockBox, LV_PART_MAIN) != background)
     lv_obj_set_style_bg_opa(s_clockBox, background, 0);
   const time_t epoch = time(nullptr);
-  char clock[16] = "--:--", date[32] = "";
+  char clock[16] = "--:--", date[64] = "";
   if (epoch >= 1609459200) {
     struct tm lt;
     localtime_r(&epoch, &lt);
     if (netSettings.use24h) snprintf(clock, sizeof(clock), "%02d:%02d", lt.tm_hour, lt.tm_min);
     else snprintf(clock, sizeof(clock), "%d:%02d %s", (lt.tm_hour + 11) % 12 + 1, lt.tm_min,
                   lt.tm_hour < 12 ? "AM" : "PM");
-    strftime(date, sizeof(date), "%a %d %b", &lt);
+    formatSystemDate(date, sizeof(date), lt, netSettings.dateFormat);
   }
   setText(s_clockTime, clock);
+  const bool large = s_width >= 800;
+  const int maxContent = s_clockMaxW - 2 * CLOCK_PAD;
+  const auto* timeFont = lv_obj_get_style_text_font(s_clockTime, LV_PART_MAIN);
+  const int detailIndent = clockDetailIndent(timeFont, clock, maxContent);
+  const int maxDetail = maxContent - detailIndent;
+  const int tracking = lv_obj_get_style_text_letter_space(s_clockTime, LV_PART_MAIN);
+  // Reserve the widest time pattern so the box does not jump every minute.
+  const char* sample = netSettings.use24h ? "88:88" : "88:88 PM";
+  const int sampleWidth = textW(sample, timeFont) + tracking * (int(strlen(sample)) - 1);
+  const int actualWidth = textW(clock, timeFont) + tracking * (int(strlen(clock)) - 1);
+  int contentW = std::min(maxContent, std::max(sampleWidth, actualWidth) + 4);
+  const FrameInk timeInk = frameTimeInk(timeFont);
+  const int timeY = clockPadY() - timeInk.top;
+  if (lv_obj_get_y(s_clockTime) != timeY) lv_obj_set_y(s_clockTime, timeY);
+  const int timeBottom = timeY + timeInk.bottom;
+  const lv_font_t* dateFont = deckTextFont(large ? 28 : 20);
+  if (textW(date, dateFont) > maxDetail) dateFont = deckTextFont(large ? 20 : 14);
+  if (lv_obj_get_style_text_font(s_clockDate, LV_PART_MAIN) != dateFont)
+    lv_obj_set_style_text_font(s_clockDate, dateFont, 0);
   setText(s_clockDate, date);
-  showObj(s_clockDate, !s_frameClockDef.clockDateNever);
+  const bool showDate = !s_frameClockDef.clockDateNever && date[0];
+  showObj(s_clockDate, showDate);
+  const FrameInk dateInk = frameDetailInk(dateFont);
+  const int dateY = timeBottom + clockRowGap() - dateInk.top;
+  if (lv_obj_get_y(s_clockDate) != dateY) lv_obj_set_y(s_clockDate, dateY);
+  if (showDate) contentW = std::max(contentW, detailIndent + std::min(maxDetail, textW(date, dateFont) + 2));
+  const int dateBottom = showDate ? dateY + dateInk.bottom : timeBottom;
+  if (!s_hasWeather || !s_weatherText) sizeClockBox(contentW, dateBottom, detailIndent);
   if (s_hasWeather && s_weatherText) {
     HaEntity e;
     const bool known = s_frameClockDef.entity.length() &&
@@ -325,23 +424,31 @@ void updateClock(bool force) {
     if (known) value += "  ·  " + weatherCondition(state);
     setText(s_weatherText, value.c_str());
     const bool iconEnabled = presenceSettings.frameWeatherIcon;
-    const int textX = iconEnabled ? (s_width >= 800 ? 68 : 42) : 10;
-    if (lv_obj_get_x(s_weatherText) != textX) {
-      lv_obj_set_x(s_weatherText, textX);
-      lv_obj_set_width(s_weatherText, s_clockW - textX - 10);
-    }
     if (!s_weatherIcon || !s_weatherStill) return;
-    // Keep the text compact when the optional artwork is hidden.
-    const bool large = s_width >= 800;
-    const lv_font_t* detailFont = large ? &deck_font_20 : &deck_font_14;
-    const int detailH = lv_font_get_line_height(detailFont);
-    const int rowTop = lv_obj_get_y(s_clockDate) +
-        (s_frameClockDef.clockDateNever ? 0 : detailH + (large ? 6 : 4));
-    const int iconSize = large ? 44 : 24;
-    const int textY = rowTop + (iconEnabled ? std::max<int>(0, (iconSize - detailH) / 2) : 0);
+    const int iconSize = large ? 32 : 24;
+    const int gap = iconEnabled ? iconSize + 6 : 0;
+    const lv_font_t* detailFont = deckTextFont(large ? 28 : 20);
+    if (textW(value.c_str(), detailFont) > maxDetail - gap)
+      detailFont = deckTextFont(large ? 20 : 14);
+    if (lv_obj_get_style_text_font(s_weatherText, LV_PART_MAIN) != detailFont)
+      lv_obj_set_style_text_font(s_weatherText, detailFont, 0);
+    const FrameInk detailInk = frameDetailInk(detailFont);
+    const int textWidth = std::min<int>(maxDetail - gap, textW(value.c_str(), detailFont) + 2);
+    contentW = std::max(contentW, detailIndent + gap + textWidth);
+    const int groupX = CLOCK_PAD + detailIndent;
+    const int textX = groupX + gap;
+    if (lv_obj_get_x(s_weatherText) != textX) lv_obj_set_x(s_weatherText, textX);
+    if (lv_obj_get_width(s_weatherText) != textWidth) lv_obj_set_width(s_weatherText, textWidth);
+    if (lv_obj_get_x(s_weatherIcon) != groupX) lv_obj_set_x(s_weatherIcon, groupX);
+    if (lv_obj_get_x(s_weatherStill) != groupX) lv_obj_set_x(s_weatherStill, groupX);
+    const int rowTop = dateBottom + clockRowGap();
+    const int rowH = iconEnabled ? std::max<int>(iconSize, detailInk.height()) : detailInk.height();
+    const int textY = rowTop + (rowH - detailInk.height()) / 2 - detailInk.top;
+    const int iconY = rowTop + (rowH - iconSize) / 2;
     if (lv_obj_get_y(s_weatherText) != textY) lv_obj_set_y(s_weatherText, textY);
-    if (lv_obj_get_y(s_weatherIcon) != rowTop) lv_obj_set_y(s_weatherIcon, rowTop);
-    if (lv_obj_get_y(s_weatherStill) != rowTop) lv_obj_set_y(s_weatherStill, rowTop);
+    if (lv_obj_get_y(s_weatherIcon) != iconY) lv_obj_set_y(s_weatherIcon, iconY);
+    if (lv_obj_get_y(s_weatherStill) != iconY) lv_obj_set_y(s_weatherStill, iconY);
+    sizeClockBox(contentW, rowTop + rowH, detailIndent);
     if (!iconEnabled) {
       showObj(s_weatherIcon, false);
       showObj(s_weatherStill, false);
@@ -358,8 +465,7 @@ void updateClock(bool force) {
     TileDef visual = s_frameClockDef;
     visual.icon = String("mdi:") + weatherIcon(state);
     s_weatherIconCp = showIcon(s_weatherIcon, visual, nullptr, false,
-                               s_width >= 800 ? 44 : 24, s_weatherIconCp);
-    lv_obj_set_style_text_color(s_weatherIcon, lv_color_white(), 0);
+                               iconSize, s_weatherIconCp);
     String path;
     if (known && s_frameClockDef.weatherIcons == 3 && wallOnSd()) {
       String slug = outlineWeatherSlug(state);
@@ -392,7 +498,7 @@ void updateClock(bool force) {
         if (!s_weatherStillBuf && s_weatherAtlas) { lv_draw_buf_destroy(s_weatherAtlas); s_weatherAtlas=nullptr; }
         if (s_weatherStillBuf) {
           lv_image_set_src(s_weatherStill,s_weatherStillBuf);
-          const int size = s_width >= 800 ? 44 : 24;
+          const int size = iconSize;
           lv_image_set_scale(s_weatherStill,size*LV_SCALE_NONE/64);
         }
       }
@@ -442,28 +548,35 @@ void makeScreen() {
   lv_obj_remove_flag(s_clockBox, LV_OBJ_FLAG_SCROLLABLE);
   const bool large = s_width >= 800;
   const bool bigClock = presenceSettings.frameClockLarge;
-  const lv_font_t* smallFont = large ? &lv_font_montserrat_40 : &deck_font_28;
+  const lv_font_t* smallFont = large ? deckTextFont(40) : deckTextFont(28);
   const lv_font_t* timeFont = bigClock ? (large ? clockFont72() : clockFont56()) : smallFont;
 #if defined(BOARD_IS_JC8012P4A1C)
   // Match the native 144px dashboard weather clock (103px visible digits).
   static lv_font_t photoClock = deck_font_weather_clock_144;
-  photoClock.fallback = &lv_font_montserrat_40; // AM/PM and unsynced placeholder
+  photoClock.fallback = deckTextFont(40); // AM/PM and unsynced placeholder
   if (bigClock && large) timeFont = &photoClock;
 #endif
-  s_clockW = std::min(s_width - 24, bigClock && large ? 560 : bigClock ? 320 : large ? 440 : 280);
+  s_clockMaxW = std::min(s_width - 24, bigClock && large ? 560 : bigClock ? 320 : large ? 440 : 280);
+  s_clockW = s_clockMaxW;
   if (bigClock) {
     const char* sample = netSettings.use24h ? "88:88" : "88:88 PM";
-    const int available = s_clockW - 20;
+    const int available = s_clockMaxW - 2 * CLOCK_PAD;
     if (textW(sample, timeFont) > available)
-      timeFont = large ? clockFont72() : &lv_font_montserrat_40;
+      timeFont = large ? clockFont72() : deckTextFont(40);
     if (textW(sample, timeFont) > available)
       timeFont = smallFont;
   }
-  const int extra = bigClock ? std::max<int>(0, lv_font_get_line_height(timeFont) - lv_font_get_line_height(smallFont)) : 0;
-  const int detailHeight = lv_font_get_line_height(large ? &deck_font_20 : &deck_font_14);
-  const int minHeight = (large ? 64 : 46) + extra + detailHeight +
-      (s_hasWeather ? (large ? 6 : 4) + std::max<int>(detailHeight, large ? 44 : 24) : 0) + 8;
-  s_clockH = std::max<int>((large ? (s_hasWeather ? 152 : 112) : (s_hasWeather ? 100 : 76)) + extra, minHeight);
+  const FrameInk timeInk = frameTimeInk(timeFont);
+  const FrameInk detailInk = frameDetailInk(deckTextFont(large ? 28 : 20));
+  const int timeY = clockPadY() - timeInk.top;
+  const int timeBottom = timeY + timeInk.bottom;
+  const int dateY = timeBottom + clockRowGap() - detailInk.top;
+  const int dateBottom = s_frameClockDef.clockDateNever ? timeBottom : dateY + detailInk.bottom;
+  const int rowTop = dateBottom + clockRowGap();
+  const int iconSize = large ? 32 : 24;
+  const int rowH = presenceSettings.frameWeatherIcon ?
+      std::max<int>(detailInk.height(), iconSize) : detailInk.height();
+  s_clockH = (s_hasWeather ? rowTop + rowH : dateBottom) + clockPadY();
   s_clockCorner = 0;
   s_clockMoving = false;
   s_clockMovedAt = millis();
@@ -476,35 +589,40 @@ void makeScreen() {
   lv_obj_set_style_bg_grad_opa(s_clockBox, 0, 0);
   lv_obj_set_style_bg_grad_dir(s_clockBox, LV_GRAD_DIR_HOR, 0);
   s_clockTime = lv_label_create(s_clockBox);
-  lv_obj_set_pos(s_clockTime, 10, 6);
+  lv_obj_set_pos(s_clockTime, CLOCK_PAD, timeY);
+  lv_obj_set_width(s_clockTime, s_clockW - 2 * CLOCK_PAD);
+  lv_obj_set_style_text_align(s_clockTime, LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_set_style_text_color(s_clockTime, lv_color_white(), 0);
   lv_obj_set_style_text_font(s_clockTime, timeFont, 0);
   // Tighten the gallery clock tracking without changing its font or size.
   lv_obj_set_style_text_letter_space(s_clockTime, bigClock && large ? -4 : -1, 0);
   s_clockDate = lv_label_create(s_clockBox);
-  const int dateY = (large ? 64 : 46) + extra;
-  lv_obj_set_pos(s_clockDate, 10, dateY);
+  lv_obj_set_pos(s_clockDate, CLOCK_PAD, dateY);
+  lv_obj_set_width(s_clockDate, s_clockW - 2 * CLOCK_PAD);
+  lv_obj_set_style_text_align(s_clockDate, LV_TEXT_ALIGN_LEFT, 0);
+  lv_label_set_long_mode(s_clockDate, LV_LABEL_LONG_MODE_DOTS);
   lv_obj_set_style_text_color(s_clockDate, lv_color_white(), 0);
-  lv_obj_set_style_text_font(s_clockDate, large ? &deck_font_20 : &deck_font_14, 0);
+  lv_obj_set_style_text_font(s_clockDate, deckTextFont(large ? 28 : 20), 0);
   if (s_hasWeather) {
     s_weatherIcon = lv_label_create(s_clockBox);
-    const int detailH = lv_font_get_line_height(large ? &deck_font_20 : &deck_font_14);
-    const int rowTop = dateY + (s_frameClockDef.clockDateNever ? 0 : detailH + (large ? 6 : 4));
-    const int iconSize = large ? 44 : 24;
-    lv_obj_set_pos(s_weatherIcon, 10, rowTop);
+    // Static colour: do not invalidate the weather label every clock tick.
+    lv_obj_set_style_text_color(s_weatherIcon, lv_color_white(), 0);
+    const int iconY = rowTop + (rowH - iconSize) / 2;
+    lv_obj_set_pos(s_weatherIcon, CLOCK_PAD, iconY);
     s_weatherStill = lv_image_create(s_clockBox);
     lv_obj_remove_flag(s_weatherStill, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_image_set_pivot(s_weatherStill,0,0);
-    lv_obj_set_pos(s_weatherStill, 10, rowTop);
+    lv_obj_set_pos(s_weatherStill, CLOCK_PAD, iconY);
     showObj(s_weatherStill,false);
     s_weatherText = lv_label_create(s_clockBox);
-    const int weatherX = presenceSettings.frameWeatherIcon ? (large ? 68 : 42) : 10;
-    lv_obj_set_pos(s_weatherText, weatherX, rowTop +
-        (presenceSettings.frameWeatherIcon ? std::max<int>(0, (iconSize - detailH) / 2) : 0));
-    lv_obj_set_width(s_weatherText, s_clockW - weatherX - 10);
+    const int weatherX = CLOCK_PAD + (presenceSettings.frameWeatherIcon ? iconSize + 6 : 0);
+    lv_obj_set_pos(s_weatherText, weatherX,
+        rowTop + (rowH - detailInk.height()) / 2 - detailInk.top);
+    lv_obj_set_width(s_weatherText, s_clockW - weatherX - CLOCK_PAD);
+    lv_obj_set_style_text_align(s_weatherText, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(s_weatherText, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_color(s_weatherText, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_weatherText, large ? &deck_font_20 : &deck_font_14, 0);
+    lv_obj_set_style_text_font(s_weatherText, deckTextFont(large ? 28 : 20), 0);
   }
   updateClock(true);
 }

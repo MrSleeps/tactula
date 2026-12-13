@@ -153,6 +153,9 @@ static bool inNightWindow(uint16_t minute, uint16_t start, uint16_t end) {
 }
 
 void updateBacklightControl() {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  p4Board::pollPanelSleepTrial();
+#endif
 #if defined(BOARD_IS_JC8012P4A1C)
   if (deckScanoutHoldActive() || !p4Board::hasPresentedFrame()) return;
 #endif
@@ -170,6 +173,29 @@ void updateBacklightControl() {
     g_backlight_refresh = true;
     return;
   }
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // The splash, connection/IP and provisioning screens must be readable even
+  // if a saved OFF/night setting would otherwise leave the panel dark. Do
+  // not change that setting. Apply immediately: boot may block while loading
+  // the dashboard, so a fade would leave the first splash dim.
+  if (getScreenState() != SCREEN_DECK) {
+    // Use the persisted normal brightness slider, not the effective zero
+    // from screen-off/night mode. Only a saved slider value of zero needs
+    // a visible fallback; the configured setting itself is never changed.
+    const uint8_t bootBrightness = brightness ? brightness : 153;
+    g_fade_ms = 0;
+    g_next_fade_ms = 0;
+    if (g_target != bootBrightness || lastAppliedBrightness != bootBrightness) {
+      debugSerial.printf("Display: Waveshare startup backlight override %u/255\n",
+                         (unsigned)bootBrightness);
+      g_target = bootBrightness;
+      setBacklight(bootBrightness);
+    }
+    // The transition to the dashboard restores the actual saved mode.
+    g_backlight_refresh = true;
+    return;
+  }
+#endif
   const uint32_t nowMs = millis();
   if (g_fade_ms) {
     const uint32_t t = nowMs - g_fade_start;
@@ -250,7 +276,11 @@ void displayTick() {
   deckTick();
 #if defined(BOARD_IS_JC8012P4A1C)
   // The splash loop also ticks the display during setup, before loop() starts.
-  if (g_target < 0 || g_fade_ms) updateBacklightControl();
+  if (g_target < 0 || g_fade_ms
+#if defined(BOARD_IS_WAVESHARE_7B)
+      || (getScreenState() != SCREEN_DECK && g_backlight_refresh)
+#endif
+  ) updateBacklightControl();
 #endif
 }
 

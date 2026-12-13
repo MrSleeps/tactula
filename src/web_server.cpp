@@ -1,3 +1,10 @@
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#include "deck_extensions.h"
+#endif
+#endif
 #if defined(BOARD_IS_JC8012P4A1C)
 #include "p4_board.h"
 #endif
@@ -7,12 +14,15 @@
 #include "debug_log.h"
 #include "web_server.h"
 #include "tactula_settings.h"
+#include "deck_date_format.h"
 #include "deck_auth.h"
 #include "wifi_manager.h"
 #include "display_ui.h"
 #include "led.h"
 #include "haptic.h"
 #include "audio.h"
+#include "agent.h"
+#include "wake_word.h"
 #include "config.h"
 #include "web_assets.h"
 #include "deck_ui.h"
@@ -37,6 +47,8 @@
 #include "crash_log.h"
 #include <LittleFS.h>
 #include <Preferences.h>
+#include <nvs.h>
+#include <esp_err.h>
 #include "web_pool.h"
 #include <errno.h>
 #include <ArduinoJson.h>
@@ -45,6 +57,7 @@
 #include <esp_heap_caps.h>
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
+#include "firmware_board_guard.h"
 #include <WiFi.h>
 #include <time.h>
 #include <algorithm>
@@ -66,7 +79,7 @@ static void scheduleRestart(unsigned long delayMs, bool eraseWifi = false) {
 // OTA state.
 static bool   otaInProgress = false;
 static bool   otaFirstChunk = true;
-static uint8_t otaImageHeader[sizeof(esp_image_header_t)] = {};
+static uint8_t otaImageHeader[firmwareBoard::prefixSize] = {};
 static size_t otaImageHeaderBytes = 0;
 static String otaError = "";
 
@@ -75,7 +88,9 @@ static String otaError = "";
 //  Portal assets and JSON helpers
 // ---------------------------------------------------------------------------
 static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len,
-                           uint32_t stallMs = 500, uint32_t deadlineMs = 1500) {
+                           uint32_t stallMs = 500, uint32_t deadlineMs = 1500,
+                           size_t* bytesWritten = nullptr) {
+  if (bytesWritten) *bytesWritten = 0;
   p4Trace::HttpScope trace(p4Trace::HttpPhase::Write);
   // A 100 ms absolute deadline truncated valid responses on congested
   // Wi-Fi. Allow short TCP backpressure, but bound each chunk so a stalled
@@ -100,6 +115,7 @@ static bool writeClientAll(WiFiClient& client, const uint8_t* data, size_t len,
       if ((size_t)sent < attempt) ++partialWrites;
       data += sent;
       len -= sent;
+      if (bytesWritten) *bytesWritten += (size_t)sent;
       lastProgress = millis();
     } else if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ENOBUFS && errno != ENOMEM) {
       debugSerial.printf("HTTP write failed: errno=%d, remaining=%u/%u\n", errno, (unsigned)len, (unsigned)requested);
@@ -387,6 +403,7 @@ static void handleApiConfig() {
   doc["board"] = BOARD_VARIANT;
   doc["ip"] = WiFi.localIP().toString();
   doc["deck"] = true;
+  deckPageReturnJson(doc["pageReturn"].to<JsonObject>());
   doc["onboarding_available"] = onboardingAvailable();
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   doc["bambu_available"] = true;
@@ -465,6 +482,8 @@ static void handleApiConfig() {
 
   JsonObject clock = doc["clock"].to<JsonObject>();
   clock["use24h"] = netSettings.use24h;
+  clock["dateFormat"] = netSettings.dateFormat & 7;
+  clock["dateOrdinal"] = bool(netSettings.dateFormat & 8);
   clock["timezone"] = netSettings.timezoneStr;
   clock["timezoneMode"] = netSettings.timezoneIndex == TZ_MODE_AUTO ? "auto" : "manual";
 
@@ -563,6 +582,8 @@ static void handleConfigExport() {
 
   JsonObject clock = doc["clock"].to<JsonObject>();
   clock["use24h"] = netSettings.use24h;
+  clock["dateFormat"] = netSettings.dateFormat & 7;
+  clock["dateOrdinal"] = bool(netSettings.dateFormat & 8);
   clock["timezone"] = netSettings.timezoneStr;
   clock["timezoneMode"] = netSettings.timezoneIndex == TZ_MODE_AUTO ? "auto" : "manual";
 
@@ -852,6 +873,11 @@ static void handleConfigImport() {
   }
 
   READ_BOOL(clock, "use24h", nextNetwork.use24h);
+  uint8_t dateStyle = nextNetwork.dateFormat & 7;
+  bool dateOrdinal = nextNetwork.dateFormat & 8;
+  if (!clock["dateFormat"].isNull()) READ_INT(clock, "dateFormat", 0, 5, dateStyle, uint8_t);
+  if (!clock["dateOrdinal"].isNull()) READ_BOOL(clock, "dateOrdinal", dateOrdinal);
+  nextNetwork.dateFormat = dateStyle | (dateOrdinal ? 8 : 0);
   const char* textValue = nullptr;
   if (!readBackupString(clock, "timezone", sizeof(nextNetwork.timezoneStr) - 1,
                         textValue, error, "clock.timezone")) {
@@ -1167,6 +1193,23 @@ static void handleSaveLight() {
     nextPresence.entities[n++] = id;
   }
 
+  // Older clients omit these fields. Preserve their page-return settings.
+  if (server.hasArg("pageReturnMinutes") || server.hasArg("pageReturnPage")) {
+    const String minutes = server.arg("pageReturnMinutes");
+    const String page = server.arg("pageReturnPage");
+    bool valid = server.hasArg("pageReturnPage") && minutes.length() && minutes.length() <= 4;
+    for (size_t i = 0; valid && i < minutes.length(); ++i)
+      valid = minutes[i] >= '0' && minutes[i] <= '9';
+    if (!valid || minutes.toInt() > 1440) {
+      sendJsonMessage(400, false, "Automatic page return must be 0 to 1440 minutes.");
+      return;
+    }
+    String error;
+    if (!deckSetPageReturn((uint16_t)minutes.toInt(), page, error)) {
+      sendJsonMessage(400, false, error.c_str());
+      return;
+    }
+  }
   brightness = (uint8_t)clampedArg("brightness", brightness, 0, 255);
   backlightSettings.nightEnabled = server.hasArg("nightEnabled") ? 1 : 0;
   backlightSettings.nightBrightness =
@@ -1235,9 +1278,52 @@ static void handleSaveHardware() {
   sendJsonMessage(200, true, "Hardware settings applied.");
 }
 
+static bool cacheCompanionVoice(const String& choice, String& err);
+static bool saveVoiceForm() {
+    if (!agentModulePresent()) { sendJsonMessage(409,false,"Start the Voice Assist extension first");return false; }
+    const String enabled = server.arg("voiceWakeEnabled");
+    const String speaker=server.arg("voiceInternalSpeaker"),mic=server.arg("voiceMicrophone");
+    if((server.hasArg("voiceInternalSpeaker")&&speaker!="0"&&speaker!="1")||
+       (server.hasArg("voiceMicrophone")&&mic!="0"&&mic!="1")){
+      sendJsonMessage(400,false,"Invalid voice controls");return false;
+    }
+    const int cutoff=server.arg("voiceWakeCutoff").toInt(), window=server.arg("voiceWakeWindow").toInt(),
+              step=server.arg("voiceWakeStep").toInt(), arena=server.arg("voiceWakeArena").toInt();
+    if ((enabled!="0" && enabled!="1") || cutoff<1 || cutoff>100 || window<1 || window>20 ||
+        step<5 || step>30 || arena<16000 || arena>131072 ||
+        !server.hasArg("voiceWakeSound") || !server.hasArg("voiceEndSound")) {
+      sendJsonMessage(400,false,"Invalid or incomplete voice settings"); return false;
+    }
+    String err;
+    const String wake=server.arg("voiceWakeSound"), end=server.arg("voiceEndSound");
+    JsonDocument previous; agentChimeSettingsJson(previous.to<JsonObject>());
+    const String oldWake=previous["wake"] | "", oldEnd=previous["end"] | "";
+    if (!cacheCompanionVoice(wake,err) || !cacheCompanionVoice(end,err)) {
+      if (wake!=oldWake && wake!=oldEnd) audioVoiceCacheRemove(wake);
+      if (end!=oldWake && end!=oldEnd) audioVoiceCacheRemove(end);
+      sendJsonMessage(400,false,err.c_str());return false;
+    }
+    if (!agentSaveAudioVoiceSettings(wake,end,
+                                    enabled=="1",cutoff,window,step,arena,server.arg("voiceConversationMode"),err,
+                                    speaker.length()?speaker.toInt():-1,mic.length()?mic.toInt():-1)) {
+      // A partial settings write may have selected a cue; preserve active cache files.
+      JsonDocument active; agentChimeSettingsJson(active.to<JsonObject>());
+      const String activeWake=active["wake"] | "", activeEnd=active["end"] | "";
+      if (wake!=activeWake && wake!=activeEnd && wake!=oldWake && wake!=oldEnd) audioVoiceCacheRemove(wake);
+      if (end!=activeWake && end!=activeEnd && end!=oldWake && end!=oldEnd) audioVoiceCacheRemove(end);
+      sendJsonMessage(400,false,err.c_str()); return false;
+    }
+    if (oldWake!=wake && oldWake!=end) audioVoiceCacheRemove(oldWake);
+    if (oldEnd!=wake && oldEnd!=end && oldEnd!=oldWake) audioVoiceCacheRemove(oldEnd);
+    return true;
+}
+static void handleSaveVoice() {
+  if (saveVoiceForm()) sendJsonMessage(200,true,"Voice settings saved.");
+}
+
 static void handleSaveSounds() {
   AudioSettings next = audioSettings;
-#if !defined(BOARD_IS_JC8012P4A1C)
+#if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
   next.enabled = server.hasArg("audioEnabled");
   next.volume = (uint8_t)clampedArg("audioVolume", next.volume, 0, 100);
   next.nightMute = server.hasArg("audioNight");
@@ -1441,6 +1527,12 @@ static void handleAudioTest() {
     }
     sendJsonMessage(200, true, "Remote playback requested."); return;
   }
+  if (kind == "ha") {
+    if (!audioPlayHa(server.arg("path"), vol)) {
+      sendJsonMessage(400,false,"Enable the local speaker and supply a Home Assistant media path."); return;
+    }
+    sendJsonMessage(202,true,"Playback queued."); return;
+  }
   if (kind == "tone") {
     if (!audioPlayTone((uint16_t)clampedArg("hz", 880, 50, 10000), (uint16_t)clampedArg("ms", 400, 10, 5000), vol)) {
       sendJsonMessage(500, false, "The audio task did not start.");
@@ -1474,6 +1566,75 @@ static bool audioUploadDone;
 static uint64_t audioUploadRoom;
 static constexpr uint32_t AUDIO_MAX_UPLOAD = 4u * 1024 * 1024;
 static String audioUploadPath() { return String(audioDir()) + "/upload.up"; }
+
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+static File nativeUploadFile;
+static bool nativeUploadDone=false;
+static String nativeUploadError;
+static void nativeUploadChunk() {
+  if(deck::extensionBusy()){nativeUploadDone=false;nativeUploadError="Extension operation running";return;}
+  if (!deckAuth::enabled() || !multipartRequest()) return;
+  HTTPUpload& up=server.upload();
+  if (up.status==UPLOAD_FILE_START) {
+    nativeUploadDone=false; nativeUploadError="";
+    if (nativeUploadFile) nativeUploadFile.close();
+    if (!deck::deckFsReady()) { nativeUploadError="Storage unavailable"; return; }
+    nativeUploadFile=LittleFS.open("/native-module.tmp","w");
+    if (!nativeUploadFile) nativeUploadError="Cannot stage ELF";
+  } else if (up.status==UPLOAD_FILE_WRITE) {
+    esp_task_wdt_reset();
+    if (!nativeUploadFile || nativeUploadError.length()) return;
+    if (nativeUploadFile.size()>deck::NATIVE_MAX_ELF_BYTES ||
+        up.currentSize>deck::NATIVE_MAX_ELF_BYTES-nativeUploadFile.size() ||
+        nativeUploadFile.write(up.buf,up.currentSize)!=up.currentSize) nativeUploadError="ELF too large or storage full";
+  } else if (up.status==UPLOAD_FILE_END || up.status==UPLOAD_FILE_ABORTED) {
+    if (nativeUploadFile) nativeUploadFile.close();
+    nativeUploadDone=up.status==UPLOAD_FILE_END && !nativeUploadError.length();
+  }
+}
+static void nativeUploadFinish() {
+  if(deck::extensionBusy()){sendJsonMessage(409,false,"Extension operation running");return;}
+  bool ok=nativeUploadDone && multipartRequest();
+  nativeUploadDone=false;
+  if (ok) {
+    File f=LittleFS.open("/native-module.tmp","r");
+    uint8_t h[4];
+    ok=f && f.size()>=52 && f.read(h,4)==4 && h[0]==0x7f && h[1]=='E' && h[2]=='L' && h[3]=='F';
+    f.close();
+  }
+  String message;
+  if (ok) ok=deck::nativeInstall(server.arg("id"),nativeUploadError,&message);
+  if (!ok) LittleFS.remove("/native-module.tmp");
+  sendJsonMessage(ok?200:400,ok,ok?message.c_str():(nativeUploadError.length()?nativeUploadError.c_str():"ELF upload failed"));
+}
+#endif
+
+static uint8_t* wakeUploadBuffer=nullptr;
+static size_t wakeUploadLength=0;
+static bool wakeUploadOk=false;
+static void clearWakeUpload(){
+  heap_caps_free(wakeUploadBuffer);wakeUploadBuffer=nullptr;wakeUploadLength=0;wakeUploadOk=false;
+}
+static void receiveWakeUpload(){
+  HTTPUpload& up=server.upload();
+  if(up.status==UPLOAD_FILE_START){
+    clearWakeUpload();
+    if(!agentModulePresent()||agentWakeEnabled()||!multipartRequest())return;
+    wakeUploadBuffer=(uint8_t*)heap_caps_malloc(WAKE_MODEL_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+  }else if(up.status==UPLOAD_FILE_WRITE){
+    if(!wakeUploadBuffer)return;
+    if(up.currentSize>WAKE_MODEL_MAX-wakeUploadLength){clearWakeUpload();return;}
+    memcpy(wakeUploadBuffer+wakeUploadLength,up.buf,up.currentSize);wakeUploadLength+=up.currentSize;
+  }else if(up.status==UPLOAD_FILE_END){
+    wakeUploadOk=wakeUploadBuffer&&wakeUploadLength>=8;
+  }else if(up.status==UPLOAD_FILE_ABORTED)clearWakeUpload();
+}
+static void finishWakeUpload(){
+  String err;
+  bool ok=wakeUploadOk&&agentModulePresent()&&!agentWakeEnabled()&&multipartRequest()&&wakeStoreModel(wakeUploadBuffer,wakeUploadLength,err);
+  clearWakeUpload();
+  sendJsonMessage(ok?200:400,ok,ok?"Wake word model stored.":err.length()?err.c_str():"Disable wake word and upload one valid TFLite model (max 256 KiB).");
+}
 
 static void handleAudioUpload() {
   if (!multipartRequest()) return;
@@ -1765,6 +1926,22 @@ static void handleAutoTimezone() {
   sendJsonMessage(200, true, "Timezone detected.");
 }
 static void handleSaveClock() {
+  uint8_t dateStyle = netSettings.dateFormat & 7;
+  bool dateOrdinal = netSettings.dateFormat & 8;
+  if (server.hasArg("dateFormat")) {
+    const String value = server.arg("dateFormat");
+    if (value.length() != 1 || value[0] < '0' || value[0] > '5') {
+      sendJsonMessage(400, false, "Invalid date format."); return;
+    }
+    dateStyle = value[0] - '0';
+  }
+  if (server.hasArg("dateOrdinal")) {
+    const String value = server.arg("dateOrdinal");
+    if (value != "0" && value != "1") {
+      sendJsonMessage(400, false, "Invalid ordinal setting."); return;
+    }
+    dateOrdinal = value == "1";
+  }
   const String rule = server.hasArg("timezone") ? server.arg("timezone") : String(netSettings.timezoneStr);
   const String mode = server.hasArg("timezoneMode") ? server.arg("timezoneMode") :
       server.hasArg("timezone") ? (rule.length() ? "manual" : "auto") :
@@ -1815,6 +1992,7 @@ static void handleSaveClock() {
     presenceSettings.timerMedia = nextPresence.timerMedia;
   }
   if (server.hasArg("timeFormat")) netSettings.use24h = server.arg("timeFormat") != "12";
+  netSettings.dateFormat = dateStyle | (dateOrdinal ? 8 : 0);
   if (server.hasArg("timezone") || server.hasArg("timezoneMode")) {
     netSettings.timezoneIndex = mode == "auto" ? TZ_MODE_AUTO : TZ_MODE_MANUAL;
     strlcpy(netSettings.timezoneStr, rule.c_str(), sizeof(netSettings.timezoneStr));
@@ -1823,8 +2001,114 @@ static void handleSaveClock() {
   configTzTime(netSettings.timezoneStr, "pool.ntp.org", "time.nist.gov");
   refreshBacklightControl();
   deckPresenceApply(); // refresh the alarm player's state subscription
-  sendJsonMessage(200, true, "Time settings applied.");
+  sendJsonMessage(200, true, "Date & time settings applied.");
 }
+
+
+// Only explicitly selected, known retired namespaces may be cleaned.
+static bool legacySettingsMigrated() {
+  nvs_handle_t handle;
+  if (nvs_open("touchdeck", NVS_READONLY, &handle) != ESP_OK) return false;
+  uint8_t marker = 0;
+  const bool done = nvs_get_u8(handle, "migrated_v1", &marker) == ESP_OK && marker == 1;
+  nvs_close(handle);
+  return done;
+}
+static bool legacyPrinterRetired() {
+#if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
+  return false;
+#else
+  return true;
+#endif
+}
+static bool nvsCleanupAllowed(const String& name) {
+  return (name == "bedroomdeck" && legacySettingsMigrated()) ||
+         (name == "officebambu" && legacyPrinterRetired());
+}
+static void handleNvsStatus() {
+  nvs_stats_t stats = {};
+  if (nvs_get_stats(nullptr, &stats) != ESP_OK) {
+    sendJsonMessage(500, false, "Could not read NVS statistics.");
+    return;
+  }
+  JsonDocument doc;
+  doc["used"] = stats.used_entries;
+  doc["free"] = stats.free_entries;
+  doc["total"] = stats.total_entries;
+  doc["namespaceCount"] = stats.namespace_count;
+  doc["migrationComplete"] = legacySettingsMigrated();
+  JsonObject spaces = doc["namespaces"].to<JsonObject>();
+  nvs_iterator_t it = nullptr;
+  esp_err_t err = nvs_entry_find("nvs", nullptr, NVS_TYPE_ANY, &it);
+  while (err == ESP_OK) {
+    nvs_entry_info_t info{};
+    nvs_entry_info(it, &info);
+    if (!spaces[info.namespace_name].is<JsonObject>()) {
+      nvs_handle_t handle;
+      size_t entries = 0;
+      if (nvs_open(info.namespace_name, NVS_READONLY, &handle) == ESP_OK) {
+        const esp_err_t count = nvs_get_used_entry_count(handle, &entries);
+        nvs_close(handle);
+        if (count == ESP_OK) {
+          JsonObject item = spaces[info.namespace_name].to<JsonObject>();
+          item["entries"] = entries;
+          item["cleanupAllowed"] = entries > 0 && nvsCleanupAllowed(info.namespace_name);
+        }
+      }
+    }
+    err = nvs_entry_next(&it);
+  }
+  nvs_release_iterator(it);
+  if (err != ESP_ERR_NVS_NOT_FOUND) {
+    sendJsonMessage(500, false, "Could not enumerate NVS namespaces.");
+    return;
+  }
+  String output;
+  serializeJson(doc, output);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", output);
+}
+static void handleNvsCleanup() {
+  const String name = server.arg("namespace");
+  // A custom header prevents a cross-origin HTML form from invoking cleanup
+  // even when the local portal password cannot yet be enabled.
+  if (server.header("X-Tactula-Cleanup") != "1" ||
+      server.arg("confirmation") != name || !nvsCleanupAllowed(name)) {
+    sendJsonMessage(400, false, "Cleanup is not permitted or confirmation is missing.");
+    return;
+  }
+  esp_ota_img_states_t state;
+  if (otaInProgress || restartAt ||
+      (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+       (state == ESP_OTA_IMG_NEW || state == ESP_OTA_IMG_PENDING_VERIFY ||
+        state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED))) {
+    sendJsonMessage(409, false, "Finish firmware verification before cleaning storage.");
+    return;
+  }
+  // Open existing namespaces only. Never clear the partition or active settings.
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(name.c_str(), NVS_READONLY, &handle);
+  if (err == ESP_ERR_NVS_NOT_FOUND) {
+    sendJsonMessage(200, true, "Nothing to clean.");
+    return;
+  }
+  if (err == ESP_OK) {
+    nvs_close(handle);
+    err = nvs_open(name.c_str(), NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+      err = nvs_erase_all(handle);
+      if (err == ESP_OK) err = nvs_commit(handle);
+      nvs_close(handle);
+    }
+  }
+  debugSerial.printf("NVS cleanup: %s: %s\n", name.c_str(), esp_err_to_name(err));
+  if (err != ESP_OK) {
+    sendJsonMessage(500, false, "Cleanup failed; check debug logs.");
+    return;
+  }
+  sendJsonMessage(200, true, "Retired settings cleared. Retry saving authentication.");
+}
+
 
 static void handleFactoryReset() {
   if (server.arg("confirmation") != "RESET") {
@@ -2032,6 +2316,11 @@ static void handleApiStatus() {
   doc["hostname"] = netSettings.hostname;
   doc["rssi"] = wifi.rssi;
   doc["uptime_seconds"] = millis() / 1000UL;
+  doc["voice_module"] = agentModulePresent(); // legacy Companion/API clients
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  doc["native_menu_revision"]=deck::nativeMenuRevision();
+  doc["native_autostart_recovery"]=deck::nativeAutostartRecovery();
+#endif
   doc["ap_mode"] = isAPMode();
   String out;
   serializeJson(doc, out);
@@ -2052,7 +2341,7 @@ static void handleLiveScreenshot() {
   }
   const int w = deck::logicalW();
   const int h = deck::logicalH();
-  const uint32_t rowBytes = (uint32_t)w * 3;
+  const uint32_t rowBytes = ((uint32_t)w * 3 + 3) & ~3u;
   const uint32_t imgBytes = rowBytes * (uint32_t)h;
   const uint32_t fileBytes = 54 + imgBytes;
   uint8_t* row = (uint8_t*)malloc(rowBytes);
@@ -2060,6 +2349,7 @@ static void handleLiveScreenshot() {
     server.send(503, "text/plain", "Not enough RAM for row buffer");
     return;
   }
+  memset(row, 0, rowBytes);
   uint8_t hdr[54] = {0};
   hdr[0] = 'B'; hdr[1] = 'M';
   hdr[2] = fileBytes & 0xFF; hdr[3] = (fileBytes >> 8) & 0xFF;
@@ -2079,7 +2369,9 @@ static void handleLiveScreenshot() {
   client.setNoDelay(true);
 #endif
   const uint32_t started = millis();
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  constexpr uint32_t previewStallMs = 2000, previewChunkMs = 2500;
+#elif defined(BOARD_IS_JC8012P4A1C)
   constexpr uint32_t previewStallMs = 500, previewChunkMs = 1500;
 #else
   constexpr uint32_t previewStallMs = 2000, previewChunkMs = 2500;
@@ -2087,7 +2379,7 @@ static void handleLiveScreenshot() {
   bool ok = writeClientAll(client, hdr, sizeof(hdr), previewStallMs, previewChunkMs);
   uint32_t completed = ok ? sizeof(hdr) : 0;
   for (int y = h - 1; y >= 0 && ok; y--) {
-#if !defined(BOARD_IS_JC8012P4A1C)
+#if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
     if (millis() - started >= 10000) { ok = false; break; }
 #endif
     const uint16_t* src = fb + (size_t)y * w;
@@ -2115,8 +2407,11 @@ static void handleLiveScreenshot() {
 static void handleLiveJpeg() {
   const uint16_t* fb = deck::panelLatestLvFrame();
   const int w = deck::logicalW(), h = deck::logicalH();
-  // All supported panel orientations are multiples of the 16x16 MCU size.
-  if (!fb || w <= 0 || h <= 0 || (w % 16) || (h % 16)) {
+  // Waveshare 1024x600 is aligned to 8 pixels but not 16. Use 4:4:4
+  // with 8x8 MCUs there, preserving the exact frame dimensions and stride.
+  const bool subsampled = (w % 16 == 0) && (h % 16 == 0);
+  const int mcu = subsampled ? 16 : 8;
+  if (!fb || w <= 0 || h <= 0 || (w % mcu) || (h % mcu)) {
     server.send(503, "text/plain", "JPEG frame unavailable");
     return;
   }
@@ -2137,9 +2432,9 @@ static void handleLiveJpeg() {
   int rc = encoder->open(output, (int)capacity);
   if (rc == JPEGE_SUCCESS)
     rc = encoder->encodeBegin(&position, w, h, JPEGE_PIXEL_RGB565,
-                              JPEGE_SUBSAMPLE_420, JPEGE_Q_HIGH);
-  for (int y = 0; y < h && rc == JPEGE_SUCCESS; y += 16) {
-    for (int x = 0; x < w && rc == JPEGE_SUCCESS; x += 16) {
+                              subsampled ? JPEGE_SUBSAMPLE_420 : JPEGE_SUBSAMPLE_444, JPEGE_Q_HIGH);
+  for (int y = 0; y < h && rc == JPEGE_SUCCESS; y += mcu) {
+    for (int x = 0; x < w && rc == JPEGE_SUCCESS; x += mcu) {
       // addMCU takes a non-const pointer but only reads the source pixels.
       rc = encoder->addMCU(&position, (uint8_t*)(fb + (size_t)y * w + x), w * 2);
     }
@@ -2165,6 +2460,8 @@ static void handleLiveJpeg() {
   WiFiClient client = server.client();
 #if !defined(BOARD_IS_JC8012P4A1C)
   client.setNoDelay(true);
+  constexpr uint32_t stallMs = 2000, chunkMs = 2500;
+#elif defined(BOARD_IS_WAVESHARE_7B)
   constexpr uint32_t stallMs = 2000, chunkMs = 2500;
 #else
   constexpr uint32_t stallMs = 500, chunkMs = 1500;
@@ -2255,7 +2552,9 @@ static void handleDeckGet() {
   out += deckHeaderVisible() ? "true" : "false";
   out += ",\"rotation\":";
   out += String(dispSettings.rotation);
-#if defined(BOARD_IS_JC8012P4A1C)
+ #if defined(BOARD_IS_WAVESHARE_7B)
+  out += ",\"grid_max_cols\":8,\"grid_max_rows\":6,\"display_landscape_width\":1024,\"display_landscape_height\":600";
+#elif defined(BOARD_IS_JC8012P4A1C)
   out += ",\"grid_max_cols\":8,\"grid_max_rows\":6,\"display_landscape_width\":1280,\"display_landscape_height\":800";
 #else
   out += ",\"grid_max_cols\":6,\"grid_max_rows\":6,\"display_landscape_width\":480,\"display_landscape_height\":320";
@@ -2268,6 +2567,11 @@ static void handleDeckGet() {
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   out += ",\"bambu_enabled\":";
   out += deck::officeBambuConfigured() ? "true" : "false";
+#endif
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  out += ",\"legacy_climate\":false,\"legacy_media\":false";
+#else
+  out += ",\"legacy_climate\":true,\"legacy_media\":true";
 #endif
   // ArduinoJson serializes JsonVariant/JsonDocument, not bare Arduino
   // Strings. Use a small JSON document to quote and escape these fields.
@@ -2395,6 +2699,52 @@ static bool fetchCompanionSoundPage(const String& page, const String& host, cons
   return true;
 }
 
+// Fetch once at settings-save time, never on the wake-word/audio task.
+static bool cacheCompanionVoice(const String& choice, String& err) {
+  if (!choice.startsWith("companion:")) return true;
+  if (!audioVoiceCompanionName(choice)) {err="Invalid Companion cue";return false;}
+  if (audioVoiceCached(choice)) return true;
+  String host,device,key;
+  if (!mqttCompanionGallery(host,device,key)) {err="Pair with Companion first";return false;}
+  const String path="/api/v1/delivery/voice-sounds/"+choice.substring(10);
+  uint8_t random[16];esp_fill_random(random,sizeof(random));
+  const String nonce=companionCrypto::hex(random,sizeof(random)),stamp=String((unsigned long)time(nullptr));
+  const String label="gallery-v1:"+device+":"+stamp+":"+nonce+":GET:"+path;
+  WiFiClient client; HTTPClient http;
+  http.useHTTP10(true);http.setConnectTimeout(1000);http.setTimeout(6500);
+  if (!http.begin(client,"http://"+host+":9274"+path)) {err="Companion unavailable";return false;}
+  const char* headers[]={"X-Tactula-Digest","X-Tactula-Proof"};http.collectHeaders(headers,2);
+  http.addHeader("X-Tactula-Device",device);http.addHeader("X-Tactula-Nonce",nonce);
+  http.addHeader("X-Tactula-Time",stamp);http.addHeader("X-Tactula-Proof",companionCrypto::proof(key,label.c_str()));
+  const int code=http.GET(),bytes=http.getSize();
+  if (code!=200||bytes<=0||bytes>64000||bytes%2) {
+    http.end();err="Companion cue unavailable (HTTP "+String(code)+"). Update Companion and choose a sound up to 2 seconds.";return false;
+  }
+  const String digest=http.header("X-Tactula-Digest"), responseLabel="gallery-response-v1:"+nonce+":"+path+":"+digest;
+  if (!companionCrypto::verify(key,responseLabel.c_str(),http.header("X-Tactula-Proof"))) {
+    http.end();err="Invalid Companion signature";return false;
+  }
+  auto* raw=(uint8_t*)heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+  if (!raw) {http.end();err="Not enough memory for voice cue";return false;}
+  auto* stream=http.getStreamPtr();size_t got=0;const uint32_t started=millis();
+  while (got<(size_t)bytes&&millis()-started<3000) {
+    const int available=stream->available();
+    if (available<=0) {if(!http.connected())break;delay(2);continue;}
+    const int n=stream->read(raw+got,std::min((size_t)available,(size_t)bytes-got));
+    if(n>0)got+=n;else break;
+  }
+  http.end();uint8_t hash[32];const auto* md=mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  String currentHost,currentDevice,currentKey;
+  const bool verified=got==(size_t)bytes&&md&&!mbedtls_md(md,raw,got,hash)&&
+    companionCrypto::hex(hash,sizeof(hash))==digest&&mqttCompanionGallery(currentHost,currentDevice,currentKey)&&
+    currentHost==host&&currentDevice==device&&currentKey==key;
+  bool ok=false;
+  if (verified) ok=audioVoiceCacheStore(choice,raw,got,err);
+  else err="Incomplete or invalid Companion voice cue";
+  heap_caps_free(raw);
+  return ok;
+}
+
 struct SoundCatalogueResult {
   String device, key, host, error;
   JsonDocument data;
@@ -2493,19 +2843,36 @@ static void handleHaEntities() {
       server.setContentLength(bytes);
       server.send(200, "application/json", "");
       WiFiClient client = server.client();
-      size_t remaining = bytes;
-      bool ok = true;
-      while (remaining && ok) {
-        const size_t wanted = min(remaining, sizeof(chunk));
+      // A large catalogue needs the same TCP backpressure tolerance as
+      // portal assets, without extending the short timeout used by previews.
+      constexpr uint32_t transferDeadlineMs = 20000;
+      const uint32_t started = millis();
+      size_t sentBytes = 0;
+      const char* failure = "transfer deadline";
+      while (sentBytes < bytes && millis() - started < transferDeadlineMs) {
+        const size_t wanted = min(bytes - sentBytes, sizeof(chunk));
         const size_t got = f.read(chunk, wanted);
-        if (got != wanted) { ok = false; break; }
-        ok = writeClientAll(client, chunk, got);
-        remaining -= got;
+        if (got != wanted) { failure = "cache read"; break; }
+        const uint32_t elapsed = millis() - started;
+        if (elapsed >= transferDeadlineMs) break;
+        const uint32_t chunkDeadline = min((uint32_t)5000, transferDeadlineMs - elapsed);
+        size_t written = 0;
+        const bool ok = writeClientAll(client, chunk, got, 3000, chunkDeadline, &written);
+        sentBytes += written;
+        if (!ok) { failure = "socket write"; break; }
         esp_task_wdt_reset();
         delay(0);
       }
       f.close();
-      if (!ok) client.stop();
+      if (sentBytes != bytes) {
+        debugSerial.printf("HA: entity catalogue transfer incomplete (%s, %u/%u bytes queued in %lu ms)\n",
+                           failure, (unsigned)sentBytes, (unsigned)bytes,
+                           (unsigned long)(millis() - started));
+        client.stop();
+      } else if (debugLogActive()) {
+        debugSerial.printf("HA: entity catalogue streamed (%u bytes in %lu ms)\n",
+                           (unsigned)sentBytes, (unsigned long)(millis() - started));
+      }
       return;
     }
     if (refresh) {
@@ -2547,6 +2914,8 @@ static void handleIconsStatus() {
   doc["loaded"] = deck::iconsReady();
   doc["count"] = deck::iconsCount();
   doc["size"] = deck::iconsFileSize();
+  char crc[9];snprintf(crc,sizeof(crc),"%08lx",(unsigned long)deck::iconsFileCrc32());
+  doc["crc32"]=crc;
   String out;
   serializeJson(doc, out);
   server.send(200, "application/json", out);
@@ -2560,9 +2929,49 @@ static void handleIconsFont() {
     server.send(404, "text/plain", "No icon font");
     return;
   }
-  server.sendHeader("Cache-Control", "public, max-age=31536000, immutable");
-  server.streamFile(f, "font/ttf");
-  f.close();
+  // Portal downloads one bounded range per request, yielding back to the
+  // dashboard between requests. Keep the legacy complete-font URL compatible.
+  const bool independentChunk=server.hasArg("chunk");
+  if(independentChunk&&server.hasArg("crc")){
+    char crc[9];snprintf(crc,sizeof(crc),"%08lx",(unsigned long)deck::iconsFileCrc32());
+    if(server.arg("crc")!=crc){server.send(409,"text/plain","Font changed");return;}
+  }
+  if(!independentChunk&&!server.hasArg("offset")){
+    server.sendHeader("Cache-Control", "public, max-age=31536000, immutable");
+    server.streamFile(f, "font/ttf");
+    return;
+  }
+  const size_t size=f.size();
+  const String offset=server.arg(independentChunk?"chunk":"offset");
+  uint64_t first=0;
+  bool valid=offset.length()>0&&offset.length()<=10;
+  for(char ch:offset){if(ch<'0'||ch>'9'){valid=false;break;}first=first*10+ch-'0';}
+  if(!valid||first>=size||!f.seek((size_t)first)){
+    server.send(416,"text/plain","Invalid font offset");return;
+  }
+  constexpr size_t FONT_CHUNK=8192;
+  const size_t count=min(FONT_CHUNK,size-(size_t)first);
+  // Read once, then make one bounded write. Do not retry indefinitely while
+  // holding the UI task; the browser can retry an incomplete chunk.
+  auto* buffer=(uint8_t*)heap_caps_malloc(count,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+  if(!buffer){server.send(503,"text/plain","Font buffer unavailable");return;}
+  const size_t got=f.read(buffer,count);f.close();
+  if(got!=count){heap_caps_free(buffer);server.send(500,"text/plain","Cannot read font chunk");return;}
+  // Do not let a malformed or stale chunk persist in the HTTP cache.
+  // The portal verifies and retains the assembled font in memory instead.
+  server.sendHeader("Cache-Control","no-store");
+  // Each new-style URL represents one complete chunk, rather than a
+  // partial HTTP representation. Keep old callers working.
+  if(independentChunk){
+    server.sendHeader("X-Tactula-Font-Offset",String((unsigned long)first));
+    server.sendHeader("X-Tactula-Font-Size",String((unsigned long)size));
+  }else server.sendHeader("Content-Range",String("bytes ")+(unsigned long)first+"-"+(unsigned long)(first+count-1)+"/"+(unsigned long)size);
+  server.setContentLength(count);
+  server.send(independentChunk?200:206,independentChunk?"application/octet-stream":"font/ttf","");
+  WiFiClient client=server.client();
+  const bool ok=writeClientAll(client,buffer,count,250,400);
+  heap_caps_free(buffer);
+  if(!ok)client.stop();
 }
 
 // POST /api/deck/icons (multipart "font") - store, then load on finish.
@@ -3568,29 +3977,17 @@ static void handleOtaUpload() {
     esp_task_wdt_reset();
     size_t consumed = 0;
     if (otaFirstChunk) {
-      // HTTP multipart chunks can split the 24-byte ESP image header.
-      // Buffer just that header; no flash write occurs until it is checked.
+      // Multipart chunks can split the ESP and Tactula board headers.
+      // Buffer the full prefix; no flash write occurs until it is checked.
       consumed = std::min<size_t>(upload.currentSize,
                                   sizeof(otaImageHeader) - otaImageHeaderBytes);
       memcpy(otaImageHeader + otaImageHeaderBytes, upload.buf, consumed);
       otaImageHeaderBytes += consumed;
       if (otaImageHeaderBytes < sizeof(otaImageHeader)) return;
 
-      esp_image_header_t imageHeader = {};
-      memcpy(&imageHeader, otaImageHeader, sizeof(imageHeader));
-#if defined(BOARD_IS_JC8012P4A1C)
-      constexpr auto expectedChip = ESP_CHIP_ID_ESP32P4;
-#else
-      constexpr auto expectedChip = ESP_CHIP_ID_ESP32S3;
-#endif
-      if (imageHeader.magic != ESP_IMAGE_HEADER_MAGIC) {
+      if (const char* error = firmwareBoard::validate(otaImageHeader, sizeof(otaImageHeader))) {
         Update.abort();
-        otaFail("Use an OTA application .bin, not a full/factory image");
-        return;
-      }
-      if (imageHeader.chip_id != expectedChip) {
-        Update.abort();
-        otaFail("Firmware is for a different board (ESP32-S3 vs ESP32-P4)");
+        otaFail(error);
         return;
       }
       if (Update.write(otaImageHeader, sizeof(otaImageHeader)) != sizeof(otaImageHeader)) {
@@ -3720,7 +4117,9 @@ static void handleUpdateStatus() {
   JsonDocument doc;
   doc["current"] = FW_VERSION;
   doc["board"] = BOARD_VARIANT;
-#if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
+// Guition retains its historical OTA edition even with modular Bambu.
+#if (defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)) || \
+    (defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU)
   doc["edition"] = "bambu";
 #else
   doc["edition"] = "standard";
@@ -4074,9 +4473,64 @@ void initWebServer() {
   authOn("/save/light", HTTP_POST, handleSaveLight);
   authOn("/save/hardware", HTTP_POST, handleSaveHardware);
   authOn("/save/sounds", HTTP_POST, handleSaveSounds);
+  authOn("/save/voice", HTTP_POST, handleSaveVoice);
   authOn("/save/advanced", HTTP_POST, handleSaveAdvanced);
   authOn("/led/preview", HTTP_POST, handleLedPreview);
   authOn("/haptic/test", HTTP_POST, handleHapticTest);
+  authOn("/api/agent/chimes", HTTP_GET, [](){
+    if (!agentModulePresent()) { sendJsonMessage(409,false,"Start Voice Assist first"); return; }
+    JsonDocument doc; agentChimeSettingsJson(doc.to<JsonObject>());
+    String out; serializeJson(doc,out); server.send(200,"application/json",out);
+  });
+  authOn("/api/agent/chimes", HTTP_POST, [](){
+    if (!agentModulePresent()) { sendJsonMessage(409,false,"Start Voice Assist first"); return; }
+    String err;
+    if (!agentSaveChimes(server.arg("wake"),server.arg("end"),err)) {
+      sendJsonMessage(400,false,err.c_str()); return;
+    }
+    JsonDocument doc;
+    agentChimeSettingsJson(doc.to<JsonObject>());
+    String out; serializeJson(doc,out); server.send(200,"application/json",out);
+  });
+  authOn("/api/agent/wake", HTTP_POST, [](){
+    if(!agentModulePresent()){sendJsonMessage(409,false,"Start Voice Assist first");return;}
+    const bool on=server.arg("enabled")=="1";
+    int cutoff=server.arg("cutoff").toInt(),window=server.arg("window").toInt(),step=server.arg("step").toInt(),arena=server.arg("arena").toInt();
+    if(on&&(cutoff<1||cutoff>100||window<1||window>20||step<5||step>30||arena<16000||arena>131072)){
+      sendJsonMessage(400,false,"Invalid wake model settings");return;
+    }
+    String err;
+    if(!agentWakeConfigure(on,cutoff,window,step,arena,err)){sendJsonMessage(409,false,err.c_str());return;}
+    sendJsonMessage(202,true,on?"Starting local wake word":"Stopping wake word");
+  });
+  authOn("/api/agent/model", HTTP_POST, [](){
+    // Multipart chunks are assembled only in bounded PSRAM, then verified before storage.
+    finishWakeUpload();
+  }, [](){
+    receiveWakeUpload();
+  });
+  authOn("/api/agent", HTTP_GET, [](){
+    JsonDocument doc; agentStatusJson(doc.to<JsonObject>()); String out; serializeJson(doc,out); server.send(200,"application/json",out);
+  });
+  authOn("/api/agent", HTTP_POST, [](){
+    if (!agentModulePresent()) { sendJsonMessage(409,false,"Start Voice Assist first"); return; }
+    const String op=server.arg("action");
+    if((op=="start"||op=="test")&&agentVoiceControlsSupported()&&!agentVoiceControlState(VOICE_MICROPHONE)){
+      sendJsonMessage(409,false,"Enable the microphone first");return;
+    }
+    if(op=="start")agentStart();
+    else if(op=="stop")agentStop();
+    else if(op=="test"){uint8_t pga,boost,source;agentMicSettings(pga,boost,source);agentMicTest(pga,boost);}
+    else if(op=="mic-input"){
+      auto readInt=[&](const char* name,int max)->int{String v=server.arg(name);if(!v.length()||v.length()>2)return -1;for(size_t i=0;i<v.length();++i)if(v[i]<'0'||v[i]>'9')return -1;int n=v.toInt();return n<=max?n:-1;};
+      const int pga=readInt("pga",14),boost=readInt("boost_db",24),source=readInt("source",2);
+      if(pga<0||boost<0||source<0){sendJsonMessage(400,false,"Invalid microphone settings");return;}
+      String error;if(!agentSetMicSettings(pga,boost,source,error)){sendJsonMessage(409,false,error.c_str());return;}
+      sendJsonMessage(200,true,"Microphone settings saved.");return;
+    }
+    else {sendJsonMessage(400,false,"Unknown voice action");return;}
+    sendJsonMessage(202,true,"Voice action requested.");
+  });
   authOn("/api/audio", HTTP_GET, handleAudioGet);
   server.on("/api/audio/play.wav", HTTP_GET, handleAudioStream);
   server.on("/api/audio/play.wav", HTTP_HEAD, handleAudioStream);
@@ -4103,6 +4557,8 @@ void initWebServer() {
   authOn("/api/config", HTTP_GET, handleApiConfig);
   authOn("/api/config/export", HTTP_GET, handleConfigExport);
   authOn("/api/config/import", HTTP_POST, handleConfigImport);
+  authOn("/api/nvs", HTTP_GET, handleNvsStatus);
+  authOn("/api/nvs/cleanup", HTTP_POST, handleNvsCleanup);
   authOn("/api/factory-reset", HTTP_POST, handleFactoryReset);
   authOn("/api/status", HTTP_GET, handleApiStatus);
   authOn("/screen_live.bmp", HTTP_GET, handleLiveScreenshot);
@@ -4142,6 +4598,89 @@ void initWebServer() {
   authOn("/api/deck/daily/run", HTTP_POST, handleDailyRun);
   authOn("/api/deck/wallpaper/remove", HTTP_POST, handleWallRemove);
   authOn("/api/deck/bench", HTTP_POST, handleDeckBench);
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  authOn("/api/extensions",HTTP_GET,[](){
+    String json=deck::extensionStatus();
+    if(!json.length()){sendJsonMessage(503,false,"Extension inventory temporarily unavailable");return;}
+    server.send(200,"application/json",json);
+  });
+  authOn("/api/extensions/action",HTTP_POST,[](){
+    if(!deckAuth::enabled()){sendJsonMessage(403,false,"Enable portal authentication first");return;}
+    String err;bool ok=deck::extensionRequest(server.arg("action"),server.arg("id"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Extension operation accepted":err.c_str());
+  });
+  authOn("/api/modules/native/options",HTTP_GET,[](){
+    String json,error;if(!deck::nativeSelectionOptions(server.arg("id"),json,error)){sendJsonMessage(503,false,error.c_str());return;}
+    server.send(200,"application/json",json);
+  });
+  authOn("/api/modules/native",HTTP_GET,[](){
+    String json=deck::nativeStatus();
+    if(!json.length()){sendJsonMessage(503,false,"Native module inventory temporarily unavailable");return;}
+    server.send(200,"application/json",json);
+  });
+  authOn("/api/modules/native/attributes",HTTP_GET,[](){
+    String json;if(!deck::nativeAttributeDiagnostics(server.arg("id"),json)){sendJsonMessage(503,false,"Attribute diagnostics unavailable");return;}
+    server.send(200,"application/json",json);
+  });
+  authOn("/api/modules/native/start",HTTP_POST,[](){
+    if (!deckAuth::enabled()) { sendJsonMessage(403,false,"Enable portal authentication first"); return; }
+    String err; bool ok=deck::nativeStart(err,server.arg("prefix"),server.arg("id"));
+    sendJsonMessage(ok?200:400,ok,ok?"Native module started":err.c_str());
+  });
+  authOn("/api/modules/native/stop",HTTP_POST,[](){
+    String err; bool ok=deck::nativeStop(server.arg("id"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Native module stopped":err.c_str());
+  });
+  authOn("/api/modules/native/config",HTTP_POST,[](){
+    if (!deckAuth::enabled()) { sendJsonMessage(403,false,"Enable portal authentication first"); return; }
+    if(server.arg("autostart")!="0" && server.arg("autostart")!="1") {sendJsonMessage(400,false,"Invalid autostart setting");return;}
+    String err;bool ok=deck::nativeConfigure(server.arg("id"),server.arg("autostart")=="1",server.arg("config"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Module settings saved":err.c_str());
+  });
+  authOn("/api/modules/native/asset",HTTP_GET,[](){
+    if(!deckAuth::enabled()){sendJsonMessage(403,false,"Enable portal authentication first");return;}
+    String name=server.arg("name"),out;
+    if(!deck::nativeWebAsset(server.arg("id"),name,out)){sendJsonMessage(404,false,"Module asset unavailable");return;}
+    server.sendHeader("Cache-Control","no-store");
+    server.sendHeader("X-Content-Type-Options","nosniff");
+    server.send(200,name=="page.js"?"text/javascript":name=="page.css"?"text/css":"text/plain",out);
+  });
+  authOn("/api/modules/native/page",HTTP_GET,[](){
+    String json,err;if(!deck::nativeWebPage(server.arg("id"),server.arg("scope"),json,err)){sendJsonMessage(400,false,err.c_str());return;}server.send(200,"application/json",json);
+  });
+  authOn("/api/modules/native/action",HTTP_POST,[](){
+    if(!deckAuth::enabled()){sendJsonMessage(403,false,"Enable portal authentication first");return;}
+    String err;bool ok=deck::nativeWebAction(server.arg("id"),server.arg("scope"),server.arg("action"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Action requested":err.c_str());
+  });
+  authOn("/api/modules/native/fields",HTTP_POST,[](){
+    if(!deckAuth::enabled()){sendJsonMessage(403,false,"Enable portal authentication first");return;}
+    String err;bool ok=deck::nativeFieldSave(server.arg("id"),server.arg("scope"),server.arg("values"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Module configuration saved":err.c_str());
+  });
+  authOn("/api/modules/native/recover",HTTP_POST,[](){
+    if (!deckAuth::enabled()) { sendJsonMessage(403,false,"Enable portal authentication first"); return; }
+    String err;bool ok=deck::nativeResumeAutostart(err);
+    sendJsonMessage(ok?200:400,ok,ok?"Recovery cleared; reboot to autostart":err.c_str());
+  });
+  authOn("/api/modules/native/remove",HTTP_POST,[](){
+    if (!deckAuth::enabled()) { sendJsonMessage(403,false,"Enable portal authentication first"); return; }
+    if(deck::extensionManaged(server.arg("id"))){sendJsonMessage(400,false,"Use Extensions Manager to uninstall signed releases");return;}
+    String err; bool ok=deck::nativeRemove(server.arg("id"),err);
+    sendJsonMessage(ok?200:400,ok,ok?"Native module removed":err.c_str());
+  });
+  authOn("/api/modules/native/upload",HTTP_POST,[](){
+    if (!deckAuth::enabled()) { sendJsonMessage(403,false,"Enable portal authentication first"); return; }
+    static_cast<void>(0);
+    // Upload state is held by the helpers above the route registration.
+    nativeUploadFinish();
+  },nativeUploadChunk);
+#endif
+  authOn("/api/modules/widgets", HTTP_GET, []() {
+    server.send(200, "application/json", deck::modulesWidgetRegistry());
+  });
+#endif
 #if defined(BOARD_IS_JC8012P4A1C)
   authOn("/api/deck/scanout-hold", HTTP_POST, handleDeckScanoutHold);
   authOn("/api/deck/dma-live", HTTP_POST, handleDeckDmaLiveReload);
@@ -4190,8 +4729,8 @@ void initWebServer() {
   authOn("/api/companion/sounds/refresh", HTTP_POST, handleCompanionSoundRefresh);
   authOn("/ota/upload", HTTP_POST, handleOtaFinish, handleOtaUpload);
 
-  const char* headers[] = { "X-MD5", "Content-Type", "Authorization", "Range" };
-  server.collectHeaders(headers, 4);
+  const char* headers[] = { "X-MD5", "Content-Type", "Authorization", "Range", "X-Tactula-Cleanup" };
+  server.collectHeaders(headers, 5);
 
   server.onNotFound([] {
     p4Trace::HttpScope trace(p4Trace::HttpPhase::Handler, "(unmatched)", traceHttpMethod(server.method()));
@@ -4202,6 +4741,9 @@ void initWebServer() {
 }
 
 void handleWebServer() {
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT && defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  deck::extensionPoll();
+#endif
   static uint32_t lastSoundPoll = 0;
   if (millis()-lastSoundPoll >= 1000) { lastSoundPoll = millis(); soundCataloguePoll(); }
   {

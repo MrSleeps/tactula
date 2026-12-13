@@ -9,9 +9,9 @@
       (function () {
         try {
           var m = localStorage.getItem("sn_mode") || "dark";
-          var a = localStorage.getItem("sn_accent") || "blue";
+          var a = localStorage.getItem("sn_accent") || "purple";
           document.documentElement.dataset.mode = m;
-          document.documentElement.dataset.accent = a === "green" ? "purple" : a === "amber" ? "blue" : a;
+          document.documentElement.dataset.accent = ["purple","blue","ember","forest","graphite"].includes(a) ? a : a === "green" ? "forest" : a === "amber" ? "ember" : "purple";
         } catch (e) {}
       })();
     </script>
@@ -86,12 +86,12 @@
         <span class="tb-sep" aria-hidden="true"></span><span class="tb-crumb" id="crumb">Overview</span>
         <div class="tb-right">
           <div class="acc-pick" role="group" aria-label="Accent color">
-            <span class="lab">Accent</span
-            ><button type="button" class="acc-sw" data-accent-choice="purple" aria-label="Purple accent">
+            <span class="lab">Theme</span
+            ><button type="button" class="acc-sw" data-accent-choice="purple" aria-label="Amethyst theme" title="Amethyst">
               <i></i></button
-            ><button type="button" class="acc-sw" data-accent-choice="blue" aria-label="Blue accent">
+            ><button type="button" class="acc-sw" data-accent-choice="blue" aria-label="Ocean theme" title="Ocean">
               <i></i>
-            </button>
+            </button><button type="button" class="acc-sw" data-accent-choice="ember" aria-label="Ember theme" title="Ember"><i></i></button><button type="button" class="acc-sw" data-accent-choice="forest" aria-label="Forest theme" title="Forest"><i></i></button><button type="button" class="acc-sw" data-accent-choice="graphite" aria-label="Graphite theme" title="Graphite"><i></i></button>
           </div>
           <div class="mode-toggle" role="group" aria-label="Color mode">
             <button type="button" data-mode-choice="light"><span class="sun"></span>Light</button
@@ -104,34 +104,37 @@
         <div class="nav-scrim" id="navScrim" aria-hidden="true"></div>
         <aside class="sidebar">
           <nav aria-label="Sections">
-            <div class="nav-group">
-              <div class="nav-label">Deck</div>
-              <button type="button" class="nav-item active" data-nav="overview">Overview</button
-              ><button type="button" class="nav-item hidden" data-nav="deck" id="navDeck">
-                Pages &amp; tiles
-              </button
-              >
+            <div class="nav-group" data-module-section="deck">
+              <div class="nav-label">Workspace</div>
+              <button type="button" class="nav-item active" data-nav="overview"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Overview</span></button
+              ><button type="button" class="nav-item hidden" data-nav="deck" id="navDeck"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></svg><span>Pages &amp; tiles</span></button
+               >
             </div>
-            <div class="nav-group">
-              <div class="nav-label">Configuration</div>
-              <button type="button" class="nav-item" data-nav="homeassistant">Home Assistant</button
-              ><button type="button" class="nav-item" data-nav="display">Display</button
-              ><button type="button" class="nav-item hidden" data-nav="icons" id="navIcons">Icons</button
-              ><button type="button" class="nav-item" data-nav="wallpapers">Wallpapers</button
-              ><button type="button" class="nav-item" data-nav="light">Screen</button
-              ><button type="button" class="nav-item hidden" data-nav="printer" id="navPrinter">Bambu printer</button
-              ><button type="button" class="nav-item" data-nav="hardware">Hardware</button
-              ><button type="button" class="nav-item" data-nav="sounds">Audio</button
-              ><button type="button" class="nav-item" data-nav="clock">Time</button><button type="button" class="nav-item" data-nav="notifications">Notifications</button>
+            <div class="nav-group" data-module-section="configuration">
+              <div class="nav-label">Personalise & connect</div>
+              <button type="button" class="nav-item hidden" data-nav="modules" id="navModules"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span>Extensions</span></button>
+              <button type="button" class="nav-item" data-nav="homeassistant"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM8 20v-6h8v6"/></svg><span>Home Assistant</span></button>
+              <div class="nav-module-children" data-module-section="homeassistant"></div>
+              <button type="button" class="nav-item" data-nav="display"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><span>Display</span></button
+              ><button type="button" class="nav-item hidden" data-nav="icons" id="navIcons"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 3 6 6 1-4 5 1 6-6-3-6 3 1-6-4-5 6-1z"/></svg><span>Icons</span></button
+              ><button type="button" class="nav-item" data-nav="wallpapers"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 18 6-6 4 4 4-5 4 5"/></svg><span>Wallpapers</span></button
+              ><button type="button" class="nav-item" data-nav="light"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg><span>Screen</span></button
+              ><button type="button" class="nav-item hidden" data-nav="printer" id="navPrinter"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/></svg><span>Bambu printer</span></button
+              ><button type="button" class="nav-item" data-nav="hardware"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg><span>Hardware</span></button
+              ><button type="button" class="nav-item" data-nav="sounds"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></svg><span>Audio</span></button
+              ><button type="button" class="nav-item" data-nav="clock"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Date &amp; Time</span></button><button type="button" class="nav-item" data-nav="notifications"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17h14l-2-4V8a5 5 0 0 0-10 0v5zM10 21h4"/></svg><span>Notifications</span></button>
             </div>
-            <div class="nav-group">
-              <div class="nav-label">Device</div>
-              <button type="button" class="nav-item" data-nav="security">Security</button
+            <div class="nav-group hidden" data-module-section="media" id="navMediaGroup">
+              <div class="nav-label">Media</div>
+            </div>
+            <div class="nav-group" data-module-section="device">
+              <div class="nav-label">Device & system</div>
+              <button type="button" class="nav-item" data-nav="security"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM9 12l2 2 4-4"/></svg><span>Security</span></button
               >
-              <button type="button" class="nav-item" data-nav="network">Network</button
-              ><button type="button" class="nav-item" data-nav="storage">Storage</button>
-              <button type="button" class="nav-item" data-nav="maintenance">Maintenance</button>
-              <button type="button" class="nav-item" data-nav="debug">Debug</button>
+              <button type="button" class="nav-item" data-nav="network"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0m-9 4a4 4 0 0 1 6 0"/><circle cx="12" cy="20" r="1"/></svg><span>Network</span></button
+              ><button type="button" class="nav-item" data-nav="storage"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18m-14 3h1m3 0h1"/></svg><span>Storage</span></button>
+              <button type="button" class="nav-item" data-nav="maintenance"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M6 18l2-2m8-8 2-2"/><circle cx="12" cy="12" r="5"/></svg><span>Maintenance</span></button>
+              <button type="button" class="nav-item" data-nav="debug"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span>Debug</span></button>
             </div>
           </nav>
           <div class="sidebar-spacer"></div>
@@ -162,11 +165,55 @@
 
         <main class="content">
           <div class="content-inner">
+            <section class="page" data-page="modules">
+              <div class="page-header">
+                <h1 class="page-h1">Extensions</h1>
+                <p class="page-lede">Discover, install and manage signed Tactula extensions.</p>
+              </div>
+              <div class="extension-tabs" role="tablist" aria-label="Extensions">
+                <button class="btn btn-accent" type="button" role="tab" aria-selected="true" data-extension-tab="discover">Discover</button>
+                <button class="btn" type="button" role="tab" aria-selected="false" data-extension-tab="installed" id="extensionInstalledTab">Installed</button>
+                <button class="btn" type="button" role="tab" aria-selected="false" data-extension-tab="developer">Developer</button>
+              </div>
+              <p id="extensionOperationStatus" class="field-hint" role="status" aria-live="polite"></p>
+              <div class="card" data-extension-panel="discover">
+                <div class="card-head"><h2 class="card-title">Discover extensions</h2><button type="button" class="btn" id="extensionRefresh">Check catalogue</button></div>
+                <p id="extensionStatus" class="field-hint" role="status" aria-live="polite">Loading catalogue…</p>
+                <div class="extension-filters"><input id="extensionSearch" type="search" placeholder="Search extensions…" aria-label="Search extensions"><select id="extensionCategory" aria-label="Filter category"><option value="">All categories</option></select></div>
+                <div id="extensionList" class="extension-grid"></div>
+              </div>
+              <div class="card hidden" data-extension-panel="installed">
+                <div class="card-head"><h2 class="card-title">Installed extensions</h2><button type="button" class="btn" id="nativeRefresh">Refresh</button></div>
+                <p class="field-hint" id="nativeSummary" role="status">Loading extensions…</p>
+                <div id="nativeRecovery" class="note warn hidden"><span class="note-k">Recovery mode</span><div><p>Automatic startup is suspended after an unexpected reset or interrupted update. Review your modules before clearing recovery mode.</p><button type="button" class="btn" id="nativeRecover">Clear recovery mode</button></div></div>
+                <div id="nativeList" class="native-module-list"></div>
+              </div>
+              <div class="card hidden" data-extension-panel="developer">
+                <h2 class="card-title">Manual ELF installation</h2><p id="extensionDiagnostics" class="field-hint"></p>
+                <p class="field-hint">Upload an ELF to install a new module or replace an existing one. Module identity is detected automatically; running modules restart after an update.</p>
+                <div class="ota-drop native-drop" id="nativeDrop">
+                  <svg class="native-upload-icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+                  <div class="big">Drop a module .elf here</div>
+                  <div class="small">or <button type="button" class="browse" id="nativeBrowse">choose a file</button></div>
+                  <input id="nativeFile" type="file" accept=".elf,application/octet-stream" hidden>
+                  <p class="field-hint native-drop-limit" id="nativeLimit">Maximum 512 KiB</p>
+                </div>
+                <div id="nativeSelected" class="native-selected hidden"><div><strong id="nativeFileName"></strong><p class="field-hint" id="nativeFileInfo"></p></div><button type="button" class="btn" id="nativeClear">Remove</button></div>
+                <details class="native-advanced" id="nativeLegacy">
+                  <summary>Legacy module options</summary>
+                  <div class="field"><label class="field-label" for="nativeId">Module ID (legacy files only)</label><input id="nativeId" type="text" maxlength="31" placeholder="e.g. native-clock" autocomplete="off" pattern="[a-z0-9_-]+"><p class="field-hint">Only required for older ELF files without embedded identity.</p></div>
+                </details>
+                <div class="native-actions"><button type="button" class="btn btn-accent" id="nativeInstall" disabled>Install module</button></div>
+                <p class="field-hint" id="nativeMessage" role="status" aria-live="polite"></p>
+                <div class="note warn"><span class="note-k">Trusted modules only</span><span>Native modules have firmware privileges. Keep the device powered during installation. Portal authentication must be enabled.</span></div>
+              </div>
+            </section>
             <section class="page" data-page="security">
               <div class="page-header">
                 <h1 class="page-h1">Security</h1>
                 <p class="page-lede">Optional protection for the local web portal and touchscreen firmware installation.</p>
               </div>
+              <div class="settings-grid security-layout">
               <div class="card">
                 <h2 class="card-title">HTTP Basic Authentication</h2>
                 <p class="field-hint" id="authState" role="status">Checking authentication...</p>
@@ -269,15 +316,29 @@
                   <button type="button" class="btn primary" id="dashboardSecuritySave">Save dashboard security</button>
                 </div>
               </div>
+            </div>
             </section>
 
             <section class="page active" data-page="overview">
               <div class="page-header">
                 <h1 class="page-h1">Overview</h1>
-                <p class="page-lede">
-                  Live device screen, connection statuses and firmware diagnostics.
-                </p>
+                <p class="page-lede">Your dashboard, connections and device at a glance.</p>
               </div>
+              <section class="card hidden" id="overviewWarnings" aria-labelledby="overviewWarningsTitle" aria-live="polite">
+                <div class="card-head"><h2 class="card-title" id="overviewWarningsTitle">Device warnings</h2></div>
+                <div id="overviewNativeRecovery" class="note warn hidden">
+                  <span class="note-k">Recovery mode</span>
+                  <div><strong>Extension automatic startup suspended</strong><p>An unexpected reset or interrupted update stopped extensions from starting automatically. Review installed extensions before clearing recovery mode.</p><button type="button" class="btn" id="overviewReviewExtensions">Review installed extensions</button></div>
+                </div>
+                <div id="overviewNativeFailures" class="note warn hidden">
+                  <span class="note-k">Extension error</span>
+                  <div><strong>Extensions failed to start</strong><p id="overviewNativeFailureDetails"></p><a href="#modules" data-page="modules" id="overviewExtensionErrorsLink">Review extensions</a></div>
+                </div>
+                <div id="overviewUnexpectedReset" class="note warn hidden">
+                  <span class="note-k">Unexpected reset</span>
+                  <div><strong>Device restarted unexpectedly</strong><p id="overviewResetDetails"></p><a href="#debug" data-page="debug">View diagnostics</a></div>
+                </div>
+              </section>
               <div class="card hidden" id="welcomeSetup">
                 <h2 class="card-title">Welcome to Tactula</h2>
                 <p class="field-hint">Your device is connected to Wi-Fi. Complete setup here in your browser; the touchscreen can stay on its clock dashboard.</p>
@@ -304,6 +365,15 @@
                 <div class="card-head"><h3 class="card-title">3. Optional integrations</h3></div>
                 <p class="field-hint">Configure <a href="#" data-page="homeassistant">MQTT</a> to expose device controls, then pair from the Tactula Companion App in Home Assistant if you use it. <span id="setupBambuHint" class="hidden">You can also configure your <a href="#" data-page="printer">Bambu printer</a>.</span> None is required for dashboard tiles.</p>
                 <div class="maintenance-actions"><button class="btn" type="button" id="setupSkip">Skip setup / use standalone clock</button></div>
+              </div>
+              <div class="overview-quick card">
+                <div class="card-head"><h2 class="card-title">Quick actions</h2></div>
+                <div class="quick-grid">
+                  <a href="#deck" data-page="deck" class="quick-link" data-quick-nav="deck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></svg><span><strong>Edit dashboard</strong><small>Arrange pages and widgets</small></span><span class="quick-arrow" aria-hidden="true">›</span></a>
+                  <a href="#modules" data-page="modules" class="quick-link" data-quick-nav="modules"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg><span><strong>Explore extensions</strong><small>Discover new capabilities</small></span><span class="quick-arrow" aria-hidden="true">›</span></a>
+                  <a href="#wallpapers" data-page="wallpapers" class="quick-link" data-quick-nav="wallpapers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 18 6-6 4 4 4-5 4 5"/></svg><span><strong>Personalise</strong><small>Change wallpapers and photo frame</small></span><span class="quick-arrow" aria-hidden="true">›</span></a>
+                  <a href="#maintenance" data-page="maintenance" class="quick-link" data-quick-nav="maintenance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M6 18l2-2m8-8 2-2"/><circle cx="12" cy="12" r="5"/></svg><span><strong>Device updates</strong><small>Manage firmware and backups</small></span><span class="quick-arrow" aria-hidden="true">›</span></a>
+                </div>
               </div>
               <div class="overview-grid">
                 <div class="card preview-card">
@@ -350,11 +420,11 @@
                   </div>
                 </div>
               </div>
-              <div class="card">
-                <div class="card-head">
+              <details class="card overview-diagnostics">
+                <summary class="card-head">
                   <h2 class="card-title">Device diagnostics</h2>
                   <span class="tag" id="diagBoard">ESP32</span>
-                </div>
+                </summary>
                 <p class="field-hint diag-help">
                   Separate byte-addressable memory pools. Minimum free is the lowest
                   available memory observed since the last restart.
@@ -378,7 +448,7 @@
                   <div><dt>Uptime</dt><dd id="diagUptime">--</dd></div>
                 </dl>
                 <p class="field-hint"><a href="#debug" data-page="debug">Debug mode and device logs</a></p>
-              </div>
+              </details>
             </section>
 
             <section class="page" data-page="debug">
@@ -487,11 +557,11 @@
               </div>
               <form
                 id="displayForm"
-                class="portal-form"
+                class="portal-form settings-grid-form display-layout"
                 data-endpoint="/save/display"
                 data-save-label="Save display"
               >
-                <div class="card">
+<div class="settings-stack"><div class="card">
                   <h2 class="card-title">Screen</h2>
                   <div class="grid-2">
                     <div class="field">
@@ -608,8 +678,8 @@
                     </div>
                     </div>
                   </div>
-                </div>
-                <div class="card hidden" id="tactulaLook">
+                </div></div>
+<div class="settings-stack"><div class="card hidden" id="tactulaLook">
                   <h2 class="card-title">Tile appearance</h2>
                   <div class="grid-2">
                     <div class="field">
@@ -629,7 +699,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="card hidden" id="glassLook">
+<div class="card hidden" id="glassLook">
                   <h2 class="card-title" id="glassLookTitle">Glass look</h2>
                   <p class="field-hint" style="margin: 0 0 14px">
                     Choose the background picture in <a href="#" data-page="wallpapers">Wallpapers</a>.
@@ -700,7 +770,7 @@
                       ></span
                     ></label
                   >
-                </div>
+                </div></div>
               </form>
             </section>
 
@@ -714,7 +784,7 @@
               </div>
               <form
                 id="wallForm"
-                class="portal-form"
+                class="portal-form wallpaper-layout"
                 data-endpoint="/save/wallpapers"
                 data-save-label="Save wallpapers"
               >
@@ -923,80 +993,102 @@
             <section class="page" data-page="light">
               <div class="page-header">
                 <h1 class="page-h1">Screen</h1>
-                <p class="page-lede">Screen brightness, the night schedule and sleep.</p>
+                <p class="page-lede">Screen brightness, night schedule, automatic page return and sleep.</p>
               </div>
               <form
                 id="lightForm"
-                class="portal-form"
+                class="portal-form settings-grid-form screen-layout"
                 data-endpoint="/save/light"
                 data-save-label="Save screen"
               >
-                <div class="card">
-                  <div class="card-head">
-                    <h2 class="card-title">Brightness</h2>
-                    <span class="tag" id="backlightState">day</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="brightness">Day brightness</label>
-                    <div class="range-row">
-                      <input
-                        type="range"
-                        id="brightness"
-                        name="brightness"
-                        min="0"
-                        max="255"
-                        step="1"
-                      /><span class="range-val" id="brightnessVal">--</span>
+                <div class="settings-stack">
+                  <div class="card">
+                    <div class="card-head">
+                      <h2 class="card-title">Brightness</h2>
+                      <span class="tag" id="backlightState">day</span>
                     </div>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="nightBrightness">Night brightness</label>
-                    <div class="range-row">
-                      <input
-                        type="range"
-                        id="nightBrightness"
-                        name="nightBrightness"
-                        min="0"
-                        max="255"
-                        step="1"
-                      /><span class="range-val" id="nightBrightnessVal">--</span>
+                    <div class="field">
+                      <label class="field-label" for="brightness">Day brightness</label>
+                      <div class="range-row">
+                        <input
+                          type="range"
+                          id="brightness"
+                          name="brightness"
+                          min="0"
+                          max="255"
+                          step="1"
+                        /><span class="range-val" id="brightnessVal">--</span>
+                      </div>
                     </div>
-                    <p class="field-hint">
-                      Brightness when Home Assistant turns on the tactula Night switch,
-                      or when the optional local schedule is active.
-                      Set to 0 to turn the backlight off; a touch briefly lights it at 10%.
-                    </p>
-                  </div>
-                  <label class="check-row standalone"
-                    ><input type="checkbox" id="nightEnabled" name="nightEnabled" /><span
-                      class="check-box"
-                    ></span
-                    ><span class="check-text"
-                      ><strong>Night brightness schedule (optional)</strong
-                      ><span class="ct-hint"
-                        >Leave off when Home Assistant controls night mode.</span
+                    <div class="field">
+                      <label class="field-label" for="nightBrightness">Night brightness</label>
+                      <div class="range-row">
+                        <input
+                          type="range"
+                          id="nightBrightness"
+                          name="nightBrightness"
+                          min="0"
+                          max="255"
+                          step="1"
+                        /><span class="range-val" id="nightBrightnessVal">--</span>
+                      </div>
+                      <p class="field-hint">
+                        Brightness when Home Assistant turns on the tactula Night switch,
+                        or when the optional local schedule is active.
+                        Set to 0 to turn the backlight off; a touch briefly lights it at 10%.
+                      </p>
+                    </div>
+                    <label class="check-row standalone"
+                      ><input type="checkbox" id="nightEnabled" name="nightEnabled" /><span
+                        class="check-box"
                       ></span
-                    ></label
-                  >
-                  <div class="subcard hidden" id="nightScheduleFields">
-                    <div class="grid-2">
-                      <div class="field">
-                        <label class="field-label" for="nightStart">Night starts</label
-                        ><input type="time" id="nightStart" name="nightStart" step="60" />
+                      ><span class="check-text"
+                        ><strong>Night brightness schedule (optional)</strong
+                        ><span class="ct-hint"
+                          >Leave off when Home Assistant controls night mode.</span
+                        ></span
+                      ></label
+                    >
+                    <div class="subcard hidden" id="nightScheduleFields">
+                      <div class="grid-2">
+                        <div class="field">
+                          <label class="field-label" for="nightStart">Night starts</label
+                          ><input type="time" id="nightStart" name="nightStart" step="60" />
+                        </div>
+                        <div class="field">
+                          <label class="field-label" for="nightEnd">Night ends</label
+                          ><input type="time" id="nightEnd" name="nightEnd" step="60" />
+                        </div>
                       </div>
-                      <div class="field">
-                        <label class="field-label" for="nightEnd">Night ends</label
-                        ><input type="time" id="nightEnd" name="nightEnd" step="60" />
+                      <p class="field-hint">Matching start and end times disable the night interval.</p>
+                      <div class="note">
+                        <span class="note-k">Time</span
+                        ><span
+                          >The schedule uses the timezone set on the Date &amp; Time page. Until network time is available,
+                          day brightness remains active.</span
+                        >
                       </div>
                     </div>
-                    <p class="field-hint">Matching start and end times disable the night interval.</p>
-                    <div class="note">
-                      <span class="note-k">Time</span
-                      ><span
-                        >The schedule uses the timezone set on the Time page. Until network time is available,
-                        day brightness remains active.</span
-                      >
+                  </div>
+                  <div class="card">
+                    <div class="card-head">
+                      <h2 class="card-title">Automatic page return</h2>
                     </div>
+                    <div class="field">
+                      <label class="field-label" for="pageReturnMinutes">Return after (minutes)</label>
+                      <input type="number" id="pageReturnMinutes" name="pageReturnMinutes" min="0" max="1440" step="1" value="0" required />
+                      <p class="field-hint">After no touch. 0 = disabled.</p>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="pageReturnPage">Return to page</label>
+                      <div class="select-wrap">
+                        <select id="pageReturnPage" name="pageReturnPage">
+                          <option value="">First available normal page</option>
+                        </select>
+                      </div>
+                      <p class="field-hint">Uses the first available normal page if the selected page is unavailable.</p>
+                    </div>
+                    <p class="field-hint">Sleep, photo frame and PIN locking take priority.</p>
                   </div>
                 </div>
                 <div class="card">
@@ -1053,13 +1145,13 @@
                           <option value="large">Large (approximately double)</option>
                         </select>
                       </div>
-                      <p class="field-hint">Changes the time display only; the date and weather retain their original size.</p>
+                      <p class="field-hint">Changes the time display only. Date format is set under Date &amp; Time; date and weather use readable display-scaled text.</p>
                     </div>
                     <div class="field">
                       <label class="field-label" for="frameWeatherEntity">Photo frame weather entity</label>
                       <input type="text" id="frameWeatherEntity" name="frameWeatherEntity" list="frameWeatherList" placeholder="Use dashboard weather clock" autocomplete="off" />
                       <datalist id="frameWeatherList"></datalist>
-                      <p class="field-hint">Leave blank to inherit the dashboard weather clock. Choose a weather entity to keep the gallery weather source consistent across pages.</p>
+                      <p class="field-hint">Leave blank to inherit a configured dashboard weather clock or Weather Plus widget. Choose a weather entity to keep the gallery weather source consistent across pages.</p>
                     </div>
                     <div class="field">
                       <label class="field-label" for="frameWeatherTemperature">Photo frame temperature</label>
@@ -1163,7 +1255,7 @@
               </div>
               <form
                 id="hardwareForm"
-                class="portal-form"
+                class="portal-form settings-grid-form hardware-layout"
                 data-endpoint="/save/hardware"
                 data-save-label="Save hardware"
               >
@@ -1337,8 +1429,8 @@
 
             <section class="page" data-page="sounds">
               <div class="page-header"><h1 class="page-h1">Audio</h1><p class="page-lede">Configure audio outputs and manage the shared sound library. Choose alarm and notification sounds on their own pages.</p></div>
-              <form id="soundsForm" class="portal-form" data-endpoint="/save/sounds" data-save-label="Save audio">
-                <div class="card" id="audioCard">
+              <form id="soundsForm" class="portal-form settings-grid-form audio-layout" data-endpoint="/save/sounds" data-save-label="Save audio">
+<div class="settings-stack"><div class="card" id="audioCard">
                   <div class="card-head">
                     <h2 class="card-title">Local speaker</h2>
                     <span class="tag" id="audioState">disabled</span>
@@ -1364,6 +1456,7 @@
                         >
                       </div>
                     </div>
+                    <button type="button" class="btn" id="audioSpeakerTest">Test speaker</button>
                     <div class="check-list">
                       <label class="check-row"
                         ><input type="checkbox" id="audioNight" name="audioNight" /><span class="check-box"></span
@@ -1384,12 +1477,11 @@
                     </div>
                   </div>
                 </div>
-
-                <div class="card"><h2 class="card-title">Home Assistant audio</h2>
+<div class="card"><h2 class="card-title">Home Assistant audio</h2>
                   <label class="check-row standalone"><input type="checkbox" id="audioRemoteEnabled" name="audioRemoteEnabled" /><span class="check-box"></span><span class="check-text"><strong>Enable remote audio</strong><span class="ct-hint">Allow notifications and countdown alarms to play through Home Assistant.</span></span></label>
                   <div class="field"><label class="field-label" for="audioDefaultPlayer">Default media player</label><input id="audioDefaultPlayer" name="audioDefaultPlayer" list="timerPlayerList" maxlength="80" placeholder="media_player.office" autocomplete="off" /><p class="field-hint">Used by Notifications and Time unless a different media player is specified. Available on S3 and P4.</p></div>
                 </div>
-                <div class="card"><h2 class="card-title">Text-to-speech</h2>
+<div class="card"><h2 class="card-title">Text-to-speech</h2>
                   <label class="check-row standalone"><input type="checkbox" id="audioTtsEnabled" name="audioTtsEnabled" /><span class="check-box"></span><span class="check-text"><strong>Enable text-to-speech</strong><span class="ct-hint">Use Home Assistant to generate and play spoken notifications.</span></span></label>
                   <div class="field"><label class="field-label" for="audioTtsProvider">TTS provider</label><input id="audioTtsProvider" name="audioTtsProvider" list="ttsProviderList" maxlength="80" placeholder="tts.piper" autocomplete="off" /><datalist id="ttsProviderList"></datalist></div>
                   <div class="field"><label class="field-label" for="audioTtsPlayer">Media player override (optional)</label><input id="audioTtsPlayer" name="audioTtsPlayer" list="timerPlayerList" maxlength="80" placeholder="Use default from Audio" /></div>
@@ -1397,9 +1489,9 @@
                   <div class="field"><label class="field-label" for="audioTtsLanguage">Language (optional)</label><input id="audioTtsLanguage" name="audioTtsLanguage" maxlength="24" placeholder="Provider default" /></div>
                   <label class="check-row standalone"><input type="checkbox" id="audioTtsCache" name="audioTtsCache" /><span class="check-box"></span><span class="check-text"><strong>Cache generated speech</strong></span></label>
                   <div class="field"><label class="field-label" for="audioTtsTestMessage">Test message</label><input id="audioTtsTestMessage" maxlength="300" value="This is a test announcement from Tactula." /><button type="button" class="btn" id="audioTtsTest">Test speech</button><p class="field-hint">Save Audio settings before testing.</p></div>
-                </div>
-                <div class="card hidden" id="companionAudioLibrary"><h2 class="card-title">Companion sound library</h2><p class="field-hint">Shared sounds play through Home Assistant. Upload and manage them in the Companion App.</p><button type="button" class="btn" id="companionAudioRefresh">Refresh sounds</button><p id="companionAudioStatus" class="field-hint" role="status"></p><div id="companionAudioFiles" class="audio-files"></div></div>
-                <div class="card" id="soundLibrary"><h2 class="card-title">Custom sound library</h2>
+                </div></div>
+<div class="settings-stack"><div class="card hidden" id="companionAudioLibrary"><h2 class="card-title">Companion sound library</h2><p class="field-hint">Shared sounds play through Home Assistant. Upload and manage them in the Companion App.</p><button type="button" class="btn" id="companionAudioRefresh">Refresh sounds</button><p id="companionAudioStatus" class="field-hint" role="status"></p><div id="companionAudioFiles" class="audio-files"></div></div>
+<div class="card" id="soundLibrary"><h2 class="card-title">Custom sound library</h2>
                     <div class="field">
                       <span class="field-label">Uploaded WAV files</span>
                       <div id="audioFiles" class="audio-files"></div><datalist id="audioRemoteFiles"></datalist>
@@ -1414,14 +1506,13 @@
                     </div>
 
                   <p class="field-hint">Files are stored on microSD, or internal flash when no card is fitted.</p>
-                </div>
-                
+                </div></div>
               </form>
             </section>
 
             <section class="page" data-page="notifications">
               <div class="page-header"><h1 class="page-h1">Notifications</h1><p class="page-lede">Messages sent from Home Assistant to this touchscreen. Companion is optional.</p></div>
-              <form id="notificationForm" class="portal-form" data-endpoint="/save/notifications" data-save-label="Save notifications">
+              <form id="notificationForm" class="portal-form settings-grid-form notification-layout" data-endpoint="/save/notifications" data-save-label="Save notifications">
                 <div class="card"><h2 class="card-title">Display behaviour</h2>
                   <label class="check-row standalone"><input type="checkbox" id="notifyEnabled" name="notifyEnabled" /><span class="check-box"></span><span class="check-text"><strong>Enable notifications</strong><span class="ct-hint">Receive messages through the existing Home Assistant Message entity.</span></span></label>
                   <div class="field"><label class="field-label" for="notifyMode">Default behaviour</label><div class="select-wrap"><select id="notifyMode" name="notifyMode"><option value="auto">Auto-dismiss</option><option value="persistent">Persistent</option></select></div><p class="field-hint">A structured message can override this setting.</p></div>
@@ -1434,31 +1525,31 @@
                   <div class="field"><label class="field-label" for="notifySpeechMode">Default audio mode</label><div class="select-wrap"><select id="notifySpeechMode" name="notifySpeechMode"><option value="0">Sound only</option><option value="1">Speech only</option><option value="2">Sound then speech</option></select></div><p class="field-hint">Configure the TTS provider under Audio. Silent and night mode apply to both outputs.</p></div>
                   <label class="check-row standalone"><input type="checkbox" id="notifySpeakTitle" name="notifySpeakTitle" /><span class="check-box"></span><span class="check-text"><strong>Read notification title before message</strong></span></label>
                   <label class="check-row standalone"><input type="checkbox" id="notifySound" name="notifySound" /><span class="check-box"></span><span class="check-text"><strong>Play a notification sound</strong><span class="ct-hint">Play once per newly displayed message, using the notification-specific outputs below.</span></span></label>
-                  <label class="check-row standalone" id="notifyLocalRow"><input type="checkbox" id="notifyLocal" name="notifyLocal" /><span class="check-box"></span><span class="check-text"><strong>Local speaker (S3)</strong></span></label>
+                  <label class="check-row standalone" id="notifyLocalRow"><input type="checkbox" id="notifyLocal" name="notifyLocal" /><span class="check-box"></span><span class="check-text"><strong>Local speaker</strong></span></label>
                   <div class="field" id="notifyLocalFileField"><label class="field-label" for="notifyLocalFile">Default local sound</label><div class="select-wrap"><select id="notifyLocalFile" name="notifyLocalFile"><option value="">Built-in chime</option></select></div><button type="button" class="btn" id="notifyLocalTest">Test sound</button><p class="field-hint">Manage WAV files under <a href="#" data-page="sounds">Audio</a>.</p></div>
                   <label class="check-row standalone"><input type="checkbox" id="notifyRemote" name="notifyRemote" /><span class="check-box"></span><span class="check-text"><strong>Home Assistant media player</strong></span></label>
                   <div class="field"><label class="field-label" for="notifyPlayer">Media player override (optional)</label><input id="notifyPlayer" name="notifyPlayer" list="timerPlayerList" maxlength="80" placeholder="Use default from Audio" /><p class="field-hint">Leave empty to use the default media player in Audio.</p></div>
                   <div class="field"><label class="field-label" for="notifyMedia">Default remote sound</label><input id="notifyMedia" name="notifyMedia" list="audioRemoteFiles" maxlength="512" placeholder="Choose a WAV or enter a media URL" /><p class="field-hint">Choose a local WAV or Companion sound, or enter a Home Assistant media or HTTP(S) URL.</p></div>
                 <p class="field-hint">Remote playback may interrupt music. Notification history is available from Quick settings and is cleared on reboot.</p></div>
-                <div class="card"><h2 class="card-title">Sending notifications</h2><p>Use the existing Home Assistant Message notify entity. Plain text uses your defaults. Structured JSON also accepts style, timeout, silent, wake, icon, color, sound, player, tts and chime, alongside title, message, persistent, severity and id. The local POST /api/deck/notify endpoint accepts the same payload. Send an object with action set to dismiss and the same id to clear a pending notification.</p></div>
+                <div class="card settings-wide"><h2 class="card-title">Sending notifications</h2><p>Use the existing Home Assistant Message notify entity. Plain text uses your defaults. Structured JSON also accepts style, timeout, silent, wake, icon, color, sound, player, tts and chime, alongside title, message, persistent, severity and id. The local POST /api/deck/notify endpoint accepts the same payload. Send an object with action set to dismiss and the same id to clear a pending notification.</p></div>
               </form>
             </section>
 
             <section class="page" data-page="clock">
               <div class="page-header">
-                <h1 class="page-h1">Time</h1>
+                <h1 class="page-h1">Date &amp; Time</h1>
                 <p class="page-lede">
                   Clock format, timezone and countdown timer alarms.
                 </p>
               </div>
               <form
                 id="clockForm"
-                class="portal-form"
+                class="portal-form settings-grid-form time-layout"
                 data-endpoint="/save/clock"
-                data-save-label="Save time"
+                data-save-label="Save date &amp; time"
               >
-                <div class="card">
-                  <h2 class="card-title">Clock</h2>
+<div class="settings-stack"><div class="card">
+                  <h2 class="card-title">Clock &amp; date defaults</h2>
                   <div class="grid-2">
                     <div class="field">
                       <label class="field-label" for="timeFormat">Time format</label>
@@ -1469,9 +1560,28 @@
                         </select>
                       </div>
                     </div>
+                    <div class="field">
+                      <label class="field-label" for="dateFormat">Date format</label>
+                      <div class="select-wrap"><select id="dateFormat" name="dateFormat">
+                        <option value="0">Short — Fri, 11 Dec</option>
+                        <option value="1">Full — Friday, 11 December</option>
+                        <option value="2">Full with year — Friday, 11 December 2026</option>
+                        <option value="3">Written — 11 December 2026</option>
+                        <option value="4">Numeric — 11/12/2026</option>
+                        <option value="5">ISO — 2026-12-11</option>
+                      </select></div>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="dateOrdinal">Ordinal dates</label>
+                      <div class="select-wrap"><select id="dateOrdinal" name="dateOrdinal">
+                        <option value="0">Off — 11 December</option>
+                        <option value="1">On — 11th December</option>
+                      </select></div>
+                      <p class="field-hint">Applies to written dates, not numeric or ISO. Used by the photo frame and compatible widgets.</p>
+                    </div>
                   </div>
                 </div>
-                <div class="card">
+<div class="card">
                   <h2 class="card-title">Timezone</h2>
                   <div class="field">
                     <label class="field-label" for="timezoneMode">Timezone selection</label>
@@ -1511,12 +1621,12 @@
                       Use a preset or enter a POSIX timezone rule in manual mode. Automatic mode stores the detected rule, including daylight-saving transitions where supported.
                     </p>
                   </div>
-                </div>
-                <div class="card">
+                </div></div>
+<div class="settings-stack"><div class="card">
                   <h2 class="card-title">Countdown timer alarm</h2>
                   <input type="hidden" name="timerSettings" value="1" />
                   <p class="field-hint">Tap a clock tile or hold a weather clock tile to open the timer. The visual alarm works without a speaker.</p>
-                  <label class="check-row standalone" id="timerLocalRow"><input type="checkbox" id="timerLocal" name="timerLocal" checked /><span class="check-box"></span><span class="check-text"><strong>Play alarm on local speaker (S3)</strong><span class="ct-hint">Requires the speaker enabled under Audio. Repeats for up to one minute.</span></span></label>
+                  <label class="check-row standalone" id="timerLocalRow"><input type="checkbox" id="timerLocal" name="timerLocal" checked /><span class="check-box"></span><span class="check-text"><strong>Play alarm on local speaker</strong><span class="ct-hint">Requires the speaker enabled under Audio. Repeats for up to one minute.</span></span></label>
                   <div class="field hidden" id="timerLocalFileField"><label class="field-label" for="timerLocalFile">Local speaker sound</label>
                     <div class="select-wrap"><select id="timerLocalFile" name="timerLocalFile"><option value="">Built-in chime</option></select></div>
                     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
@@ -1541,7 +1651,7 @@
                     <input type="number" id="timerDurationMs" name="timerDurationMs" min="0" max="10800000" step="1" value="0" />
                     <p class="field-hint">0 = automatically watch playback finish. Companion sounds include their duration. Only set this manually if your player does not report playback reliably.</p></div></details>
                   <label class="check-row standalone"><input type="checkbox" id="timerQuiet" name="timerQuiet" /><span class="check-box"></span><span class="check-text"><strong>Mute timer alarms during night schedule</strong><span class="ct-hint">Applies to both local and remote alarms. Off by default.</span></span></label>
-                </div>
+                </div></div>
               </form>
             </section>
 
@@ -1554,41 +1664,15 @@
               </div>
               <form
                 id="networkForm"
-                class="portal-form"
+                class="portal-form settings-grid-form network-layout"
                 data-endpoint="/save/network"
                 data-save-label="Save &amp; restart"
               >
-                <div class="card">
+<div class="settings-stack"><div class="card">
                   <h2 class="card-title">WiFi</h2>
                   {{include:wifi-fields.html}}
                 </div>
-                <div class="card">
-                  <h2 class="card-title">Device identity</h2>
-                  <div class="field">
-                    <label class="field-label" for="hostname">Hostname</label>
-                    <div class="input-suffix">
-                      <input type="text" id="hostname" name="hostname" maxlength="31" /><span>.local</span>
-                    </div>
-                  </div>
-                  <div class="check-list">
-                    <label class="check-row"
-                      ><input type="checkbox" id="mdns" name="mdns" /><span class="check-box"></span
-                      ><span class="check-text"
-                        ><strong>Advertise with mDNS</strong
-                        ><span class="ct-hint">Makes the portal available at the hostname above.</span></span
-                      ></label
-                    ><label class="check-row"
-                      ><input type="checkbox" id="showIp" name="showIp" /><span class="check-box"></span
-                      ><span class="check-text"
-                        ><strong>Show IP address at startup</strong
-                        ><span class="ct-hint"
-                          >Briefly displays the assigned address after WiFi connects.</span
-                        ></span
-                      ></label
-                    >
-                  </div>
-                </div>
-                <div class="card">
+<div class="card">
                   <h2 class="card-title">IP configuration</h2>
                   <div class="field">
                     <label class="field-label" for="ipMode">Address mode</label>
@@ -1625,7 +1709,33 @@
                       </div>
                     </div>
                   </div>
-                </div>
+                </div></div>
+<div class="settings-stack"><div class="card">
+                  <h2 class="card-title">Device identity</h2>
+                  <div class="field">
+                    <label class="field-label" for="hostname">Hostname</label>
+                    <div class="input-suffix">
+                      <input type="text" id="hostname" name="hostname" maxlength="31" /><span>.local</span>
+                    </div>
+                  </div>
+                  <div class="check-list">
+                    <label class="check-row"
+                      ><input type="checkbox" id="mdns" name="mdns" /><span class="check-box"></span
+                      ><span class="check-text"
+                        ><strong>Advertise with mDNS</strong
+                        ><span class="ct-hint">Makes the portal available at the hostname above.</span></span
+                      ></label
+                    ><label class="check-row"
+                      ><input type="checkbox" id="showIp" name="showIp" /><span class="check-box"></span
+                      ><span class="check-text"
+                        ><strong>Show IP address at startup</strong
+                        ><span class="ct-hint"
+                          >Briefly displays the assigned address after WiFi connects.</span
+                        ></span
+                      ></label
+                    >
+                  </div>
+                </div></div>
               </form>
             </section>
 
@@ -1634,6 +1744,7 @@
                 <h1 class="page-h1">Home Assistant</h1>
                 <p class="page-lede">Connect tactula to Home Assistant and optionally publish device controls through MQTT.</p>
               </div>
+              <div class="settings-grid integration-layout">
               <div class="card">
                 <div class="card-head">
                   <h2 class="card-title">Home Assistant connection</h2>
@@ -1659,10 +1770,7 @@
                   <span class="dk-dot" id="dkHaDot"></span><span id="dkHaState">checking...</span>
                 </div>
               </div>
-              <div class="page-header" style="margin-top:26px">
-                <h2 class="page-h1" style="font-size:22px">Optional MQTT integration</h2>
-                <p class="page-lede">Expose tactula screen controls and status in Home Assistant via a separate MQTT broker. You don't need this for Home Assistant tiles.</p>
-              </div>
+              
               <form
                 id="advancedForm"
                 class="portal-form"
@@ -1670,7 +1778,7 @@
                 data-save-label="Save MQTT settings"
               >
                 <div class="card">
-                  <h2 class="card-title">MQTT discovery</h2>
+                  <h2 class="card-title">MQTT integration</h2><p class="field-hint">Optional: expose screen controls and device status in Home Assistant through MQTT.</p>
                   <label class="check-row standalone"
                     ><input type="checkbox" id="mqttEnabled" name="mqttEnabled" /><span class="check-box"></span
                     ><span class="check-text"><strong>Connect to an MQTT broker</strong></span></label
@@ -1720,6 +1828,8 @@
                   </div>
                 </div>
               </form>
+            
+              </div>
             </section>
 
             <section class="page" data-page="printer" id="printerSection">
@@ -1727,6 +1837,7 @@
                 <h1 class="page-h1">Bambu printer</h1>
                 <p class="page-lede">Connect your P1S and monitor its print progress, temperatures, AMS, and chamber light.</p>
               </div>
+              <div class="settings-grid">
               <div class="card">
                 <div class="card-head">
                   <h2 class="card-title">Printer status</h2>
@@ -1803,6 +1914,8 @@
                 <p class="field-hint" style="margin-top:12px">For Home Assistant discovery, make sure your printer is switched on and available in Home Assistant.</p>
                 <p class="field-hint" id="prMessage" role="status" style="margin-top:12px"></p>
               </div>
+            
+              </div>
             </section>
 
             <section class="page" data-page="storage">
@@ -1810,6 +1923,7 @@
                 <h1 class="page-h1">Storage</h1>
                 <p class="page-lede">Check internal flash and manage the microSD card.</p>
               </div>
+              <div class="settings-grid storage-layout">
               <div class="card">
                 <h2 class="card-title">Internal flash storage</h2>
                 <p class="maintenance-copy">
@@ -1859,6 +1973,8 @@
                   the card answers but its file system is not accepted.
                 </p>
               </div>
+            
+              </div>
             </section>
 
             <section class="page" data-page="maintenance">
@@ -1868,28 +1984,9 @@
                   Back up device settings, install firmware, or return the monitor to first-run setup.
                 </p>
               </div>
-              <div class="card">
-                <h2 class="card-title">Configuration backup</h2>
-                <p class="maintenance-copy">
-                  Export the deck pages and tiles plus the display, LED, time, network and MQTT settings.
-                  WiFi network names, passwords and the Home Assistant token are never included.
-                  Import preserves WiFi and Home Assistant credentials. The MQTT password is kept only
-                  when its broker host and username are unchanged.
-                </p>
-                <div class="maintenance-actions">
-                  <button type="button" class="btn btn-accent" id="backupExport">Export configuration</button
-                  ><button type="button" class="btn" id="backupImport">Import configuration</button
-                  ><input type="file" id="backupFile" accept=".json,application/json" hidden />
-                </div>
-                <div class="note">
-                  <span class="note-k">Info</span
-                  ><span
-                    >Import accepts tactula-compatible backup files, validates every setting, and restarts the
-                    device after a successful restore.</span
-                  >
-                </div>
-              </div>
-              <div class="card">
+              <div class="settings-grid maintenance-grid">
+                <div class="settings-stack">
+                  <div class="card">
                 <h2 class="card-title">Automatic firmware update checks</h2>
                 <p class="maintenance-copy">Check the Tactula firmware website for newer, matching releases. Updates are never installed silently.</p>
                 <div class="field">
@@ -1930,7 +2027,7 @@
                   <span class="note-k">Security</span><span>The download is verified over HTTPS against the SHA-256 digest in the website manifest, which is generated from verified official GitHub release assets. Background downloads never install automatically. Physical confirmation is required except for an explicitly requested, opted-in MQTT installation. If firmware PIN protection is enabled, physical installation also requires the configured PIN. Only enable remote installation on a trusted broker with restricted publishing access.</span>
                 </div>
               </div>
-              <div class="card">
+                  <div class="card">
                 <div class="card-head">
                   <h2 class="card-title">Firmware update</h2>
                 </div>
@@ -1951,7 +2048,9 @@
                   ><span>Keep the device powered and this page open until the upload completes.</span>
                 </div>
               </div>
-              <div class="card">
+                </div>
+                <div class="settings-stack">
+                  <div class="card">
                 <div class="card-head">
                   <h2 class="card-title">Firmware information</h2>
                 </div>
@@ -1974,7 +2073,37 @@
                   </div>
                 </dl>
               </div>
-              <div class="card danger-card">
+                  <div class="card">
+                <h2 class="card-title">Configuration backup</h2>
+                <p class="maintenance-copy">
+                  Export the deck pages and tiles plus the display, LED, time, network and MQTT settings.
+                  WiFi network names, passwords and the Home Assistant token are never included.
+                  Import preserves WiFi and Home Assistant credentials. The MQTT password is kept only
+                  when its broker host and username are unchanged.
+                </p>
+                <div class="maintenance-actions">
+                  <button type="button" class="btn btn-accent" id="backupExport">Export configuration</button
+                  ><button type="button" class="btn" id="backupImport">Import configuration</button
+                  ><input type="file" id="backupFile" accept=".json,application/json" hidden />
+                </div>
+                <div class="note">
+                  <span class="note-k">Info</span
+                  ><span
+                    >Import accepts tactula-compatible backup files, validates every setting, and restarts the
+                    device after a successful restore.</span
+                  >
+                </div>
+              </div>
+                </div>
+                <div class="card settings-wide">
+                  <h2 class="card-title">Settings storage (NVS)</h2>
+                  <p class="maintenance-copy">Inspect storage used by saved settings. Only retired namespaces can be cleared; active settings, WiFi, Home Assistant and layouts are not touched.</p>
+                  <p id="nvsSummary" class="field-hint" role="status">Select Refresh to inspect storage.</p>
+                  <div id="nvsNamespaces"></div>
+                  <div class="maintenance-actions"><button type="button" class="btn" id="nvsRefresh">Refresh storage</button></div>
+                  <div class="note warn"><span class="note-k">Rollback warning</span><span>Clearing retired settings is permanent. Older firmware may need reconfiguration. Export a configuration backup first; it does not contain passwords or printer access codes.</span></div>
+                </div>
+                <div class="card danger-card settings-wide">
                 <h2 class="card-title">Factory reset</h2>
                 <p class="maintenance-copy">
                   Erase every saved setting, including WiFi credentials, then restart in setup access-point
@@ -2002,6 +2131,7 @@
                     >Export a configuration backup first if you may want to restore the current setup.</span
                   >
                 </div>
+              </div>
               </div>
             </section>
           </div>

@@ -71,7 +71,7 @@ size_t DebugSerial::write(uint8_t value) {
 
 size_t DebugSerial::write(const uint8_t* data, size_t length) {
   append(data, length);
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
   const int written = usb_serial_jtag_write_bytes(data, length, pdMS_TO_TICKS(10));
   return written > 0 ? static_cast<size_t>(written) : 0;
 #else

@@ -1,3 +1,9 @@
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_modules.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#endif
+#endif
 // Deck UI: fitting tile content to the tile size.
 #include "deck_ui_int.h"
 
@@ -108,7 +114,7 @@ void scaleArtworkGlyph(lv_obj_t* icon, int zoom) {
 
 void fitNameText(TileRt& r) {
   if (!r.nameFont) return;
-  static const lv_font_t* const kSteps[] = {&deck_font_28, &deck_font_20, &deck_font_14, &deck_font_12};
+  static const lv_font_t* const kSteps[] = {deckTextFont(28), deckTextFont(20), deckTextFont(14), deckTextFont(12)};
   const char* text = lv_label_get_text(r.name);
   const lv_font_t* f = r.nameFont;
   int lines = 1;
@@ -135,7 +141,7 @@ void fitButton(TileRt& r, int cw, int ch) {
     showObj(r.chip, false);
     showObj(r.name, !r.def->noName);
     showObj(r.sub, false);
-    const lv_font_t* font = large ? &deck_font_28 : cw < 90 ? &deck_font_12 : &deck_font_14;
+    const lv_font_t* font = large ? deckTextFont(28) : cw < 90 ? deckTextFont(12) : deckTextFont(14);
     fitName(r.name, font, 1);
     lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(r.name, cw);
@@ -178,8 +184,8 @@ void fitButton(TileRt& r, int cw, int ch) {
       const int inset = 8;
       const int textX = icon ? inset + chip + 12 : inset;
       const int textWidth = cw - textX - inset;
-      const auto* labelFont = spacious ? &deck_font_28 : &deck_font_20;
-      const auto* stateFont = spacious ? &deck_font_20 : &deck_font_14;
+      const auto* labelFont = spacious ? deckTextFont(28) : deckTextFont(20);
+      const auto* stateFont = spacious ? deckTextFont(20) : deckTextFont(14);
       const int gap = 4;
       const int top = (ch - lineH(labelFont) - lineH(stateFont) - gap) / 2;
       showObj(r.chip, icon);
@@ -210,8 +216,8 @@ void fitButton(TileRt& r, int cw, int ch) {
     bool wideOnly;
   };
   static const Opt kOpts[] = {
-      {48, &deck_font_28, 2, true}, {30, &deck_font_20, 2, true}, {30, &deck_font_20, 1, true}, {30, &deck_font_14, 2, false},
-      {22, &deck_font_12, 2, false}, {30, &deck_font_14, 1, false}, {22, &deck_font_12, 1, false},
+      {48, deckTextFont(28), 2, true}, {30, deckTextFont(20), 2, true}, {30, deckTextFont(20), 1, true}, {30, deckTextFont(14), 2, false},
+      {22, deckTextFont(12), 2, false}, {30, deckTextFont(14), 1, false}, {22, deckTextFont(12), 1, false},
   };
   // "icon": "none" keeps the layout and leaves the icon's corner empty.
   const bool icon = !iconOff(r);
@@ -227,7 +233,7 @@ void fitButton(TileRt& r, int cw, int ch) {
     lv_obj_align(r.name, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     // The state beside the icon, smaller or gone when "Off" would not fit.
     const int room = cw - o.chip - 6;
-    const lv_font_t* sf = o.chip == 48 ? &deck_font_20 : o.chip >= 30 && textW("Off", &deck_font_14) <= room ? &deck_font_14 : &deck_font_12;
+    const lv_font_t* sf = o.chip == 48 ? deckTextFont(20) : o.chip >= 30 && textW("Off", deckTextFont(14)) <= room ? deckTextFont(14) : deckTextFont(12);
     setFont(r.sub, sf);
     lv_obj_set_size(r.sub, lv_pct(100), lineH(sf));
     lv_obj_set_style_pad_left(r.sub, icon ? o.chip + 6 : 0, 0);  // clear of the icon
@@ -242,11 +248,11 @@ void fitButton(TileRt& r, int cw, int ch) {
     lv_obj_align(r.chip, LV_ALIGN_LEFT_MID, 0, 0);
     const bool state = cw >= 140;
     const int nameX = icon ? 28 : 0;
-    fitName(r.name, &deck_font_12, 1);
+    fitName(r.name, deckTextFont(12), 1);
     lv_obj_set_width(r.name, cw - nameX - (state ? 48 : 0));
     lv_obj_align(r.name, LV_ALIGN_LEFT_MID, nameX, 0);
-    setFont(r.sub, &deck_font_12);
-    lv_obj_set_size(r.sub, 44, lineH(&deck_font_12));
+    setFont(r.sub, deckTextFont(12));
+    lv_obj_set_size(r.sub, 44, lineH(deckTextFont(12)));
     lv_obj_set_style_pad_left(r.sub, 0, 0);
     lv_obj_align(r.sub, LV_ALIGN_RIGHT_MID, 0, 0);
     showObj(r.name, true);
@@ -255,7 +261,7 @@ void fitButton(TileRt& r, int cw, int ch) {
   }
   showObj(r.sub, false);
   if (!icon) {  // too small for the icon alone: the name takes its place
-    fitName(r.name, &deck_font_12, LV_MAX(1, linesIn(&deck_font_12, ch)));
+    fitName(r.name, deckTextFont(12), LV_MAX(1, linesIn(deckTextFont(12), ch)));
     lv_obj_set_width(r.name, cw);
     lv_obj_center(r.name);
     showObj(r.name, true);
@@ -266,6 +272,46 @@ void fitButton(TileRt& r, int cw, int ch) {
   lv_obj_center(r.chip);
   showObj(r.name, false);
 }
+
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+// Shared toggle face: use the same icon, theme and fitButton geometry as
+// regular dashboard light/switch tiles. No entity subscription or HA action.
+bool nativeToggleRender(lv_obj_t* root,int cw,int ch,const char* title,const char* domain,int state,bool create){
+  if(!root||cw<=0||ch<=0)return false;
+  TileDef d{};d.type=TILE_TOGGLE;d.entity=String(domain)+".module_visual";d.label=title;
+  TileRt r{};r.def=&d;r.obj=root;r.on=state==1;
+  lv_obj_set_layout(root,LV_LAYOUT_NONE);
+  if(create){
+    r.chip=lv_obj_create(root);
+    lv_obj_remove_flag(r.chip,(lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE));
+    lv_obj_set_style_radius(r.chip,LV_RADIUS_CIRCLE,0);
+    lv_obj_set_style_border_width(r.chip,0,0);
+    lv_obj_set_style_pad_all(r.chip,0,0);
+    styleIconChip(r.chip,tileAccent(d));
+    r.icon=lv_label_create(r.chip);lv_obj_center(r.icon);
+    r.name=lv_label_create(root);lv_label_set_long_mode(r.name,LV_LABEL_LONG_MODE_DOTS);
+    r.sub=lv_label_create(root);lv_label_set_long_mode(r.sub,LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_opa(r.sub,LV_OPA_70,0);
+    lv_obj_set_style_text_align(r.sub,LV_TEXT_ALIGN_RIGHT,0);
+  }else{
+    if(lv_obj_get_child_count(root)!=3)return false;
+    r.chip=lv_obj_get_child(root,0);r.icon=lv_obj_get_child(r.chip,0);
+    r.name=lv_obj_get_child(root,1);r.sub=lv_obj_get_child(root,2);
+    if(!r.icon)return false;
+  }
+  lv_label_set_text(r.name,title);
+  lv_label_set_text(r.sub,state<0?"Unavailable":state?"On":"Off");
+  lv_obj_set_style_text_color(root,lv_color_hex(tileText(d)),0);
+  if(r.on)lv_obj_add_state(root,LV_STATE_CHECKED);else lv_obj_remove_state(root,LV_STATE_CHECKED);
+  // Synthetic visual state, never registered with HA.
+  HaEntity e{};e.known=state>=0;e.state=state==1?"on":"off";e.brightness=-1;
+  r.iconPx=0;
+  fitButton(r,cw,ch);
+  if(r.iconPx)r.iconCp=showIcon(r.icon,d,&e,r.on,r.iconPx,0);
+  tileIconColor(r,&e);
+  return true;
+}
+#endif
 
 void fitDetail(TileRt& r, const lv_font_t* f, int w, lv_align_t align, int y, bool show) {
   if (!r.detail) return;
@@ -328,13 +374,13 @@ void fitRows(TileRt& r, int cw, int ch) {
     const lv_font_t* name;
     const lv_font_t* row;
   };
-  static const Opt kOpts[] = {{&deck_font_28, &deck_font_28}, {&deck_font_20, &deck_font_20}, {&deck_font_14, &deck_font_20},
-                              {&deck_font_14, &deck_font_14}, {&deck_font_14, &deck_font_12},
-                              {&deck_font_12, &deck_font_12}};
+  static const Opt kOpts[] = {{deckTextFont(28), deckTextFont(28)}, {deckTextFont(20), deckTextFont(20)}, {deckTextFont(14), deckTextFont(20)},
+                              {deckTextFont(14), deckTextFont(14)}, {deckTextFont(14), deckTextFont(12)},
+                              {deckTextFont(12), deckTextFont(12)}};
   const int n = lv_obj_get_child_count(r.rows);
   const Opt* o = &kOpts[5];
   for (const Opt& k : kOpts)
-    if ((k.name != &deck_font_28 || roomyWidget(cw, ch)) && lineH(k.name) + n * lineH(k.row) <= ch) { o = &k; break; }
+    if ((k.name != deckTextFont(28) || roomyWidget(cw, ch)) && lineH(k.name) + n * lineH(k.row) <= ch) { o = &k; break; }
   showObj(r.sub, false);
   showObj(r.detail, false);
   const int chip = iconOff(r) ? 0 : lineH(o->name) >= 22 ? 22 : 18;
@@ -377,17 +423,17 @@ void fitSensorCard(TileRt& r, int cw, int ch) {
     r.nameFont = nullptr;
     const int left = iconW ? 28 : 0;
     const int valueW = hasName ? std::max(32, (cw - left) / 2) : cw - left;
-    r.valFont = &deck_font_20;
+    r.valFont = deckTextFont(20);
     r.valW = valueW;
     r.chipRoom = 0;
     r.unitFont = nullptr;
     r.besideName = false;
     lv_obj_set_style_pad_right(r.sub, 0, 0);
-    lv_obj_set_size(r.sub, valueW, lineH(&deck_font_20));
+    lv_obj_set_size(r.sub, valueW, lineH(deckTextFont(20)));
     lv_obj_set_style_text_align(r.sub, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_align(r.sub, LV_ALIGN_RIGHT_MID, 0, 0);
     fitValue(r);
-    fitName(r.name, &deck_font_12, 1);
+    fitName(r.name, deckTextFont(12), 1);
     lv_obj_set_width(r.name, std::max(1, cw - left - valueW - 4));
     lv_obj_align(r.name, LV_ALIGN_LEFT_MID, left, 0);
     showObj(r.name, hasName);
@@ -402,7 +448,7 @@ void fitSensorCard(TileRt& r, int cw, int ch) {
   }
   showObj(r.chip, icon);
   r.nameFont = nullptr;
-  const lv_font_t* nameFont = large ? &deck_font_28 : cw >= 145 ? &deck_font_14 : &deck_font_12;
+  const lv_font_t* nameFont = large ? deckTextFont(28) : cw >= 145 ? deckTextFont(14) : deckTextFont(12);
   fitName(r.name, nameFont, 1);
   lv_obj_set_style_text_opa(r.name, LV_OPA_90, 0);
   lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_LEFT, 0);
@@ -412,8 +458,8 @@ void fitSensorCard(TileRt& r, int cw, int ch) {
   showObj(r.name, hasName);
 
   const bool detail = r.detail && ch >= 95;
-  const int bottom = detail ? lineH(&deck_font_12) + 3 : 0;
-  r.valFont = large ? &lv_font_montserrat_40 : cw >= 115 && ch >= 88 ? &deck_font_28 : &deck_font_20;
+  const int bottom = detail ? lineH(deckTextFont(12)) + 3 : 0;
+  r.valFont = large ? deckTextFont(40) : cw >= 115 && ch >= 88 ? deckTextFont(28) : deckTextFont(20);
   r.valW = cw;
   r.chipRoom = 0;
   r.unitFont = nullptr;
@@ -423,7 +469,7 @@ void fitSensorCard(TileRt& r, int cw, int ch) {
   lv_obj_set_style_text_align(r.sub, LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_align(r.sub, LV_ALIGN_BOTTOM_LEFT, 0, -bottom);
   fitValue(r);
-  fitDetail(r, &deck_font_12, cw, LV_ALIGN_BOTTOM_LEFT, 0, detail);
+  fitDetail(r, deckTextFont(12), cw, LV_ALIGN_BOTTOM_LEFT, 0, detail);
 }
 
 // Sensor: the reading big at the top with a small icon top right, the name
@@ -444,18 +490,18 @@ void fitSensor(TileRt& r, int cw, int ch) {
     bool wideOnly;
   };
   static const Opt kOpts[] = {
-      {&lv_font_montserrat_40, &deck_font_28, 2, true},
-      {&deck_font_28, &deck_font_20, 2, true},  {&deck_font_28, &deck_font_20, 1, true},
-      {&deck_font_28, &deck_font_14, 1, true},  {&deck_font_20, &deck_font_14, 2, false},
-      {&deck_font_20, &deck_font_12, 2, false}, {&deck_font_20, &deck_font_14, 1, false},
-      {&deck_font_20, &deck_font_12, 1, false}, {&deck_font_14, &deck_font_12, 1, false},
+      {deckTextFont(40), deckTextFont(28), 2, true},
+      {deckTextFont(28), deckTextFont(20), 2, true},  {deckTextFont(28), deckTextFont(20), 1, true},
+      {deckTextFont(28), deckTextFont(14), 1, true},  {deckTextFont(20), deckTextFont(14), 2, false},
+      {deckTextFont(20), deckTextFont(12), 2, false}, {deckTextFont(20), deckTextFont(14), 1, false},
+      {deckTextFont(20), deckTextFont(12), 1, false}, {deckTextFont(14), deckTextFont(12), 1, false},
   };
   for (int pass = r.detail ? 0 : 1; pass < 2; pass++)
   for (const Opt& o : kOpts) {
-    const lv_font_t* df = o.val == &deck_font_28 ? &deck_font_14 : &deck_font_12;
+    const lv_font_t* df = o.val == deckTextFont(28) ? deckTextFont(14) : deckTextFont(12);
     const int dh = pass ? 0 : lineH(df);
-    if ((o.val == &lv_font_montserrat_40 && !roomyWidget(cw, ch)) || (o.wideOnly && cw < WIDE_W) || lineH(o.val) + (r.def->noName ? 0 : textH(o.name, o.lines)) + dh > ch) continue;
-    const int chip = iconOff(r) ? 0 : o.val == &lv_font_montserrat_40 ? 36 : o.val == &deck_font_14 ? 18 : 22;
+    if ((o.val == deckTextFont(40) && !roomyWidget(cw, ch)) || (o.wideOnly && cw < WIDE_W) || lineH(o.val) + (r.def->noName ? 0 : textH(o.name, o.lines)) + dh > ch) continue;
+    const int chip = iconOff(r) ? 0 : o.val == deckTextFont(40) ? 36 : o.val == deckTextFont(14) ? 18 : 22;
     if (chip) {
       fitChip(r, chip);
       lv_obj_align(r.chip, LV_ALIGN_TOP_RIGHT, 2, -2);
@@ -479,7 +525,7 @@ void fitSensor(TileRt& r, int cw, int ch) {
     fitDetail(r, df, cw, LV_ALIGN_BOTTOM_LEFT, 0, !pass);
     return;
   }
-  const lv_font_t* vf = ch >= lineH(&deck_font_20) ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* vf = ch >= lineH(deckTextFont(20)) ? deckTextFont(20) : deckTextFont(14);
   showObj(r.detail, false);
   showObj(r.chip, false);
   r.chipRoom = 0;
@@ -492,7 +538,7 @@ void fitSensor(TileRt& r, int cw, int ch) {
   r.valFont = vf;
   r.valW = name ? cw / 2 : cw;
   fitValue(r);
-  fitName(r.name, &deck_font_12, 1);
+  fitName(r.name, deckTextFont(12), 1);
   lv_obj_set_width(r.name, cw - cw / 2 - 4);
   lv_obj_align(r.name, LV_ALIGN_LEFT_MID, 0, 0);
   showObj(r.name, name);
@@ -504,12 +550,12 @@ void fitSensor(TileRt& r, int cw, int ch) {
 // some temperature glyphs. Use the existing Montserrat fallback for them.
 const lv_font_t* clockFont72() {
   static lv_font_t f = deck_font_clock_72;
-  f.fallback = &lv_font_montserrat_40;
+  f.fallback = deckTextFont(40);
   return &f;
 }
 const lv_font_t* clockFont56() {
   static lv_font_t f = deck_font_clock_56;
-  f.fallback = &lv_font_montserrat_40;
+  f.fallback = deckTextFont(40);
   return &f;
 }
 
@@ -538,8 +584,8 @@ const lv_font_t* valueFont(const lv_font_t* from, const char* text, int room) {
 #if defined(BOARD_IS_JC8012P4A1C)
       temperatureFont144(), temperatureFont104(),
 #endif
-      clockFont72(), clockFont56(), &lv_font_montserrat_40,
-      &deck_font_28, &deck_font_20, &deck_font_14, &deck_font_12,
+      clockFont72(), clockFont56(), deckTextFont(40),
+      deckTextFont(28), deckTextFont(20), deckTextFont(14), deckTextFont(12),
   };
   bool on = false;
   for (const lv_font_t* s : kSteps) {
@@ -631,17 +677,17 @@ void fitValue(TileRt& r) {
 #if defined(BOARD_IS_JC8012P4A1C)
         temperatureFont144(), temperatureFont104(),
 #endif
-        clockFont72(), clockFont56(), &lv_font_montserrat_40,
-        &deck_font_28, &deck_font_20, &deck_font_14, &deck_font_12
+        clockFont72(), clockFont56(), deckTextFont(40),
+        deckTextFont(28), deckTextFont(20), deckTextFont(14), deckTextFont(12)
       };
       const lv_font_t* const units[] = {
-        &lv_font_montserrat_40, &deck_font_28, &deck_font_20, &deck_font_14, &deck_font_12
+        deckTextFont(40), deckTextFont(28), deckTextFont(20), deckTextFont(14), deckTextFont(12)
       };
       bool allowed = false;
       for (const lv_font_t* reading : readings) {
         allowed = allowed || reading == r.valFont;
         if (!allowed) continue;
-        const lv_font_t* preferred = &deck_font_12;
+        const lv_font_t* preferred = deckTextFont(12);
         for (const lv_font_t* candidate : units) {
           if (lineH(candidate) * 2 <= lineH(reading)) {
             preferred = candidate;
@@ -664,14 +710,14 @@ void fitValue(TileRt& r) {
     unit = false;
     f = valueFont(r.valFont, text, room);
   }
-  if (!f) f = &deck_font_12;
+  if (!f) f = deckTextFont(12);
   if (r.row == 2) noteRowValue(r, text, f);
   // A wide row gives up the largest value font for its chart or bar.
-  if (r.row == 2 && f == &deck_font_28 && rowVizW(r, f, unit ? unitW : 0) < ROW_VIZ_MIN) f = &deck_font_20;
+  if (r.row == 2 && f == deckTextFont(28) && rowVizW(r, f, unit ? unitW : 0) < ROW_VIZ_MIN) f = deckTextFont(20);
   setFont(r.sub, f);
   if (r.unit && uf) {
     showObj(r.unit, unit);
-    if (lineH(uf) >= lineH(f)) uf = &deck_font_12;
+    if (lineH(uf) >= lineH(f)) uf = deckTextFont(12);
     setFont(r.unit, uf);
     const int pad = LV_MAX(0, f->base_line - uf->base_line);
     if (lv_obj_get_style_pad_bottom(r.unit, LV_PART_MAIN) != pad) lv_obj_set_style_pad_bottom(r.unit, pad, 0);
@@ -687,10 +733,10 @@ void fitMetric(TileRt& r, int cw, int ch) {
   lv_obj_t* row = lv_obj_get_parent(r.sub);
   // Bar: name, number and the 8 px bar stacked; chart: the line under the number.
   const bool large = roomyWidget(cw, ch);
-  const lv_font_t* nf = large ? &deck_font_28 : ch >= 64 ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* nf = large ? deckTextFont(28) : ch >= 64 ? deckTextFont(20) : deckTextFont(14);
   const bool wideViz = r.viz && cw >= WIDE_W;
   const bool viz = wideViz &&
-                   (d.style == METRIC_BAR ? ch >= lineH(nf) + lineH(&deck_font_28) * 3 / 4 + 10 : ch >= 44);
+                   (d.style == METRIC_BAR ? ch >= lineH(nf) + lineH(deckTextFont(28)) * 3 / 4 + 10 : ch >= 44);
   showObj(r.viz, viz);
   r.besideName = viz && d.style != METRIC_BAR;
   r.row = 0;
@@ -698,8 +744,8 @@ void fitMetric(TileRt& r, int cw, int ch) {
     setFont(r.name, nf);
     lv_obj_set_size(r.name, d.style == METRIC_BAR ? lv_pct(100) : lv_pct(55), lineH(nf));
     lv_obj_align(r.name, LV_ALIGN_TOP_LEFT, 0, -2);
-    r.unitFont = &deck_font_14;
-    r.valFont = large ? &lv_font_montserrat_40 : &deck_font_28;
+    r.unitFont = deckTextFont(14);
+    r.valFont = large ? deckTextFont(40) : deckTextFont(28);
     lv_obj_set_width(r.viz, lv_pct(100));
     lv_obj_align(r.viz, LV_ALIGN_BOTTOM_MID, 0, 0);
     if (d.style == METRIC_BAR) {
@@ -709,10 +755,10 @@ void fitMetric(TileRt& r, int cw, int ch) {
     } else {
       r.valW = cw;
       lv_obj_align(row, LV_ALIGN_TOP_RIGHT, 0, -6);
-      const int top = lineH(nf) - 2 + lineH(&deck_font_12);
+      const int top = lineH(nf) - 2 + lineH(deckTextFont(12));
       const bool detail = r.detail && ch - top >= 24;
       lv_obj_set_height(r.viz, LV_MIN(ch * 62 / 100, detail ? ch - top : ch - 22));
-      fitDetail(r, &deck_font_12, cw * 55 / 100, LV_ALIGN_TOP_LEFT, lineH(nf) - 2, detail);
+      fitDetail(r, deckTextFont(12), cw * 55 / 100, LV_ALIGN_TOP_LEFT, lineH(nf) - 2, detail);
     }
     showObj(r.name, !d.noName);
     fitValue(r);
@@ -726,13 +772,13 @@ void fitMetric(TileRt& r, int cw, int ch) {
     bool wideOnly;
   };
   static const Opt kOpts[] = {
-      {&deck_font_20, &lv_font_montserrat_40, &deck_font_20, true},
-      {&deck_font_14, &deck_font_28, &deck_font_14, false},
-      {&deck_font_12, &deck_font_20, &deck_font_12, false},
+      {deckTextFont(20), deckTextFont(40), deckTextFont(20), true},
+      {deckTextFont(14), deckTextFont(28), deckTextFont(14), false},
+      {deckTextFont(12), deckTextFont(20), deckTextFont(12), false},
   };
   for (int pass = r.detail ? 0 : 1; pass < 2 && !wideViz; pass++)
   for (const Opt& o : kOpts) {
-    const int dh = pass ? 0 : lineH(&deck_font_12);
+    const int dh = pass ? 0 : lineH(deckTextFont(12));
     if ((o.wideOnly && cw < WIDE_W) || (d.noName ? 0 : lineH(o.name)) + dh + lineH(o.val) * 3 / 4 > ch) continue;
     setFont(r.name, o.name);
     lv_obj_set_size(r.name, lv_pct(100), lineH(o.name));
@@ -742,20 +788,20 @@ void fitMetric(TileRt& r, int cw, int ch) {
     r.valW = cw;
     lv_obj_align(row, LV_ALIGN_BOTTOM_LEFT, 0, 2);
     showObj(r.name, !d.noName);
-    fitDetail(r, &deck_font_12, cw, LV_ALIGN_TOP_LEFT, (d.noName ? 0 : lineH(o.name)) - 2, !pass);
+    fitDetail(r, deckTextFont(12), cw, LV_ALIGN_TOP_LEFT, (d.noName ? 0 : lineH(o.name)) - 2, !pass);
     fitValue(r);
     return;
   }
   showObj(r.detail, false);
   const bool name = cw >= 80 && !d.noName;
-  const lv_font_t* rf = cw >= WIDE_W && ch >= lineH(&deck_font_14) ? &deck_font_14 : &deck_font_12;
+  const lv_font_t* rf = cw >= WIDE_W && ch >= lineH(deckTextFont(14)) ? deckTextFont(14) : deckTextFont(12);
   setFont(r.name, rf);
   lv_obj_set_height(r.name, lineH(rf));
   lv_obj_align(r.name, LV_ALIGN_LEFT_MID, 0, 0);
   showObj(r.name, name);
-  r.unitFont = name ? &deck_font_14 : &deck_font_12;
-  r.valFont = lineH(&deck_font_28) * 3 / 4 <= ch ? &deck_font_28
-              : lineH(&deck_font_20) * 3 / 4 <= ch ? &deck_font_20 : &deck_font_14;
+  r.unitFont = name ? deckTextFont(14) : deckTextFont(12);
+  r.valFont = lineH(deckTextFont(28)) * 3 / 4 <= ch ? deckTextFont(28)
+              : lineH(deckTextFont(20)) * 3 / 4 <= ch ? deckTextFont(20) : deckTextFont(14);
   r.valW = cw;
   r.besideName = name;
   r.row = !name ? 0 : wideViz ? 2 : 1;
@@ -801,8 +847,8 @@ void fitHeadline(TileRt& r, int cw, int ch) {
   showObj(r.detail, false);  // an optional sensor detail cannot shift the clock alignment
   const bool paired = ch >= 68 && headlineBesideClock(r);
   const lv_font_t* labelFont = paired
-      ? (ch >= 120 ? &deck_font_20 : &deck_font_14)
-      : (roomyWidget(cw, ch) ? &deck_font_28 : cw >= 145 ? &deck_font_20 : &deck_font_14);
+      ? (ch >= 120 ? deckTextFont(20) : deckTextFont(14))
+      : (roomyWidget(cw, ch) ? deckTextFont(28) : cw >= 145 ? deckTextFont(20) : deckTextFont(14));
   const bool label = paired || (ch >= 48 && !r.def->noName);
 
   // The Clock has its date AFTER the time. Put the sensor label after the
@@ -823,13 +869,13 @@ void fitHeadline(TileRt& r, int cw, int ch) {
   showObj(r.name, label);
 
   const int available = ch - (label ? lineH(labelFont) : 0);
-  const lv_font_t* maxFont = &deck_font_14;
+  const lv_font_t* maxFont = deckTextFont(14);
   static const lv_font_t* const kReadingFonts[] = {
 #if defined(BOARD_IS_JC8012P4A1C)
       temperatureFont144(), temperatureFont104(),
 #endif
-      clockFont72(), clockFont56(), &lv_font_montserrat_40,
-      &deck_font_28, &deck_font_20, &deck_font_14
+      clockFont72(), clockFont56(), deckTextFont(40),
+      deckTextFont(28), deckTextFont(20), deckTextFont(14)
   };
   for (const lv_font_t* font : kReadingFonts) {
 #if defined(BOARD_IS_JC8012P4A1C)
@@ -839,7 +885,7 @@ void fitHeadline(TileRt& r, int cw, int ch) {
   }
   r.valFont = maxFont;
   r.valW = cw;
-  r.unitFont = &deck_font_14;
+  r.unitFont = deckTextFont(14);
   r.chipRoom = 0;
   r.besideName = false;
   r.row = 0;
@@ -859,8 +905,8 @@ void fitWeather(TileRt& r, int cw, int ch) {
   const bool compact = ch < 108;
   const bool large = roomyWidget(cw, ch) && ch >= 145;
   const bool tiny = ch < 42;
-  const lv_font_t* nameFont = large ? &deck_font_28 : &deck_font_14;
-  const lv_font_t* conditionFont = large ? &deck_font_20 : compact ? &deck_font_12 : &deck_font_14;
+  const lv_font_t* nameFont = large ? deckTextFont(28) : deckTextFont(14);
+  const lv_font_t* conditionFont = large ? deckTextFont(20) : compact ? deckTextFont(12) : deckTextFont(14);
   const int iconSize = large ? 48 : tiny ? 0 : compact ? (ch < 68 ? 16 : 20) : 30;
 
   // Compact: one top row = condition + weather icon, with no duplicate
@@ -906,15 +952,15 @@ void fitWeather(TileRt& r, int cw, int ch) {
     }
   }
 
-  const lv_font_t* unitFont = large ? &deck_font_20 : cw >= 140 ? &deck_font_14 : &deck_font_12;
+  const lv_font_t* unitFont = large ? deckTextFont(20) : cw >= 140 ? deckTextFont(14) : deckTextFont(12);
   const char* value = lv_label_get_text(r.sub);
   const char* unit = lv_label_get_text(r.unit);
   const int unitW = unit[0] ? 4 + textW(unit, unitFont) : 0;
   static const lv_font_t* const kFonts[] = {
-      clockFont72(), clockFont56(), &lv_font_montserrat_40,
-      &deck_font_28, &deck_font_20, &deck_font_14, &deck_font_12
+      clockFont72(), clockFont56(), deckTextFont(40),
+      deckTextFont(28), deckTextFont(20), deckTextFont(14), deckTextFont(12)
   };
-  const lv_font_t* chosen = &deck_font_12;
+  const lv_font_t* chosen = deckTextFont(12);
   bool showUnit = unitW > 0;
   // The actual glyph widths and the full font line heights both matter.
   // In compact mode cap at Clock 56, which is prominent but not as tall as
@@ -978,8 +1024,8 @@ void fitClock(TileRt& r, int cw, int ch) {
   lv_obj_set_style_margin_top(row, 0, 0);
   lv_obj_set_style_margin_bottom(row, 0, 0);
   if (strcmp(lv_label_get_text(r.sub), CLOCK_SYNC_TEXT) == 0) {
-    const lv_font_t* font = &deck_font_12;
-    for (const lv_font_t* candidate : {&deck_font_28, &deck_font_20, &deck_font_14}) {
+    const lv_font_t* font = deckTextFont(12);
+    for (const lv_font_t* candidate : {deckTextFont(28), deckTextFont(20), deckTextFont(14)}) {
       if (textW(CLOCK_SYNC_TEXT, candidate) <= cw && lineH(candidate) <= ch) {
         font = candidate;
         break;
@@ -990,13 +1036,13 @@ void fitClock(TileRt& r, int cw, int ch) {
     showObj(r.name, false);
     return;
   }
-  static const lv_font_t* const kTime[] = {clockFont72(), clockFont56(), &lv_font_montserrat_40,
-                                           &deck_font_28, &deck_font_20, &deck_font_14};
+  static const lv_font_t* const kTime[] = {clockFont72(), clockFont56(), deckTextFont(40),
+                                           deckTextFont(28), deckTextFont(20), deckTextFont(14)};
   constexpr int N = sizeof(kTime) / sizeof(kTime[0]);
   const bool large = roomyWidget(cw, ch);
-  const lv_font_t* df = large && ch >= 145 ? &deck_font_28 : ch >= 120 ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* df = large && ch >= 145 ? deckTextFont(28) : ch >= 120 ? deckTextFont(20) : deckTextFont(14);
   const bool ampm = !netSettings.use24h;
-  auto unitFont = [](const lv_font_t* f) { return lineH(f) >= 48 ? &deck_font_20 : &deck_font_14; };
+  auto unitFont = [](const lv_font_t* f) { return lineH(f) >= 48 ? deckTextFont(20) : deckTextFont(14); };
   int dTop, dH;
   dateInk(df, dTop, dH);
   const int gap = lv_obj_get_style_pad_row(r.obj, LV_PART_MAIN);  // theme gap between time and date
@@ -1097,7 +1143,7 @@ void fitNav(TileRt& r, int cw, int ch) {
         lv_obj_set_pos(r.chip, pad, (ch - iconSize) / 2);
       }
     }
-    const auto* font = cw >= 134 && h >= 32 ? &deck_font_20 : &deck_font_14;
+    const auto* font = cw >= 134 && h >= 32 ? deckTextFont(20) : deckTextFont(14);
     setFont(r.name, font);
     lv_obj_set_style_text_align(r.name, LV_TEXT_ALIGN_LEFT, 0);
     const bool arrow = cw >= 54 && h >= lineH(LV_FONT_DEFAULT);
@@ -1121,7 +1167,7 @@ void fitNav(TileRt& r, int cw, int ch) {
     }
     const bool hasIcon = r.def->icon != "none";
     showObj(r.chip, hasIcon);
-    const lv_font_t* font = logicalW() >= 800 ? &deck_font_20 : &deck_font_14;
+    const lv_font_t* font = logicalW() >= 800 ? deckTextFont(20) : deckTextFont(14);
     const int gap = hasIcon ? (cw >= 100 ? 8 : 4) : 0;
     const bool largerIcon = themeUsesModernLayout(s_theme) && cw >= 104 && ch >= 44;
     const int iconSize = hasIcon ? (largerIcon ? 44 : logicalW() >= 800 ? 32 : 24) : 0;
@@ -1176,15 +1222,15 @@ static const lv_font_t* weatherTimeFont(const char* time, int w, int h) {
 #if defined(BOARD_IS_JC8012P4A1C)
       &deck_font_cinematic_clock, &deck_font_weather_clock_144, &deck_font_weather_clock_104,
 #endif
-      clockFont72(), clockFont56(), &lv_font_montserrat_40,
+      clockFont72(), clockFont56(), deckTextFont(40),
   };
   if (!syncing)
     for (const auto* font : numbers)
       if (lineH(font) <= h && std::max(textW("88:88", font), textW(time, font)) <= w)
         return font;
-  for (const auto* font : {&deck_font_28, &deck_font_20, &deck_font_14})
+  for (const auto* font : {deckTextFont(28), deckTextFont(20), deckTextFont(14)})
     if (lineH(font) <= h && textW(time, font) <= w) return font;
-  return &deck_font_14;
+  return deckTextFont(14);
 }
 
 static int glyphCentreY(const lv_font_t* font, uint32_t codepoint, int* inkHeight = nullptr) {
@@ -1224,7 +1270,7 @@ static void fitCinematicWeatherClock(TileRt& r, int cw, int ch) {
   const int weatherX = cw - gutter - weatherW;
   const int timeW = weatherX - gutter * 2;
   const bool date = !r.def->clockDateNever;
-  const auto* dateFont = ch >= 200 ? &deck_font_28 : &deck_font_20;
+  const auto* dateFont = ch >= 200 ? deckTextFont(28) : deckTextFont(20);
   const int dateH = date ? lineH(dateFont) + 6 : 0;
   const auto* time = weatherTimeFont(lv_label_get_text(r.sub), timeW, ch - dateH - 8);
   const int timeH = lineH(time);
@@ -1242,8 +1288,8 @@ static void fitCinematicWeatherClock(TileRt& r, int cw, int ch) {
   lv_obj_set_size(r.name, timeW, lineH(dateFont));
   showObj(r.name, date);
 
-  const auto* tempFont = &lv_font_montserrat_40;
-  const auto* conditionFont = ch >= 200 ? &deck_font_28 : &deck_font_20;
+  const auto* tempFont = deckTextFont(40);
+  const auto* conditionFont = ch >= 200 ? deckTextFont(28) : deckTextFont(20);
   const int iconSize = std::max(36, std::min({ch * 55 / 100, weatherW / 3, 100}));
   const int gap = 12;
   const int tx = weatherX + iconSize + gap;
@@ -1281,7 +1327,7 @@ void fitWeatherClock(TileRt& r, int cw, int ch) {
   const bool large = std::min(logicalW(), logicalH()) >= 800 && cw >= 420 && ch >= 145;
   const int headerH = large ? 36 : ch >= 90 ? 25 : 18;
   const int minIconW = large ? 36 : ch >= 85 ? 27 : 19;
-  const lv_font_t* small = large ? &deck_font_28 : cw >= 330 && ch >= 110 ? &deck_font_20 : &deck_font_14;
+  const lv_font_t* small = large ? deckTextFont(28) : cw >= 330 && ch >= 110 ? deckTextFont(20) : deckTextFont(14);
   const bool cinematic = r.detail && cw >= 650 && ch >= 145;
   const int iconPx = cinematic || large ? 40 : minIconW >= 27 ? 28 : 20;
   if (r.iconPx != iconPx) {
@@ -1313,10 +1359,10 @@ void fitWeatherClock(TileRt& r, int cw, int ch) {
   const lv_font_t* headerFont = small;
   int tempW = std::max(1, textW(tempText, headerFont));
   int dateW = std::max(1, textW(dateText, headerFont));
-  while (iconW + iconGap + tempW + dateGap + dateW > cw && headerFont != &deck_font_12) {
-    if (headerFont == &deck_font_28) headerFont = &deck_font_20;
-    else if (headerFont == &deck_font_20) headerFont = &deck_font_14;
-    else headerFont = &deck_font_12;
+  while (iconW + iconGap + tempW + dateGap + dateW > cw && headerFont != deckTextFont(12)) {
+    if (headerFont == deckTextFont(28)) headerFont = deckTextFont(20);
+    else if (headerFont == deckTextFont(20)) headerFont = deckTextFont(14);
+    else headerFont = deckTextFont(12);
     tempW = std::max(1, textW(tempText, headerFont));
     dateW = std::max(1, textW(dateText, headerFont));
   }
@@ -1374,8 +1420,107 @@ void fitTile(TileRt& r) {
   if (r.def->type == TILE_TEXT) {
     const int pad = tilePadding(w, h);
     lv_obj_set_style_pad_all(r.obj, pad, 0);
-    const lv_font_t* fonts[] = { &deck_font_14, &deck_font_20, &deck_font_28, &lv_font_montserrat_40 };
+    const lv_font_t* fonts[] = { deckTextFont(14), deckTextFont(20), deckTextFont(28), deckTextFont(40) };
     const auto* font = fonts[r.def->textSize];
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+    if (r.def->sub=="__module_widget") {
+      deck::ModuleWidgetView view;
+      deck::modulesWidgetView(r.def->text,view,r.def->moduleSelection,r.def->moduleSelectionSet);
+      const int cw=std::max(1,w-2*pad), ch=std::max(1,h-2*pad);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      if(deck::nativeRender(r.def->text,r.def->moduleSelection,r.def->moduleSelectionSet,r.obj,cw,ch,r.def->moduleOptions)) {
+        showObj(r.name,false);showObj(r.sub,false);
+        showObj(r.moduleIcon,false);showObj(r.moduleSecondary,false);showObj(r.moduleProgress,false);
+        markPageStale(r.page);
+        return;
+      }
+      showObj(r.sub,true);
+#endif
+      const int gap=ch>=64?4:2;
+      const lv_font_t* hf=(cw>=180 && ch>=85)?deckTextFont(20):deckTextFont(14);
+      uint32_t cp=iconCodepoint(view.icon);
+      const lv_font_t* iconF=cp?iconFont(16,cp):nullptr;
+      bool icon=iconF && cw>=65 && ch>=48;
+      const int iconW=icon?20:0;
+      const int headingW=std::max(1,cw-iconW);
+      String heading=view.title;
+      if (textW(heading.c_str(),hf)>headingW) hf=deckTextFont(12);
+      if (textW(heading.c_str(),hf)>headingW && view.shortTitle.length()) heading=view.shortTitle;
+      bool showTitle=heading.length() && ch>=lineH(hf)+gap+lineH(deckTextFont(14));
+      icon=icon && showTitle;
+      const int headerH=showTitle?std::max(lineH(hf),icon?lineH(iconF):0):0;
+      int remaining=ch-(showTitle?headerH+gap:0);
+      bool bar=view.progress && remaining>=lineH(deckTextFont(14))+gap+6;
+      if (bar) remaining-=gap+6;
+      const lv_font_t* sf=deckTextFont(12);
+      bool secondary=view.secondaryValue.length()>0;
+      bool side=secondary && view.horizontal && cw>=150 && remaining>=lineH(deckTextFont(14));
+      bool extra=secondary && (side || remaining>=lineH(sf)+gap+lineH(deckTextFont(14)));
+      String secondaryText=view.secondaryTitle.length()?view.secondaryTitle+": "+view.secondaryValue:view.secondaryValue;
+      int valueW=extra && side?std::max(1,(cw-gap)/2):cw;
+      if (extra && !side) remaining-=lineH(sf)+gap;
+      const lv_font_t* vf=deckTextFont(12);
+      const lv_font_t* const steps[]={deckTextFont(40),deckTextFont(28),deckTextFont(20),deckTextFont(14),deckTextFont(12)};
+      for(const auto* candidate:steps) {
+        if(lineH(candidate)<=remaining && textW(view.value.c_str(),candidate)<=valueW) { vf=candidate; break; }
+      }
+      int valueH=std::max(1,std::min(remaining,lineH(vf)));
+      int total=valueH+(showTitle?headerH+gap:0)+(extra && !side?lineH(sf)+gap:0)+(bar?gap+6:0);
+      int y=std::max(0,(ch-total)/2);
+      setText(r.name,heading.c_str()); setFont(r.name,hf);
+      lv_obj_set_size(r.name,std::max(1,cw-(icon?20:0)),lineH(hf));
+      lv_obj_align(r.name,LV_ALIGN_TOP_LEFT,icon?20:0,y+(headerH-lineH(hf))/2);
+      showObj(r.name,showTitle);
+      if (icon && !r.moduleIcon) {
+        r.moduleIcon=lv_label_create(r.obj);
+        lv_obj_remove_flag(r.moduleIcon,LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_text_color(r.moduleIcon,lv_color_hex(C_DIM),0);
+      }
+      if (icon) {
+        char glyph[5]; iconUtf8(cp,glyph);
+        setFont(r.moduleIcon,iconF); setText(r.moduleIcon,glyph);
+        lv_obj_align(r.moduleIcon,LV_ALIGN_TOP_LEFT,0,y+(headerH-lineH(iconF))/2);
+      }
+      showObj(r.moduleIcon,icon);
+      if(showTitle) y+=headerH+gap;
+      setText(r.sub,view.value.c_str()); setFont(r.sub,vf);
+      lv_obj_set_size(r.sub,valueW,valueH);
+      lv_obj_align(r.sub,LV_ALIGN_TOP_LEFT,0,y);
+      if (extra && !r.moduleSecondary) {
+        r.moduleSecondary=lv_label_create(r.obj);
+        lv_obj_remove_flag(r.moduleSecondary,LV_OBJ_FLAG_CLICKABLE);
+        lv_label_set_long_mode(r.moduleSecondary,LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_text_align(r.moduleSecondary,LV_TEXT_ALIGN_CENTER,0);
+        lv_obj_set_style_text_color(r.moduleSecondary,lv_color_hex(C_DIM),0);
+      }
+      if(extra) {
+        setText(r.moduleSecondary,secondaryText.c_str()); setFont(r.moduleSecondary,sf);
+        lv_obj_set_size(r.moduleSecondary,side?cw-valueW-gap:cw,lineH(sf));
+        lv_obj_align(r.moduleSecondary,LV_ALIGN_TOP_LEFT,side?valueW+gap:0,
+          side?y+std::max(0,(valueH-lineH(sf))/2):y+valueH+gap);
+      }
+      showObj(r.moduleSecondary,extra);
+      y+=valueH+(extra && !side?gap+lineH(sf):0);
+      if(bar && !r.moduleProgress) {
+        r.moduleProgress=lv_bar_create(r.obj);
+        lv_obj_remove_flag(r.moduleProgress,LV_OBJ_FLAG_CLICKABLE);
+        lv_bar_set_range(r.moduleProgress,0,100);
+        lv_obj_set_style_bg_color(r.moduleProgress,lv_color_hex(C_TRACK),0);
+        lv_obj_set_style_bg_color(r.moduleProgress,lv_color_hex(C_OK),LV_PART_INDICATOR);
+        lv_obj_set_style_radius(r.moduleProgress,3,0);
+        lv_obj_set_style_radius(r.moduleProgress,3,LV_PART_INDICATOR);
+      }
+      if(bar) {
+        lv_obj_set_size(r.moduleProgress,cw,6);
+        lv_obj_align(r.moduleProgress,LV_ALIGN_TOP_LEFT,0,y+gap);
+        lv_bar_set_value(r.moduleProgress,std::max(0,view.progressValue),LV_ANIM_OFF);
+        lv_obj_set_style_opa(r.moduleProgress,view.progressValue<0?LV_OPA_50:LV_OPA_COVER,0);
+      }
+      showObj(r.moduleProgress,bar);
+      markPageStale(r.page);
+      return;
+    }
+#endif
     lv_obj_set_style_text_font(r.name, font, 0);
     lv_obj_set_style_text_align(r.name, r.def->textAlign == 0 ? LV_TEXT_ALIGN_LEFT :
       r.def->textAlign == 2 ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, 0);
@@ -1390,7 +1535,7 @@ void fitTile(TileRt& r) {
     const bool heading = r.def->label.length() && !r.def->noName;
     const bool large = roomyWidget(w, h);
     const int titleH = heading ? (large ? 36 : 22) : 0;
-    setFont(r.name, large ? &deck_font_28 : &deck_font_20);
+    setFont(r.name, large ? deckTextFont(28) : deckTextFont(20));
     lv_obj_set_style_pad_all(r.obj, pad, 0);
     showObj(r.name, heading);
     lv_obj_set_pos(r.name, 0, 0);
@@ -1407,8 +1552,12 @@ void fitTile(TileRt& r) {
   else
 #endif
   if (r.def->type == TILE_NAV || r.navFace) fitNav(r, cw, ch);
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   else if (r.def->type == TILE_HA_MEDIA) fitHaMedia(r, cw, ch);
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   else if (r.def->type == TILE_CLIMATE) fitInlineClimate(r, cw, ch);
+#endif
   else if (r.def->type == TILE_SENSOR && r.def->style == METRIC_CHART) fitMetric(r, cw, ch);
   else if (r.def->type == TILE_SENSOR && r.def->style == METRIC_HEADLINE) fitHeadline(r, cw, ch);
   else if (r.def->type == TILE_SENSOR && r.def->style == METRIC_WEATHER) fitWeather(r, cw, ch);

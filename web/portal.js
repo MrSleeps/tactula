@@ -485,13 +485,20 @@
     if (name === "overview") {
       if (!document.hidden && !awaitingOtaRestart) await refreshPreview(true);
       if (activePage() === name) await refreshOverviewBambuConnection(true);
+      if (activePage() === name) await refreshNativeConnections();
     } else if (name === "debug") await loadDebugStatus();
-    else if (name === "maintenance") await refreshFirmwareUpdateStatus();
+    else if (name === "maintenance") { await refreshFirmwareUpdateStatus(); if (activePage() === name) await refreshNvsStorage(); }
     else if (name === "wallpapers") { await dailyStatus(); if (activePage() === name) await wallStatus(); }
     else if (name === "icons") await loadBedroomIcons();
     else if (name === "storage") await loadStorageStatus();
     else if (name === "security") await loadAuthStatus();
+    else if (name === "light") {
+      const c = await getJson("/api/config?t=" + Date.now());
+      fillPageReturn(c.pageReturn);
+    }
     else if (name === "printer") await refreshPrinter();
+    else if (name === "modules") await refreshNativeModules();
+    else if (name.startsWith("module-")) await renderNativeMenu(name);
     else if (["sounds", "notifications", "clock"].includes(name)) {
       await loadAudio();
       if (timerCompanionPaired) await loadTimerSounds();
@@ -501,12 +508,14 @@
   async function showPage(name, initialLoad = false) {
     if ((!portalReady && !initialLoad) || pageLoading) return false;
     if (name === "printer" && !printerAvailable) return false;
+    if (name === "modules" && !nativeAvailable) return false;
     const current = document.querySelector(".page.active")?.dataset.page;
     if (current !== name && dirty) {
       if (!confirm("Discard unsaved changes on this page?")) return false;
       if (!(await loadConfig())) return false;
     }
     if (name !== "hardware") stopLedPreview();
+    if(current!==name&&current?.startsWith("module-")){const entry=nativeMenuPages.get(current);if(entry?.cleanup){entry.cleanup();entry.cleanup=null;}}
     qa(".page").forEach((p) => p.classList.toggle("active", p.dataset.page === name));
     qa(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.nav === name));
     const button = document.querySelector('.nav-item[data-nav="' + name + '"]');
@@ -540,8 +549,8 @@
     showPage(document.querySelector(".nav-item.active").dataset.nav),
   );
 
-  function markDirty() {
-    if (populating) return;
+  function markDirty(event) {
+    if (populating || event?.target?.id === "audioFile") return;
     dirty = true;
     updateSaveBar();
   }
@@ -859,7 +868,7 @@
       await getJson("/api/audio/upload?n=" + encodeURIComponent(name), {method:"POST",body:form});
       await loadTimerLocalSounds(name);
       markDirty();
-      showToast("Sound uploaded. Save time to select it.",false);
+      showToast("Sound uploaded. Save date & time to select it.",false);
     } catch (err) { showToast(err.message,true); }
     finally { button.disabled = false; }
   });
@@ -869,6 +878,7 @@
     $("audioFields").classList.toggle("hidden", !$("audioEnabled").checked);
   }
   $("audioEnabled").addEventListener("change", updateAudioFields);
+  $("audioSpeakerTest").addEventListener("click", () => audioTest("timer", ""));
   const audioPickValues = () => AUDIO_PICKS.map((id) => $(id).value);
   function fillAudioPicks(values) {
     AUDIO_PICKS.forEach((id, i) => {
@@ -1210,6 +1220,18 @@
     renderSetupEntities();
   }
 
+  function fillPageReturn(nav) {
+    const minutes = $("pageReturnMinutes"), select = $("pageReturnPage");
+    minutes.disabled = select.disabled = !nav;
+    if (!nav) return;
+    minutes.value = nav.returnMinutes ?? 0;
+    select.replaceChildren(new Option("First available normal page", ""));
+    for (const page of nav.pages || []) {
+      if (page.id) select.add(new Option(page.name || page.id, page.id));
+    }
+    select.value = Array.from(select.options).some(option => option.value === nav.returnPage) ? nav.returnPage : "";
+  }
+
   function fillConfig(c) {
     config = c;
     populating = true;
@@ -1265,6 +1287,7 @@
     {
       const nd = $("navDeck");
       if (nd) nd.classList.toggle("hidden", !c.deck);
+      document.querySelector('[data-quick-nav="deck"]')?.classList.toggle("hidden", !c.deck);
       const ni = $("navIcons");
       if (ni) ni.classList.toggle("hidden", !c.deck);
     }
@@ -1312,6 +1335,7 @@
     window.snLedEntity = l.entity || "";
     if (window.dkLedSync) window.dkLedSync();
     const p = c.presence || {};
+    fillPageReturn(c.pageReturn);
     setVal("sleepMin", p.sleep || 0);
     setVal("sleepMode", p.frame ? "frame" : p.dim ? "dim" : "off");
     setVal("frameEvery", p.frameEvery || 5);
@@ -1384,6 +1408,8 @@
     setVal("mqttPrefix", mqtt.prefix || "homeassistant");
     setVal("mqttDeviceName", mqtt.deviceName || "tactula");
     setVal("timeFormat", c.clock.use24h ? "24" : "12");
+    setVal("dateFormat", String(c.clock.dateFormat ?? 0));
+    setVal("dateOrdinal", c.clock.dateOrdinal ? "1" : "0");
     setVal("timezoneMode", c.clock.timezoneMode || (c.clock.timezone ? "manual" : "auto"));
     setVal("timezone", c.clock.timezone || "");
     const tz = qa("#timezonePreset option").find((o) => o.value === (c.clock.timezone || ""));
@@ -1460,12 +1486,11 @@
   async function saveActive() {
     const f = activeForm();
     if (!f) return false;
+    if (f.id === "lightForm" && !$("pageReturnMinutes").reportValidity()) return false;
     try {
       $("saveBtn").disabled = true;
-      const data = await getJson(f.dataset.endpoint, {
-        method: "POST",
-        body: new URLSearchParams(new FormData(f)),
-      });
+      const body = new URLSearchParams(new FormData(f));
+      const data = await getJson(f.dataset.endpoint, {method:"POST",body});
       ledPreviewOn = false;
       /* the save re-inits the LED, which drops the preview server-side */ dirty = false;
       updateSaveBar();
@@ -1560,6 +1585,43 @@
     }
   }
 
+  // Warnings share the existing status and native inventory responses.
+  // Do not add polling or scan extension storage for the Overview.
+  function setOverviewWarning(id, visible) {
+    $(id).classList.toggle("hidden", !visible);
+    const any = ["overviewNativeRecovery", "overviewNativeFailures", "overviewUnexpectedReset"]
+      .some(key => !$(key).classList.contains("hidden"));
+    $("overviewWarnings").classList.toggle("hidden", !any);
+  }
+  function updateOverviewRecovery(active) {
+    if (typeof active !== "boolean") return;
+    setOverviewWarning("overviewNativeRecovery", active);
+    $("nativeRecovery").classList.toggle("hidden", !active);
+  }
+  function updateOverviewNativeWarnings(data) {
+    updateOverviewRecovery(data.autostart_recovery);
+    if (!Array.isArray(data.modules)) return;
+    const failed = data.modules.filter(m => !m.running && m.last_error && !data.autostart_pending);
+    $("overviewNativeFailureDetails").textContent = failed.map(m =>
+      String(m.installed_id) + ": " + String(m.last_error)).join(" · ");
+    setOverviewWarning("overviewNativeFailures", failed.length > 0);
+  }
+  function updateOverviewStatusWarnings(s) {
+    updateOverviewRecovery(s.native_autostart_recovery);
+    const reasons = {panic:"Firmware panic", int_wdt:"Interrupt watchdog", task_wdt:"Task watchdog",
+      wdt:"Watchdog", brownout:"Power supply brownout"};
+    const reason = Object.prototype.hasOwnProperty.call(reasons,s.reset_reason) ? reasons[s.reset_reason] : "";
+    $("overviewResetDetails").textContent = reason ? reason + " caused the most recent restart." : "";
+    setOverviewWarning("overviewUnexpectedReset", Boolean(reason));
+  }
+  async function reviewOverviewExtensions() {
+    if (await showPage("modules")) $("extensionInstalledTab").click();
+  }
+  $("overviewReviewExtensions").addEventListener("click", reviewOverviewExtensions);
+  $("overviewExtensionErrorsLink").addEventListener("click", e => {
+    e.preventDefault(); e.stopPropagation(); reviewOverviewExtensions();
+  });
+
   let statusBusy = false, lastStatusPoll = 0;
   async function pollStatus(force = false) {
     if ((!force && (!portalReady || pageLoading)) || statusBusy || previewBusy || overviewBambuPolling || (document.hidden && !awaitingOtaRestart)) return;
@@ -1567,6 +1629,10 @@
     lastStatusPoll = Date.now();
     try {
       const s = await getJson("/api/status?t=" + Date.now());
+      updateOverviewStatusWarnings(s);
+      if(Number.isInteger(s.native_menu_revision)&&s.native_menu_revision!==nativeMenuRevision){
+        await detectNativeModules();
+      }
       const version = typeof s.version === "string" ? s.version : null;
       if ((observedFirmwareVersion !== null && version && version !== observedFirmwareVersion) ||
           (previousUptime !== null && Number(s.uptime_seconds) + 5 < previousUptime))
@@ -1958,6 +2024,48 @@
       $("backupFile").value = "";
     }
   }
+  async function refreshNvsStorage() {
+    const summary = $("nvsSummary"), rows = $("nvsNamespaces");
+    rows.replaceChildren();
+    try {
+      const data = await getJson("/api/nvs");
+      summary.textContent = data.used + " / " + data.total + " entries used; " + data.free +
+        " reported free. Legacy migration: " + (data.migrationComplete ? "verified" : "not marked complete") + ".";
+      for (const [name, info] of Object.entries(data.namespaces || {}).sort(([a], [b]) => a.localeCompare(b))) {
+        const row = document.createElement("div");
+        row.className = "maintenance-actions";
+        const label = document.createElement("span");
+        label.textContent = name + ": " + info.entries + " entries";
+        row.append(label);
+        if (info.cleanupAllowed) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "btn btn-danger";
+          button.textContent = "Clear retired settings";
+          button.addEventListener("click", async () => {
+            const warning = name === "officebambu"
+              ? "This permanently removes legacy printer credentials and configuration; you may need them again on older firmware or to configure the extension."
+              : "This permanently removes the old bedroomdeck settings. Firmware that predates the migration may need reconfiguration.";
+            const confirmation = prompt(warning + "\n\nType " + name + " to confirm.");
+            if (confirmation !== name) return;
+            button.disabled = true;
+            try {
+              const result = await getJson("/api/nvs/cleanup", {
+                method: "POST",
+                headers: {"X-Tactula-Cleanup": "1"},
+                body: new URLSearchParams({namespace: name, confirmation})
+              });
+              showToast(result.message || "Retired settings cleared.");
+            } catch (e) { showToast(e.message, true); }
+            finally { await refreshNvsStorage(); }
+          });
+          row.append(button);
+        }
+        rows.append(row);
+      }
+    } catch (e) { summary.textContent = "Could not inspect storage: " + e.message; }
+  }
+  $("nvsRefresh").addEventListener("click", refreshNvsStorage);
   $("backupExport").addEventListener("click", exportConfiguration);
   $("backupImport").addEventListener("click", () => $("backupFile").click());
   $("backupFile").addEventListener("change", () => importConfiguration($("backupFile").files[0]));
@@ -3015,12 +3123,651 @@
       refreshPrinter();
   }, 4000);
 
+  // name -> codepoint from the font's own glyph names (post v2 + cmap format 12).
+  function parseMdi(buf) {
+    const d = new DataView(buf),
+      u = new Uint8Array(buf),
+      T = {};
+    const n = d.getUint16(4);
+    for (let i = 0; i < n; i++) {
+      const r = 12 + 16 * i;
+      T[String.fromCharCode(u[r], u[r + 1], u[r + 2], u[r + 3])] = [d.getUint32(r + 8), d.getUint32(r + 12)];
+    }
+    const [po, pl] = T.post,
+      co = T.cmap[0],
+      g = d.getUint16(po + 32),
+      cu = [];
+    for (let p = po + 34 + 2 * g; p < po + pl; p += 1 + u[p])
+      cu.push(String.fromCharCode.apply(null, u.subarray(p + 1, p + 1 + u[p])));
+    const nm = (gi) => {
+      if (gi >= g) return "";
+      const k = d.getUint16(po + 34 + 2 * gi);
+      return k >= 258 ? cu[k - 258] || "" : "";
+    };
+    const m = new Map();
+    for (let i = 0, ns = d.getUint16(co + 2); i < ns; i++) {
+      const so = co + d.getUint32(co + 8 + 8 * i);
+      if (d.getUint16(so) !== 12) continue;
+      for (let k = 0, ng = d.getUint32(so + 12); k < ng; k++) {
+        const b = so + 16 + 12 * k,
+          s0 = d.getUint32(b),
+          e0 = d.getUint32(b + 4),
+          g0 = d.getUint32(b + 8);
+        for (let c = s0; c <= e0; c++) {
+          const x = nm(g0 + c - s0);
+          if (x && !m.has(x)) m.set(x, c);
+        }
+      }
+      break;
+    }
+    return m;
+  }
+  // One shared MDI font and glyph map for the editor and module navigation.
+  let mdiFontPromise=null,mdiFontFace=null,mdiGeneration=0,mdiRetryTimer=null,mdiAutoRetries=0;
+  function mdiCrc32(bytes){
+    const table=new Uint32Array(256);
+    for(let i=0;i<256;i++){
+      let x=i;for(let bit=0;bit<8;bit++)x=(x>>>1)^((x&1)?0xedb88320:0);
+      table[i]=x;
+    }
+    let crc=0xffffffff;
+    for(const byte of bytes)crc=(crc>>>8)^table[(crc^byte)&255];
+    return ((crc^0xffffffff)>>>0).toString(16).padStart(8,"0");
+  }
+  function loadPortalMdi(size){
+    if(mdiFontPromise)return mdiFontPromise;
+    const generation=mdiGeneration;
+    const promise=(async()=>{
+      const state=await getJson("/api/deck/icons",{cache:"no-store"});
+      if(!state.loaded)throw new Error("MDI font not installed");
+      size=state.size;
+      const crc=/^[0-9a-f]{8}$/.test(state.crc32||"")?state.crc32:"";
+      const cacheKey=crc?"&crc="+crc:"";
+      size=Number(size);
+      if(!Number.isSafeInteger(size)||size<=0||size>16*1024*1024)throw new Error("Invalid MDI font size");
+      const font=new Uint8Array(size);
+      // Bounded requests let the firmware process touch, LVGL and HA between
+      // chunks. Fetch sequentially, not in parallel, and retry short writes.
+      for(let offset=0;offset<size;){
+        if(generation!==mdiGeneration)throw new Error("MDI font changed");
+        let chunk=null,lastError;
+        for(let attempt=0;attempt<3;attempt++){
+          try{
+            // Always bypass HTTP cache: fresh chunks have been verified
+            // byte-for-byte against the full font, while cached ones differed.
+            // The complete verified font remains shared in browser memory.
+            const response=await fetch("/mdi.ttf?v="+encodeURIComponent(size)+cacheKey+"&chunk="+offset,
+              {cache:"no-store"});
+            if(!response.ok)throw new Error("HTTP "+response.status);
+            const bytes=new Uint8Array(await response.arrayBuffer());
+            const start=response.headers.get("X-Tactula-Font-Offset");
+            const total=response.headers.get("X-Tactula-Font-Size");
+            if(response.status===200&&start===null&&offset===0&&bytes.length===size){chunk=bytes;break;} // older firmware
+            const expected=Math.min(8192,size-offset);
+            if(response.status!==200||start!==String(offset)||total!==String(size)||bytes.length!==expected)
+              throw new Error("Incomplete MDI font chunk at "+offset+" ("+bytes.length+"/"+expected+" bytes)");
+            chunk=bytes;break;
+          }catch(e){lastError=e;await new Promise(resolve=>setTimeout(resolve,75*(attempt+1)));}
+        }
+        if(!chunk)throw lastError||new Error("MDI font download failed");
+        font.set(chunk,offset);offset+=chunk.length;
+        if(offset<size)await new Promise(resolve=>setTimeout(resolve,0));
+      }
+      const actualCrc=mdiCrc32(font);
+      if(crc&&actualCrc!==crc)throw new Error("MDI checksum mismatch: device="+crc+", downloaded="+actualCrc);
+      const buf=font.buffer,map=parseMdi(buf);
+      let face;
+      try{face=await new FontFace("dkmdi",buf).load();}
+      catch(error){
+        throw new Error("MDI font rejected by browser; "+(crc?"device/download checksums match "+crc:"download CRC32 "+actualCrc)+"; "+size+" bytes. Reinstall the icon font if it is invalid. "+error.message);
+      }
+      if(generation!==mdiGeneration)throw new Error("MDI font changed");
+      document.fonts.add(face);mdiFontFace=face;mdiAutoRetries=0;
+      return map;
+    })();
+    mdiFontPromise=promise;
+    // A rejected shared promise must not permanently disable every module
+    // icon or the editor's icon picker until the browser is reloaded.
+    promise.catch(error=>{
+      if(generation!==mdiGeneration||mdiFontPromise!==promise)return;
+      mdiFontPromise=null;
+      console.warn("Tactula MDI font download failed:",error);
+      if(mdiAutoRetries>=1||mdiRetryTimer!==null)return;
+      ++mdiAutoRetries;
+      mdiRetryTimer=setTimeout(()=>{
+        mdiRetryTimer=null;
+        if(generation!==mdiGeneration)return;
+        for(const node of document.querySelectorAll("[data-extension-mdi]"))paintExtensionGlyph(node);
+      },1500);
+    });
+    return promise;
+  }
+  window.tactulaMdi={
+    load:loadPortalMdi,
+    reset(){
+      ++mdiGeneration;mdiFontPromise=null;mdiAutoRetries=0;
+      if(mdiRetryTimer!==null){clearTimeout(mdiRetryTimer);mdiRetryTimer=null;}
+      if(mdiFontFace)document.fonts.delete(mdiFontFace);
+      mdiFontFace=null;
+      for(const node of document.querySelectorAll("[data-extension-mdi]"))paintExtensionGlyph(node);
+    }
+  };
+  // Native module management is exposed only by experimental firmware.
+  let nativeAvailable=false, nativeBusy=false, nativeMenuRevision=-1;
+  const nativePrefix="/api/modules/native";
+  const nativeIdValid=id=>/^[a-z0-9_-]{1,31}$/.test(id);
+  function nativeUrl(action,id,prefix) {
+    const params=new URLSearchParams({id});
+    if(prefix) params.set("prefix",prefix);
+    return nativePrefix+"/"+action+"?"+params;
+  }
+  let lastNativeConnections=0;
+  async function refreshNativeConnections(){
+    if(!nativeAvailable||activePage()!=="overview"||document.hidden)return;
+    lastNativeConnections=Date.now();
+    const list=document.querySelector(".connections-list");if(!list)return;
+    try{
+      const data=await getJson(nativePrefix,{cache:"no-store"});
+      if(activePage()!=="overview")return;
+      updateOverviewNativeWarnings(data);
+      const fragment=document.createDocumentFragment();
+      for(const m of data.modules||[])if(m.running)for(const c of m.connections||[]){
+        const row=document.createElement("div");row.className="connection-item";row.dataset.nativeConnection=m.installed_id;
+        const label=document.createElement("span");label.className="connection-label";label.textContent=c.title;
+        const value=document.createElement("span");value.className="connection-value";value.dataset.state=c.state;value.textContent=c.value;
+        const detail=document.createElement("span");detail.className="connection-detail";detail.textContent=c.detail||"";
+        row.append(label,value,detail);fragment.append(row);
+      }
+      list.querySelectorAll("[data-native-connection]").forEach(e=>e.remove());list.append(fragment);
+    }catch(e){for(const row of list.querySelectorAll("[data-native-connection]")){const v=row.querySelector(".connection-value");v.textContent="Status unavailable";v.dataset.state="neutral";}}
+  }
+  async function detectNativeModules() {
+    try {
+      const data=await getJson(nativePrefix,{cache:"no-store"});
+      if(data.abi!==1||!Array.isArray(data.modules))throw new Error("Native module inventory unavailable");
+      syncNativeMenus(data);nativeAvailable=true;
+      updateOverviewNativeWarnings(data);
+      if(Number.isInteger(data.menu_revision))nativeMenuRevision=data.menu_revision;
+    } catch(e) { console.warn("Native module inventory:",e.message); }
+    $("navModules").classList.toggle("hidden",!nativeAvailable);
+    document.querySelector('[data-quick-nav="modules"]')?.classList.toggle("hidden",!nativeAvailable);
+  }
+  function nativeButton(label,action) {
+    const button=document.createElement("button");
+    button.type="button";button.className="btn";button.textContent=label;
+    button.addEventListener("click",action);return button;
+  }
+  const nativeMenuPages=new Map();
+  function syncNativeMenus(data){
+    const wanted=new Set();
+    for(const m of data.modules||[]){
+      if(!m.running||!m.menu?.title||!nativeIdValid(m.installed_id))continue;
+      const id=m.installed_id,key="module-"+id;
+      const group=qa("[data-module-section]").find(e=>e.dataset.moduleSection===m.menu.section);
+      if(!group)continue;
+      wanted.add(key);
+      let entry=nativeMenuPages.get(key);
+      if(!entry){
+        const button=document.createElement("button");button.type="button";button.className="nav-item";button.dataset.nav=key;
+        button.addEventListener("click",()=>showPage(key));group.append(button);
+        const page=document.createElement("section");page.className="page";page.dataset.page=key;
+        document.querySelector(".content-inner").append(page);entry={button,page,module:m};nativeMenuPages.set(key,entry);
+      }
+      const label=document.createElement("span");label.textContent=m.menu.title;const glyph=extensionGraphic(extensionSymbol(extensionReleases.get(id),m));glyph.classList.add("nav-icon");entry.button.replaceChildren(glyph,label);entry.module=m;
+      if(entry.button.parentElement!==group)group.append(entry.button);
+    }
+    for(const [key,e] of nativeMenuPages)if(!wanted.has(key)){
+      if(e.page.classList.contains("active"))showPage("overview");
+      if(e.cleanup)e.cleanup();e.button.remove();e.page.remove();nativeMenuPages.delete(key);
+    }
+    const mediaGroup=$("navMediaGroup");
+    if(mediaGroup)mediaGroup.classList.toggle("hidden",!mediaGroup.querySelector("[data-nav]"));
+  }
+  async function renderNativeMenu(key){
+    const data=await getJson(nativePrefix,{cache:"no-store"});
+    if(!Array.isArray(data.modules))throw new Error("Native module inventory unavailable");
+    syncNativeMenus(data);
+    const entry=nativeMenuPages.get(key);if(!entry)return;
+    const m=entry.module,menu=m.menu,id=m.installed_id,page=entry.page;
+    if(entry.cleanup){entry.cleanup();entry.cleanup=null;}
+    page.replaceChildren();
+    if(menu.custom_page){
+      const asset=name=>nativeUrl("asset",id)+"&"+new URLSearchParams({name});
+      const getAsset=async name=>{const res=await fetch(asset(name),{cache:"no-store"});if(!res.ok)throw new Error("Module asset unavailable: "+name);return res.text();};
+      try{
+        const [html,css]=await Promise.all([getAsset("page.html"),getAsset("page.css")]);
+        const style=document.createElement("style");style.textContent=css;
+        const root=document.createElement("div");root.innerHTML=html;page.append(style,root);
+        // Installed native modules are already trusted firmware-privileged code.
+        // The browser page has equivalent portal permissions, not a sandbox.
+        const script=await import(asset("page.js")+"&reload="+Date.now());
+        const scoped=(action,scope)=>nativeUrl(action,id)+"&"+new URLSearchParams({scope});
+        entry.cleanup=await script.mount({root,menu,isActive:()=>root.isConnected&&activePage()===key,api:{
+          options:()=>getJson(nativeUrl("options",id),{cache:"no-store"}),
+          entities:()=>getJson("/api/ha/entities",{cache:"no-store"}),
+          status:scope=>getJson(scoped("page",scope),{cache:"no-store"}),
+          save:(scope,values)=>nativePost("fields",id,"",new URLSearchParams({scope,values:JSON.stringify(values)})),
+          action:(scope,action)=>nativePost("action",id,"",new URLSearchParams({scope,action}))
+        }});return;
+      }catch(e){page.replaceChildren();showToast(e.message,true);}
+    }
+    const heading=document.createElement("h1");heading.className="page-h1";heading.textContent=menu.title;page.append(heading);
+    const card=document.createElement("div");card.className="card";page.append(card);
+    const controls=document.createElement("div");card.append(controls);
+    if(id==="media-player"){
+      const title=document.createElement("h2");title.className="card-title";title.textContent="Default player";card.insertBefore(title,controls);
+      const hint=document.createElement("p");hint.className="field-hint";hint.textContent="Used whenever a Media Player widget is set to Use default. Explicit widget selections are unchanged.";card.insertBefore(hint,controls);
+      const player=document.createElement("select");player.setAttribute("aria-label","Default media player");
+      const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;player.append(o);};
+      add("","Use default from Audio");
+      try{const result=await getJson(nativeUrl("options",id),{cache:"no-store"});for(const o of result.options||[])add(o.value,o.label);}
+      catch(e){showToast(e.message,true);}
+      const saved=m.saved_config??m.config??"";
+      if(saved&&![...player.options].some(o=>o.value===saved))add(saved,saved+" (saved)");
+      player.value=saved;card.insertBefore(player,controls);
+      const effective=document.createElement("p");effective.className="field-hint";card.insertBefore(effective,controls);
+      const updateEffective=(entity)=>{effective.textContent=entity?"Current default: "+([...player.options].find(o=>o.value===entity)?.textContent||entity):"No default player configured.";};
+      updateEffective(m.effective_default??saved);
+      const save=nativeButton("Save default player",async()=>{
+        try{
+          const status=await getJson(nativePrefix,{cache:"no-store"});
+          const latest=status.modules?.find(item=>item.installed_id===id);
+          if(!latest)throw new Error("Media Player module unavailable");
+          const result=await nativePost("config",id,"",new URLSearchParams({autostart:latest.autostart?"1":"0",config:player.value}));
+          const fresh=await getJson(nativePrefix,{cache:"no-store"});
+          const actual=fresh.modules?.find(item=>item.installed_id===id);
+          if(!actual||actual.saved_config!==player.value)throw new Error("Default player did not persist");
+          updateEffective(actual.effective_default??actual.saved_config);showToast(result.message);
+        }
+        catch(e){showToast(e.message,true);}
+      });save.classList.add("btn-accent");card.insertBefore(save,controls);
+      if(!(menu.fields||[]).length)return;
+    }
+    let scope="";
+    let entityChoices=[];
+    if((menu.fields||[]).some(f=>f.kind==="weather_entity"||f.kind==="ha_entity")){
+      try{entityChoices=(await getJson(nativeUrl("options",id),{cache:"no-store"})).options||[];}catch(e){showToast(e.message,true);}
+    }
+    const scopeSelect=document.createElement("select");
+    if(menu.device_selector&&((!menu.entity_policy&&!(menu.fields||[]).some(f=>f.kind==="weather_entity"))||(menu.fields||[]).some(f=>f.per_device))){
+      const label=document.createElement("label");label.className="field-label";label.textContent=id==="news"?"News feed":"Device";card.insertBefore(label,controls);card.insertBefore(scopeSelect,controls);
+      const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;scopeSelect.append(o);};
+      add("",id==="news"?"Select news feed":"Select device");
+      try{const options=await getJson(nativeUrl("options",id),{cache:"no-store"});for(const o of options.options||[])add(o.value,o.label);}
+      catch(e){showToast(e.message,true);}
+      for(const v of Object.keys(menu.values||{}))if(v!=="_"&&![...scopeSelect.options].some(o=>o.value===v))add(v,v);
+      if(scopeSelect.options.length>1)scopeSelect.selectedIndex=1;
+      scope=scopeSelect.value;
+    }
+    let generation=0;
+    async function fields(){
+      const gen=++generation;controls.replaceChildren();const inputs=[],liveAreas=new Map();
+      const groups=menu.cards?.length?menu.cards:[{key:"",title:"Settings"}];
+      for(const group of groups){
+        const section=document.createElement("div");section.className="card";controls.append(section);
+        const title=document.createElement("h2");title.className="card-title";title.textContent=group.title;section.append(title);
+        if(group.help){const hint=document.createElement("p");hint.className="field-hint";hint.textContent=group.help;section.append(hint);}
+        const live=document.createElement("div");section.append(live);liveAreas.set(group.key,live);
+        const grid=document.createElement("div");grid.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px";section.append(grid);
+        for(const f of menu.fields||[]){
+          if((f.card||"")!==group.key||(f.per_device&&!scope))continue;
+          if(f.kind==="action"){
+            section.append(nativeButton(f.label,async()=>{try{const result=await nativePost("action",id,"",new URLSearchParams({scope,action:f.key}));showToast(result.message);await refreshLive();}catch(e){showToast(e.message,true);}}));continue;
+          }
+          const row=document.createElement("div");row.className="field";grid.append(row);
+          const label=document.createElement("label");label.className="field-label";label.textContent=f.label;row.append(label);
+          const value=menu.values?.[f.per_device?scope:"_"]?.[f.key]??f.default??"";
+          const input=document.createElement(f.kind==="select"||f.kind==="weather_entity"||f.kind==="ha_entity"?"select":"input");input.id="module-field-"+f.key;label.htmlFor=input.id;
+          if(f.kind==="weather_entity"||f.kind==="ha_entity"){
+            const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;input.append(o);};
+            add("",f.kind==="weather_entity"?"Use widget weather entity":"Not configured");for(const o of entityChoices)if(o.value.startsWith((f.kind==="weather_entity"?"weather":f.options)+"."))add(o.value,o.label);
+            if(value&&![...input.options].some(o=>o.value===value))add(value,value+" (saved)");
+          }else if(f.kind==="select"){for(const v of (f.options||"").split("|")){const o=document.createElement("option");o.value=v;o.textContent=v;input.append(o);}}
+          else {input.type=f.kind==="number"?"number":f.kind==="checkbox"?"checkbox":f.kind==="password"?"password":"text";input.maxLength=128;if(f.kind==="number"){input.min=f.min;input.max=f.max;input.step=1;}if(f.kind==="camera")input.placeholder="camera.example";if(f.kind==="password"){input.placeholder="Leave blank to keep saved value";input.autocomplete="new-password";}}
+          if(f.kind==="color"){
+            input.type="hidden";input.value=/^#[0-9a-f]{6}$/i.test(value)?value:"auto";
+            const picker=document.createElement("input");picker.type="color";picker.value=input.value==="auto"?"#ffffff":input.value;
+            const auto=document.createElement("button"),white=document.createElement("button");
+            auto.type=white.type="button";auto.textContent="Auto";white.textContent="White";
+            const sync=()=>{auto.className="btn"+(input.value==="auto"?" btn-accent":"");white.className="btn"+(input.value.toLowerCase()==="#ffffff"?" btn-accent":"");};
+            const choose=v=>{input.value=v;picker.value=v==="auto"?"#ffffff":v;sync();};
+            picker.oninput=()=>{input.value=picker.value;sync();};picker.onchange=picker.oninput;
+            auto.onclick=()=>choose("auto");white.onclick=()=>choose("#ffffff");
+            const line=document.createElement("div");line.style.cssText="display:flex;gap:8px;align-items:center;flex-wrap:wrap";line.append(picker,auto,white);row.append(line);sync();
+          }else if(f.kind==="checkbox")input.checked=value==="1";else input.value=f.kind==="password"?"":value;
+          row.append(input);inputs.push([f,input]);
+        }
+      }
+      async function refreshLive(){
+        if(gen!==generation||activePage()!==key||!scope)return;
+        try{
+          const rows=await getJson(nativeUrl("page",id)+"&"+new URLSearchParams({scope}),{cache:"no-store"});
+          if(gen!==generation||activePage()!==key)return;
+          for(const area of liveAreas.values())area.replaceChildren();
+          for(const r of rows||[]){
+            const area=liveAreas.get(r.card);if(!area)continue;
+            const row=document.createElement("div");row.className="field";
+            const label=document.createElement("span");label.className="field-label";label.textContent=r.label;
+            const value=document.createElement("strong");value.textContent=r.value;
+            row.append(label,value);
+            if(r.kind==="progress"&&r.progress>=0){const bar=document.createElement("progress");bar.max=100;bar.value=r.progress;bar.style.width="100%";row.append(bar);}
+            if(r.detail){const detail=document.createElement("p");detail.className="field-hint";detail.textContent=r.detail;row.append(detail);}
+            area.append(row);
+          }
+        }catch(e){/* status polling must not discard form edits */}
+      }
+      if(inputs.length){const save=nativeButton("Save settings",async()=>{
+        if(inputs.some(([,input])=>!input.reportValidity()))return;
+        const values={};for(const [f,input] of inputs)values[f.key]=f.kind==="checkbox"?(input.checked?"1":"0"):input.value.trim();
+        save.disabled=true;
+        try{const result=await nativePost("fields",id,"",new URLSearchParams({scope,values:JSON.stringify(values)}));showToast(result.message);for(const [f,input] of inputs){if(f.kind==="password")input.value="";else{const k=f.per_device?scope:"_";menu.values??={};menu.values[k]??={};menu.values[k][f.key]=values[f.key];}}await refreshLive();}
+        catch(e){showToast(e.message,true);}finally{save.disabled=false;}
+      });save.classList.add("btn-accent");controls.append(save);}
+      await refreshLive();
+      const poll=async()=>{if(gen!==generation||activePage()!==key||!controls.isConnected)return;await refreshLive();setTimeout(poll,5000);};setTimeout(poll,5000);
+    }
+    scopeSelect.addEventListener("change",()=>{scope=scopeSelect.value;fields();});fields();
+  }
+  function renderNativeModules(data) {
+    syncNativeMenus(data);
+    nativeUploadLimit=Number(data.max_elf_bytes)||512*1024;
+    $("nativeLimit").textContent="Maximum "+fmtBytes(nativeUploadLimit);
+    $("nativeSummary").textContent=data.running_count+" running · "+data.installed_count+" of "+data.capacity+" slots used";
+    $("extensionDiagnostics").textContent="ABI "+data.abi+" · "+fmtBytes(data.internal_free)+" internal RAM free · "+fmtBytes(data.psram_free)+" PSRAM free";
+    updateOverviewNativeWarnings(data);
+    if(data.autostart_pending) $("nativeSummary").textContent+=" · Automatic startup in progress";
+    const list=$("nativeList"); list.replaceChildren();
+    if(!data.modules.length) {const p=document.createElement("p");p.className="field-hint";p.textContent="No native modules installed.";list.append(p);return;}
+    for(const m of data.modules) {
+      const id=m.installed_id;
+      const row=document.createElement("article");row.className="native-module-item";
+      const head=document.createElement("div");head.className="native-module-head";
+      const names=document.createElement("div");
+      const heading=document.createElement("h3");heading.className="card-title";heading.textContent=extensionReleases.get(id)?.display?.name||m.menu?.title||extensionName(id);names.append(heading);
+      if(m.menu?.title&&m.menu.title!==id){const ident=document.createElement("span");ident.className="field-hint";ident.textContent=id;names.append(ident);}
+      const state=document.createElement("span");state.className="tag native-state";state.dataset.state=m.running?"connected":"neutral";state.textContent=m.running?"Running":"Stopped";
+      head.append(extensionIcon(extensionReleases.get(id)||{id},m),names,state);row.append(head);
+      const info=document.createElement("p");info.className="field-hint native-module-meta";
+      info.textContent=fmtBytes(m.bytes)+(m.running?" · "+m.widget_count+" widget"+(m.widget_count===1?"":"s"):"");
+      const managed=extensionInventory.get(id);
+      if(managed?.managed)info.textContent+=" · "+(managed.version||"Unknown version")+" · Verified catalogue"+(managed.revoked?" · REVOKED":"")+(managed.recovery?" · Recovery required":"");else info.textContent+=" · Manual installation";
+      const available=extensionReleases.get(id);if(managed?.managed&&available&&Number(available.sequence)>Number(managed.sequence))info.textContent+=" · Update available: "+available.version;
+      row.append(info);
+      if(m.last_error){const error=document.createElement("p");error.className="native-module-error";error.textContent=m.last_error;row.append(error);}
+      const autoLabel=document.createElement("label"),auto=document.createElement("input");
+      autoLabel.className="check-row standalone native-autostart";auto.type="checkbox";auto.checked=!!m.autostart;
+      const check=document.createElement("span");check.className="check-box";check.setAttribute("aria-hidden","true");
+      const checkText=document.createElement("span");checkText.className="check-text";checkText.textContent="Start automatically on boot";
+      autoLabel.append(auto,check,checkText);row.append(autoLabel);
+      auto.disabled=nativeBusy;
+      auto.addEventListener("change",()=>{
+        if(nativeBusy){auto.checked=!!m.autostart;return;}
+        const requested=auto.checked;auto.disabled=true;
+        nativeOperation(async()=>{
+          const body=new URLSearchParams({autostart:requested?"1":"0",config:m.saved_config??m.config??""});
+          const result=await nativePost("config",id,"",body);
+          const status=await getJson(nativePrefix,{cache:"no-store"});
+          if(status.modules?.find(item=>item.installed_id===id)?.autostart!==requested)throw new Error("Autostart setting did not persist");
+          return result.message;
+        });
+      });
+      const advanced=document.createElement("details");advanced.className="native-advanced";
+      const summary=document.createElement("summary");summary.textContent="Advanced configuration";advanced.append(summary);
+      const field=document.createElement("div");field.className="field";
+      const label=document.createElement("label");label.className="field-label";label.htmlFor="native-config-"+id;label.textContent=m.widget_settings?"Legacy device fallback":"Module configuration";
+      const config=document.createElement("input");config.type="text";config.id=label.htmlFor;config.maxLength=63;config.placeholder="Optional";config.value=m.saved_config??m.config??"";
+      field.append(label,config);advanced.append(field);
+      const diag=document.createElement("p");diag.className="field-hint";diag.textContent=m.running?m.calls+" runtime calls"+(m.value?" · "+m.value:""):"Module is stopped";advanced.append(diag);row.append(advanced);
+      const controls=document.createElement("div");controls.className="native-actions";
+      controls.append(nativeButton("Save settings",()=>nativeOperation(async()=>{
+        if(config.value.trim()&&!(id==="media-player"?/^media_player\.[a-z0-9_]+$/:/^[A-Za-z0-9_-]{1,63}$/).test(config.value.trim())) throw new Error("Invalid module configuration");
+        const body=new URLSearchParams({autostart:auto.checked?"1":"0",config:config.value.trim()});
+        return (await nativePost("config",id,"",body)).message;
+      })));
+      if(m.running) {
+        controls.append(nativeButton("Stop",()=>nativeAction("stop",id)),nativeButton("Restart",()=>nativeAction("restart",id,config.value.trim())));
+      } else {
+        controls.append(nativeButton("Start",()=>nativeAction("start",id,config.value.trim())),nativeButton("Uninstall",()=>{
+          if(confirm("Uninstall "+id+"? Dashboard placements will remain but show as unavailable.")) {if(managed?.managed)extensionOperation("remove",id);else nativeAction("remove",id);}
+        }));
+      }
+      if(managed?.managed){
+        if(available&&available.compatible&&extensionData?.fresh&&Number(available.sequence)>Number(managed.sequence))controls.append(nativeButton("Update",()=>extensionOperation("install",id)));
+        if(managed.rollback)controls.append(nativeButton("Rollback",()=>{if(confirm("Restore the previous verified version?"))extensionOperation("rollback",id);}));
+      }
+      if(m.running)controls.append(nativeButton("Uninstall",()=>{if(confirm("Uninstall "+id+"?")){if(managed?.managed)extensionOperation("remove",id);else nativeOperation(async()=>{await nativePost("stop",id);return (await nativePost("remove",id)).message;});}}));
+      row.append(controls);list.append(row);
+    }
+  }
+  let extensionTimer=null, extensionInventory=new Map(),extensionReleases=new Map(),extensionData=null;
+  function extensionName(id){return ({"bambu":"Bambu Lab","clock-studio":"Clock Studio","cpp-runtime":"C++ Runtime","native-clock":"Native Clock"})[id]||String(id||"Extension").replace(/[-_]/g," ").replace(/\b[a-z]/g,c=>c.toUpperCase());}
+  const mdiName=key=>typeof key==="string"&&/^mdi:[a-z0-9][a-z0-9-]{0,59}$/.test(key)?key.slice(4):"";
+  function extensionSymbol(release,module){
+    const declared=release?.display?.icon;
+    if(mdiName(declared))return declared;
+    if(mdiName(module?.icon))return module.icon;
+    // Older signed catalogues used bare icon names. Resolve them against
+    // the font where possible, without a firmware-maintained alias table.
+    return typeof declared==="string"&&/^[a-z0-9][a-z0-9-]{0,59}$/.test(declared)?"mdi:"+declared:"";
+  }
+  function extensionFallback(){
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("fill","none");svg.setAttribute("stroke","currentColor");svg.setAttribute("stroke-width","1.6");svg.setAttribute("stroke-linecap","round");svg.setAttribute("stroke-linejoin","round");svg.setAttribute("aria-hidden","true");
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+    path.setAttribute("d","M3 4h6a3 3 0 1 1 6 0h6v6a3 3 0 1 0 0 6v5h-6a3 3 0 1 0-6 0H3v-5a3 3 0 1 0 0-6z");svg.append(path);return svg;
+  }
+  function paintExtensionGlyph(node){
+    const key=node.dataset.extensionMdi,generation=mdiGeneration;
+    node.replaceChildren(extensionFallback());
+    const name=mdiName(key);if(!name)return;
+    loadPortalMdi().then(map=>{
+      if(generation!==mdiGeneration||node.dataset.extensionMdi!==key)return;
+      const cp=map.get(name);if(cp){
+        const glyph=document.createElement("span");glyph.className="extension-mdi-glyph";glyph.textContent=String.fromCodePoint(cp);node.replaceChildren(glyph);
+      }
+    }).catch(()=>{});
+  }
+  function extensionGraphic(key){
+    const node=document.createElement("span");node.className="extension-glyph";node.dataset.extensionMdi=key||"";node.setAttribute("aria-hidden","true");
+    paintExtensionGlyph(node);return node;
+  }
+  function extensionIcon(r,module){
+    const box=document.createElement("div");box.className="extension-icon";
+    const meta=r?.display||{},symbol=extensionSymbol(r,module);
+    box.append(extensionGraphic(symbol));
+    // Keep already-signed PNG catalogue artwork compatible; all new built-in
+    // modules declare MDI names, and running modules can expose their own MDI.
+    if(!mdiName(symbol)&&typeof meta.icon_png==="string"&&meta.icon_png.length<=5464&&/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(meta.icon_png)){
+      const img=document.createElement("img");img.alt="";img.src="data:image/png;base64,"+meta.icon_png;
+      img.addEventListener("load",()=>{box.replaceChildren(img);},{once:true});
+    }
+    return box;
+  }
+  for(const tab of qa("[data-extension-tab]"))tab.addEventListener("click",()=>{
+    for(const t of qa("[data-extension-tab]")){const active=t===tab;t.classList.toggle("btn-accent",active);t.setAttribute("aria-selected",String(active));}
+    for(const panel of qa("[data-extension-panel]"))panel.classList.toggle("hidden",panel.dataset.extensionPanel!==tab.dataset.extensionTab);
+  });
+  function renderExtensionCatalogue(){
+    const data=extensionData;if(!data)return;
+    const list=$("extensionList");list.replaceChildren();
+    const query=$("extensionSearch").value.trim().toLowerCase(),category=$("extensionCategory").value;
+    for(const r of data.extensions||[]){
+      const m=extensionInventory.get(r.id),meta=r.display||{};
+      const name=meta.name||extensionName(r.id);
+      if(category&&(meta.category||"Other")!==category)continue;
+      if(query&&![name,r.id,meta.description,meta.author,meta.category].join(" ").toLowerCase().includes(query))continue;
+      const row=document.createElement("article");row.className="native-module-item extension-card";
+      const heading=document.createElement("h3");heading.className="card-title";heading.textContent=name;
+      const description=document.createElement("p");description.className="extension-description";description.textContent=meta.description||"Extension for your Tactula dashboard.";
+      const publisher=document.createElement("p");publisher.className="field-hint";publisher.textContent=[meta.author,meta.category].filter(Boolean).join(" · ")||"Signed extension";
+      const info=document.createElement("p");info.className="field-hint";info.textContent="v"+r.version+" · "+fmtBytes(r.size)+" · "+(r.compatible?"Compatible":r.reason)+(m?.version?" · Installed v"+m.version:"");
+      row.append(extensionIcon(r),heading,description,publisher,info);
+      const controls=document.createElement("div");controls.className="native-actions";
+      const update=m?.managed&&Number(r.sequence)>Number(m.sequence);
+      const manual=!!m&&!m.managed;
+      const button=nativeButton(m?(update?"Update":m.managed?"Installed":"Switch to repository version"):"Install",()=>{
+        if(manual&&!confirm("Replace the manual "+name+" binary with the signed repository release? Existing settings and dashboard placements will be preserved."))return;
+        extensionOperation(manual?"migrate":"install",r.id);
+      });
+      button.disabled=!!data.busy||!data.fresh||!r.compatible||!!(m?.managed&&!update);controls.append(button);
+      row.append(controls);list.append(row);
+    }
+    if(!list.children.length){const p=document.createElement("p");p.className="field-hint";p.textContent=query||category?"No matching extensions.":"Check the catalogue to discover available extensions.";list.append(p);}
+  }
+  $("extensionSearch").addEventListener("input",renderExtensionCatalogue);
+  $("extensionCategory").addEventListener("change",renderExtensionCatalogue);
+  async function refreshExtensions(){
+    const data=await getJson("/api/extensions",{cache:"no-store"});extensionData=data;
+    extensionInventory=new Map((data.installed||[]).map(m=>[m.id,m]));
+    extensionReleases=new Map((data.extensions||[]).map(r=>[r.id,r]));
+    const updates=(data.installed||[]).filter(m=>m.managed&&Number(extensionReleases.get(m.id)?.sequence)>Number(m.sequence)).length;
+    $("extensionInstalledTab").textContent="Installed ("+extensionInventory.size+")"+(updates?" · "+updates+" update"+(updates===1?"":"s"):"");
+    $("extensionStatus").textContent=data.inventory_ready===false&&data.busy?"Loading local inventory…":data.fresh?"Catalogue signature verified":data.verified?"Catalogue unavailable — check for updates":"No verified catalogue";
+    $("extensionOperationStatus").textContent=[data.busy?"Working…":data.message,data.error].filter(Boolean).join(" · ");
+    $("extensionRefresh").disabled=!!data.busy;
+    const select=$("extensionCategory"),selected=select.value;
+    select.replaceChildren(new Option("All categories",""));
+    for(const category of [...new Set((data.extensions||[]).map(r=>r.display?.category||"Other"))].sort())select.add(new Option(category,category));
+    if([...select.options].some(o=>o.value===selected))select.value=selected;
+    renderExtensionCatalogue();
+    if(extensionTimer)clearTimeout(extensionTimer);
+    extensionTimer=null;
+    if(data.busy&&activePage()==="modules")extensionTimer=setTimeout(pollExtensionProgress,1500);
+    return data;
+  }
+  async function pollExtensionProgress(){
+    extensionTimer=null;
+    if(activePage()!=="modules")return;
+    try{
+      const data=await refreshExtensions();
+      if(!data.busy&&activePage()==="modules")await refreshNativeModules(true);
+    }catch(e){showToast(e.message,true);}
+  }
+  function renderExtensionRecovery(){
+    const list=$("nativeList");
+    for(const m of extensionInventory.values()){
+      if(!m.recovery)continue;
+      const row=document.createElement("article");row.className="native-module-item";
+      const p=document.createElement("p");p.textContent=m.id+" — interrupted installation; recovery required";row.append(p);
+      if(m.rollback)row.append(nativeButton("Recover previous version",()=>extensionOperation("rollback",m.id)));
+      row.append(nativeButton("Remove incomplete installation",()=>{if(confirm("Remove incomplete installation?"))extensionOperation("remove",m.id);}));
+      list.append(row);
+    }
+  }
+  async function extensionOperation(action,id="") {
+    if(nativeBusy||extensionData?.busy)return;
+    try {
+      const body=new URLSearchParams({action,id});
+      const result=await getJson("/api/extensions/action",{method:"POST",body,cache:"no-store"});
+      if(!result.success)throw new Error(result.message||"Extension operation failed");
+      await refreshNativeModules();
+    }catch(e){showToast(e.message,true);}
+  }
+  $("extensionRefresh").addEventListener("click",()=>extensionOperation("refresh"));
+  async function refreshNativeModules(skipExtensions=false) {
+    const data=await getJson(nativePrefix,{cache:"no-store"});
+    if(!Array.isArray(data.modules)) throw new Error("Native module inventory unavailable");
+    syncNativeMenus(data); // Do not wait for catalogue/network requests to update navigation.
+    if(!skipExtensions)await refreshExtensions();
+    renderNativeModules(data);
+    renderExtensionRecovery();
+  }
+  async function nativePost(action,id,prefix,body) {
+    const data=await getJson(nativeUrl(action,id,prefix),{method:"POST",body,cache:"no-store"});
+    if(!data.success) throw new Error(data.message||"Module operation failed");
+    if(action==="stop"||action==="remove"){
+      // Remove dynamic pages immediately, independently of catalogue fetches.
+      const key="module-"+id,entry=nativeMenuPages.get(key);
+      if(entry){const wasActive=entry.page.classList.contains("active");if(entry.cleanup)entry.cleanup();entry.button.remove();entry.page.remove();nativeMenuPages.delete(key);if(wasActive)showPage("overview");}
+    }
+    return data;
+  }
+  async function nativeOperation(task) {
+    if(nativeBusy)return;
+    nativeBusy=true;
+    const controls=qa("button",document.querySelector('[data-page="modules"]'));
+    controls.forEach(b=>b.disabled=true);
+    try {
+      const message=await task();
+      $("nativeMessage").textContent=message;
+      showToast(message);
+    } catch(e) {
+      $("nativeMessage").textContent=e.message;showToast(e.message,true);
+    } finally {
+      try {await refreshNativeModules();} catch(e) {showToast(e.message,true);}
+      controls.forEach(b=>b.disabled=false);nativeBusy=false;qa(".native-autostart input").forEach(b=>b.disabled=false);updateNativeUpload();
+    }
+  }
+  function nativeAction(action,id,prefix) {
+    if(prefix && (prefix.length>63 || !(id==="media-player"?/^media_player\.[a-z0-9_]+$/:/^[A-Za-z0-9_-]{1,63}$/).test(prefix))) {showToast("Invalid module configuration",true);return;}
+    return nativeOperation(async()=>{
+      if(action==="restart") {await nativePost("stop",id);return (await nativePost("start",id,prefix)).message;}
+      return (await nativePost(action,id,prefix)).message;
+    });
+  }
+  $("nativeRecover").addEventListener("click",()=>{if(confirm("Clear recovery mode? Review automatic startup settings before rebooting.")) nativeOperation(async()=>(await nativePost("recover","")).message);});
+  $("nativeRefresh").addEventListener("click",()=>{if(!nativeBusy)refreshNativeModules().catch(e=>showToast(e.message,true));});
+  let nativeUploadLimit=512*1024,nativeSelectedFile=null,nativeSelectedId="",nativeUploadGeneration=0;
+  function updateNativeUpload(){
+    $("nativeInstall").disabled=nativeBusy||!nativeSelectedFile;
+    $("nativeSelected").classList.toggle("hidden",!nativeSelectedFile);
+    $("nativeBrowse").disabled=nativeBusy;$("nativeClear").disabled=nativeBusy;
+    if(nativeSelectedFile){
+      $("nativeFileName").textContent=nativeSelectedFile.name;
+      $("nativeFileInfo").textContent=fmtBytes(nativeSelectedFile.size)+(nativeSelectedId?" · Module: "+nativeSelectedId:" · Legacy ID required");
+      $("nativeInstall").textContent=nativeSelectedId?"Install or update "+nativeSelectedId:"Install module";
+    }else $("nativeInstall").textContent="Install module";
+  }
+  function clearNativeUpload(){
+    ++nativeUploadGeneration;nativeSelectedFile=null;nativeSelectedId="";$("nativeFile").value="";$("nativeId").value="";updateNativeUpload();
+  }
+  async function selectNativeFile(file){
+    if(nativeBusy||!file)return;
+    clearNativeUpload();const gen=nativeUploadGeneration;
+    if(!/\.elf$/i.test(file.name)||file.size<52||file.size>nativeUploadLimit){showToast("Select a valid ELF file up to "+fmtBytes(nativeUploadLimit),true);return;}
+    try{
+      const head=new Uint8Array(await file.slice(0,52).arrayBuffer());
+      const p4=["waveshare_7b","jc8012p4a1c"].includes(config?.board);
+      const machine=p4?243:94,archTag=p4?"P4LE":"S3LE";
+      if(head[0]!==127||head[1]!==69||head[2]!==76||head[3]!==70||head[4]!==1||head[5]!==1||head[16]!==3||head[17]!==0||head[18]!==machine||head[19]!==0)throw new Error("Not a compatible ELF for this device");
+      let id="";
+      if(file.size>=100){
+        const tail=new Uint8Array(await file.slice(-48).arrayBuffer());
+        const decode=bytes=>String.fromCharCode(...bytes);
+        if(decode(tail.slice(0,8))==="TACTMOD1"){
+          id=decode(tail.slice(8,40)).split("\0")[0];
+          if(!nativeIdValid(id)||id==="legacy"||tail[39]!==0||tail[40]!==1||tail[41]||tail[42]||tail[43]||decode(tail.slice(44))!==archTag)throw new Error("Unsupported module identity or architecture");
+        }
+      }
+      if(gen!==nativeUploadGeneration)return;
+      nativeSelectedId=id;nativeSelectedFile=file;$("nativeLegacy").open=!id;updateNativeUpload();
+    }catch(e){if(gen===nativeUploadGeneration)showToast(e.message,true);}
+  }
+  $("nativeBrowse").addEventListener("click",()=>{if(!nativeBusy)$("nativeFile").click();});
+  $("nativeFile").addEventListener("change",()=>selectNativeFile($("nativeFile").files[0]));
+  $("nativeClear").addEventListener("click",()=>{if(!nativeBusy)clearNativeUpload();});
+  const nativeDrop=$("nativeDrop");
+  for(const event of ["dragenter","dragover"])nativeDrop.addEventListener(event,e=>{e.preventDefault();if(!nativeBusy)nativeDrop.classList.add("drag");});
+  nativeDrop.addEventListener("dragleave",e=>{if(!nativeDrop.contains(e.relatedTarget))nativeDrop.classList.remove("drag");});
+  nativeDrop.addEventListener("drop",e=>{e.preventDefault();nativeDrop.classList.remove("drag");if(!nativeBusy){if(e.dataTransfer.files.length!==1){showToast("Choose one ELF file at a time",true);return;}selectNativeFile(e.dataTransfer.files[0]);}});
+  $("nativeInstall").addEventListener("click",()=>{
+    if(nativeBusy)return;
+    const id=nativeSelectedId?"":$("nativeId").value.trim(),file=nativeSelectedFile;
+    if(!file)return;
+    if(!nativeSelectedId&&(!nativeIdValid(id)||id==="legacy")){showToast("Enter the legacy module ID",true);return;}
+    nativeOperation(async()=>{
+      $("nativeMessage").textContent="Uploading module…";
+      const body=new FormData();body.append("file",file,file.name);
+      const result=await nativePost("upload",id,"",body);
+      clearNativeUpload();return result.message;
+    });
+  });
   let initial = "overview";
   try {
     initial = localStorage.getItem("sn_page") || "overview";
   } catch (e) {}
   if (initial === "logs") initial = "debug"; // migrate saved navigation from older firmware
-  if (!document.querySelector('[data-nav="' + initial + '"]')) initial = "overview";
+  if (!initial.startsWith("module-") && !document.querySelector('[data-nav="' + initial + '"]')) initial = "overview";
   initHelpTips();
   // The deck editor (deck.js) renders late and re-renders on every edit.
   let tipsQueued = false;
@@ -3038,6 +3785,9 @@
       if (!$("welcomeSetup").classList.contains("hidden")) initial = "overview";
       if (initial === "printer" && !printerAvailable) initial = "overview";
       if (["deck", "icons"].includes(initial) && !config?.deck) initial = "overview";
+      await detectNativeModules();
+      if(initial==="modules"&&!nativeAvailable) initial="overview";
+      if(initial.startsWith("module-")&&!nativeMenuPages.has(initial))initial="overview";
       await pollStatus(true);
       await showPage(initial, true);
     } finally { portalReady = true; }
@@ -3052,6 +3802,7 @@
     if (now - lastStatusPoll >= interval) { await pollStatus(); return; }
     if (awaitingOtaRestart || activePage() !== "overview") return;
     if ($("previewAuto").checked && now - lastPreview >= 5000) { await refreshPreview(); return; }
+    if(nativeAvailable && now-lastNativeConnections>=15000){await refreshNativeConnections();return;}
     if (printerAvailable && now - lastOverviewBambu >= 15000) await refreshOverviewBambuConnection();
   }
   setInterval(backgroundTick, 1000);

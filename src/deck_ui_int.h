@@ -20,6 +20,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <lvgl.h>
+#include "deck_text_font.h"
 #include <time.h>
 #include <algorithm>
 #include <esp_heap_caps.h>
@@ -45,6 +46,13 @@ struct Page {
   lv_obj_t* title;
   lv_obj_t* clock;
   lv_obj_t* wifi;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Created lazily only when a running voice provider disables an output/input.
+  lv_obj_t* voiceMicOff;
+  lv_obj_t* voiceSpeakerOff;
+  uint8_t voiceHeaderCount;
+  int voiceTitleWidth;
+#endif
   lv_obj_t* updateBadge;
   bool hasClockTile;  // a visible, placed clock tile replaces the header clock
   lv_obj_t* grid;
@@ -67,6 +75,11 @@ struct TileRt {
   lv_obj_t* pinShield = nullptr;
   lv_obj_t* name;
   lv_obj_t* sub;
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  lv_obj_t* moduleIcon=nullptr;
+  lv_obj_t* moduleSecondary=nullptr;
+  lv_obj_t* moduleProgress=nullptr;
+#endif
   lv_obj_t* icon;
   lv_obj_t* pngIcon;    // optional transparent PNG from microSD, on top of MDI fallback
   String pngSource;    // loaded filename, avoids decoding on every HA refresh
@@ -116,6 +129,7 @@ struct TileRt {
   lv_obj_t* colon;
   lv_obj_t* mins;
   bool colonLit;
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   // Inline thermostat: the same setpoint and HVAC services as the climate
   // detail popup, but shown directly on the page.
   lv_obj_t* climValue = nullptr;
@@ -133,6 +147,8 @@ struct TileRt {
   bool climPending = false, climSent = false;
   float climWant = NAN, climWantHigh = NAN;
   uint32_t climAt = 0;
+#endif
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
   // Home Assistant media remote: six independent clickable controls.
   lv_obj_t* haMediaButtons[6] = {};
   lv_obj_t* haMediaIcons[6] = {};
@@ -152,6 +168,7 @@ struct TileRt {
   bool haMediaCanSetVolume = false;
   uint8_t haMediaControlMask = 0x3f;
   String haMediaPausedApp;
+#endif
   // Original TouchDeck-inspired printer renderer: LVGL references for
   // hero badges/time/ETA, temperature targets and filament swatches.
   lv_obj_t* bambuParts[8] = {};
@@ -374,6 +391,9 @@ void deckToastShow(const char* text, uint32_t holdMs);
 void dailyBarSync();
 void closeModal();
 void refreshModal();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+void nativeDetailTick();
+#endif
 void openModal(int tileIdx);
 void openTimerCard();
 void countdownTick(bool canShow);
@@ -453,6 +473,7 @@ void applyBambu(TileRt& r);
 void bambuSync();
 #endif
 
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 // deck_ui_ha_media.cpp
 void makeHaMedia(TileRt& r, lv_obj_t* parent, size_t index);
 void fitHaMedia(TileRt& r, int cw, int ch);
@@ -463,13 +484,16 @@ void refreshHaMediaSheet(const TileRt& r, const HaEntity* entity);
 void resetHaMediaSheet();
 void tickHaMediaSheet();
 
+#endif
+void invalidateSwipeZones();
+#if !defined(TACTULA_NATIVE_EXPERIMENT) || !TACTULA_NATIVE_EXPERIMENT
 // deck_ui_climate.cpp
 void makeInlineClimate(TileRt& r, lv_obj_t* tile, size_t index);
 void fitInlineClimate(TileRt& r, int cw, int ch);
-void invalidateSwipeZones();
 void applyInlineClimate(TileRt& r, const HaEntity* entity);
 void inlineClimateTick();
 void inlineClimateFlush();
+#endif
 
 // deck_ui_tile.cpp
 String entityDomain(const String& entity);

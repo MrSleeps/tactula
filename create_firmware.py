@@ -37,19 +37,36 @@ BOARDS = {
         "with_bambu": "with_bambu",
     }},
     "jc8012p4a1c": {"opt_in": True, "factory": "firmware.factory.bin", "env": {
-        "with_bambu": "jc8012p4a1c_bambu",
+        "with_bambu": "jc8012p4a1c_tactula",
+    }},
+    "waveshare_7b": {"opt_in": True, "factory": "firmware.factory.bin", "env": {
+        "diagnostic": "waveshare_esp32p4_7b_test",
+        "dashboard_test": "waveshare_esp32p4_7b_tactula",
     }},
     "p4-7b": {"bootloader": 0x2000, "env": {
         "without_bambu": "ws_p4_7b_without_bambu",
         "with_bambu": "ws_p4_7b_with_bambu",
     }},
 }
-VARIANTS = ("without_bambu", "with_bambu")
+VARIANTS = ("without_bambu", "with_bambu", "module_experiment", "diagnostic", "dashboard_test")
+DEVELOPMENT_ONLY = {"module_experiment": ("jc3248w535", "jc3248w535_tactula"),
+                    "diagnostic": ("waveshare_7b", "waveshare_esp32p4_7b_test"),
+                    "dashboard_test": ("waveshare_7b", "waveshare_esp32p4_7b_tactula")}
 S3_RELEASE_TARGETS = (("jc3248w535", "without_bambu"), ("jc3248w535", "with_bambu"))
 RELEASE_TARGETS = (*S3_RELEASE_TARGETS, ("jc8012p4a1c", "with_bambu"))
+# V3 builds three environments; the historical S3 Bambu image is a
+# compatibility alias for installed V2 updaters, not another build.
+V3_RELEASE_BUILDS = (
+    ("jc3248w535", "without_bambu", "jc3248w535_tactula"),
+    ("jc3248w535", "with_bambu", "jc3248w535_tactula"),
+    ("jc8012p4a1c", "with_bambu", "jc8012p4a1c_tactula"),
+    ("waveshare_7b", "without_bambu", "waveshare_esp32p4_7b_tactula"),
+)
+V3_RELEASE_TARGETS = tuple((board, edition) for board, edition, _ in V3_RELEASE_BUILDS)
 ARTIFACT_HARDWARE = {"jc3248w535": "s3", "jc8012p4a1c": "p4"}
-ARTIFACT_EDITIONS = {"without_bambu": "standard", "with_bambu": "bambu"}
-P4_BUILD_INPUTS = {"scripts/p4_fix_jd9365.py", "scripts/p4_pin_hosted_wifi.py"}
+ARTIFACT_EDITIONS = {"without_bambu": "standard", "with_bambu": "bambu", "module_experiment": "module-experiment"}
+P4_BUILD_INPUTS = {"scripts/p4_fix_jd9365.py", "scripts/p4_pin_hosted_wifi.py",
+                   "scripts/ttf_bench_embed.py", "partitions_p4_16mb.csv", "partitions_waveshare_32mb.csv"}
 PARTITIONS_OFFSET = 0x8000
 FIRMWARE_OFFSET = 0x10000
 
@@ -59,7 +76,9 @@ FLASHER = ROOT / "docs" / "firmware" / "latest"
 
 def artifact_name(version, board, variant, kind, *, legacy=False):
     suffix = f"{board}-{variant}"
-    if not legacy and board in ARTIFACT_HARDWARE:
+    if not legacy and (board, variant) == ("waveshare_7b", "without_bambu"):
+        suffix = "p4-waveshare_7b-standard"
+    elif not legacy and board in ARTIFACT_HARDWARE:
         suffix = f"{ARTIFACT_HARDWARE[board]}-{board}-{ARTIFACT_EDITIONS[variant]}"
     return f"tactula-{version}-{suffix}-{kind}.bin"
 
@@ -146,6 +165,16 @@ def select_builds(requested_boards, requested_variants):
     config = (ROOT / "platformio.ini").read_text(encoding="utf-8")
     available = set(re.findall(r"(?m)^\[env:([^]]+)\]", config))
     boards = requested_boards or [name for name, board in BOARDS.items() if not board.get("opt_in")]
+    if requested_variants and any(v in DEVELOPMENT_ONLY for v in requested_variants):
+        if len(requested_variants) != 1:
+            sys.exit("error: experimental firmware requires a single explicit variant")
+        variant = requested_variants[0]
+        board, env = DEVELOPMENT_ONLY[variant]
+        if requested_boards != [board]:
+            sys.exit("error: experimental firmware requires its explicit board")
+        if env not in available:
+            sys.exit("error: missing experimental environment")
+        return [(board, variant, env)]
     selected = []
     for name in boards:
         environments = BOARDS[name]["env"]
@@ -156,6 +185,8 @@ def select_builds(requested_boards, requested_variants):
             print("Skipping unsupported board " + name + ": " + ", ".join(missing))
             continue
         variants = requested_variants or list(environments)
+        if any(variant in DEVELOPMENT_ONLY for variant in variants):
+            sys.exit("error: experimental firmware requires explicit board and variant")
         for variant in variants:
             if variant not in environments:
                 sys.exit(f"error: {name} does not support variant {variant}")
@@ -173,16 +204,32 @@ def main():
                     help="board to package, repeatable (default: all)")
     ap.add_argument("--variant", choices=VARIANTS, action="append",
                     help="variant to package, repeatable (default: both)")
+    ap.add_argument("--v3", action="store_true", help="Package the three V3 release boards")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("--build-root", type=Path,
+                    help="Read preserved per-environment binaries from this directory (--no-build only)")
     ap.add_argument("--flasher", action="store_true")
     args = ap.parse_args()
+    if args.build_root is not None and not args.no_build:
+        ap.error("--build-root requires --no-build")
+    build_root = args.build_root.resolve() if args.build_root is not None else ROOT / ".pio" / "build"
 
     version = args.version or read_version()
     if not version:
         sys.exit("error: FW_VERSION not found in include/config.h; pass a version")
     if not version.startswith("v"):
         version = "v" + version
-    selected = select_builds(args.board, args.variant)
+    if args.v3:
+        if args.board or args.variant or args.flasher or not re.fullmatch(r"v(?:[3-9]|[1-9][0-9]+)\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
+            sys.exit("error: --v3 requires a V3+ version and no board/variant/flasher override")
+        available = set(re.findall(r"(?m)^\[env:([^]]+)\]", (ROOT / "platformio.ini").read_text(encoding="utf-8")))
+        if not {env for _, _, env in V3_RELEASE_BUILDS} <= available:
+            sys.exit("error: missing V3 release environment")
+        selected = V3_RELEASE_BUILDS
+    else:
+        selected = select_builds(args.board, args.variant)
+    if args.flasher and any(variant in DEVELOPMENT_ONLY for _, variant, _ in selected):
+        sys.exit("error: experimental firmware cannot be published to the flasher")
     apply_build_version(version)
     if args.flasher and any(
         {variant for board, variant, _ in selected if board == name} != set(BOARDS[name]["env"])
@@ -194,12 +241,14 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     fulls = []
     images = []
+    built = set()
     for name, variant, env in selected:
         board = BOARDS[name]
         # One build at a time: parallel PlatformIO builds race on the shared cache.
-        if not args.no_build:
+        if not args.no_build and env not in built:
             build(env)
-        build_dir = ROOT / ".pio" / "build" / env
+            built.add(env)
+        build_dir = build_root / env
         full = out_dir / artifact_name(version, name, variant, "full")
         ota = out_dir / artifact_name(version, name, variant, "ota")
         if board.get("factory"):

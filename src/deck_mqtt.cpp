@@ -3,6 +3,7 @@
 #include "deck_panel.h"
 #include "deck_companion_crypto.h"
 #include "deck_updates.h"
+#include "agent.h"
 #include "debug_log.h"
 #include <esp_random.h>
 #include <esp_timer.h>
@@ -15,11 +16,13 @@
 #include <PubSubClient.h>
 #include <esp_mac.h>
 #include <esp_heap_caps.h>
+#include <algorithm>
+#include <utility>
 
 namespace {
-const char* const OBJECTS[] = {"screen", "page", "night", "touch", "message", "led", "rssi", "ip", "restart", "night_brightness", "firmware", "screen_brightness"};
-const char* const COMPONENTS[] = {"light", "select", "switch", "binary_sensor", "notify", "light", "sensor", "sensor", "button", "number", "update", "number"};
-const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED", "RSSI", "IP", "Restart", "Night Brightness", "Firmware", "Screen Brightness"};
+const char* const OBJECTS[] = {"screen", "page", "night", "touch", "message", "led", "rssi", "ip", "restart", "night_brightness", "firmware", "screen_brightness", "internal_speaker", "microphone", "continuous_conversation", "volume", "microphone_gain", "microphone_boost", "microphone_source"};
+const char* const COMPONENTS[] = {"light", "select", "switch", "binary_sensor", "notify", "light", "sensor", "sensor", "button", "number", "update", "number", "switch", "switch", "switch", "number", "select", "number", "select"};
+const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED", "RSSI", "IP", "Restart", "Night Brightness", "Firmware", "Screen Brightness", "Internal speaker", "Microphone", "Continuous conversation", "Volume", "Microphone gain", "Microphone boost", "Microphone source"};
 struct Command { MqttObject object; String payload; uint32_t generation; };
 MqttSettings s_settings, s_workerSettings;
 MqttSnapshot s_snapshot;
@@ -28,9 +31,11 @@ int s_displayWidth = 0, s_displayHeight = 0, s_displayRotation = 0;
 SemaphoreHandle_t s_lock = nullptr;
 TaskHandle_t s_task = nullptr;
 std::vector<Command> s_commands;
+String s_voiceReply;
+uint32_t s_voiceReplyAt=0,s_voiceReplyGeneration=0;
 uint32_t s_generation = 1, s_snapshotVersion = 0;
 String s_state = "off", s_error;
-String s_id;
+String s_id, s_deviceId;  // Immutable after mqttBegin; transport suffix remains s_id.
 bool s_started = false;
 uint32_t s_restartAt = 0;
 // Protected by s_lock except the UI's local presentation flag.
@@ -56,20 +61,54 @@ void status(const char* state, const String& error = "") {
   xSemaphoreTake(s_lock, portMAX_DELAY);
   s_state = state;
   s_error = error;
-  if (s_state != "connected") s_companionLastSeenUs = 0;
+  if (s_state != "connected") {s_companionLastSeenUs = 0;s_voiceReply="";}
   xSemaphoreGive(s_lock);
 }
 
+bool micObject(int i){return i>=MQ_MIC_PGA&&i<=MQ_MIC_SOURCE;}
+bool voiceObject(int i){return (i>=MQ_VOICE_SPEAKER&&i<=MQ_VOICE_CONTINUOUS)||micObject(i);}
+const char* const MIC_GAINS[]={"0","3","6","9","12","15","18","21","24","27","30","33","34.5","36","37.5"};
+const char* const MIC_SOURCES[]={"Combined","Mic 1","Mic 2"};
+// A passive speaker cannot be detected electrically by the S3 I2S driver;
+// its local audio enable setting is the owner's declaration. Waveshare has
+// a built-in speaker used by Voice Assist even if event sounds are disabled.
+bool localSpeakerAvailable(){
+#if defined(BOARD_IS_WAVESHARE_7B)
+  return true;
+#elif defined(BOARD_IS_JC8012P4A1C)
+  return false; // no supported local playback driver on this board
+#else
+  return audioSettings.enabled;
+#endif
+}
+bool objectAvailable(int i,const MqttSnapshot& snap){
+  return (i!=MQ_LED||snap.led)&&(!voiceObject(i)||snap.voice)&&(i!=MQ_VOLUME||snap.speaker);
+}
+// HA may serialise a whole number as a decimal (e.g. 25.0). Accept only
+// exact whole percentages, not partial strings, signs or fractional levels.
+bool parseVolume(const String& payload,uint8_t& volume){
+  if(!payload.length()||payload.length()>12)return false;
+  unsigned value=0;size_t pos=0;
+  while(pos<payload.length()&&payload[pos]>='0'&&payload[pos]<='9'){
+    value=value*10+(payload[pos++]-'0');if(value>100)return false;
+  }
+  if(!pos)return false;
+  if(pos<payload.length()){
+    if(payload[pos++]!='.'||pos==payload.length())return false;
+    while(pos<payload.length())if(payload[pos++]!='0')return false;
+  }
+  volume=static_cast<uint8_t>(value);return true;
+}
 bool commandObject(int i) { return i != MQ_TOUCH && i != MQ_RSSI && i != MQ_IP && i != MQ_FIRMWARE; }
 String configTopic(const MqttSettings& cfg, int i) {
-  return cfg.prefix + "/" + COMPONENTS[i] + "/touchdeck_" + s_id + "/" + OBJECTS[i] + "/config";
+  return cfg.prefix + "/" + COMPONENTS[i] + "/" + s_deviceId + "/" + OBJECTS[i] + "/config";
 }
 
 // Streaming input lets PubSubClient deliver even a long message with its small buffer.
 class MqttInput : public Stream {
  public:
   size_t length = 0;
-  uint8_t bounded[600] = {};
+  uint8_t bounded[2048] = {};
   void begin(const std::vector<String>& names) {
     pages = &names;
     matches = (1U << names.size()) - 1;
@@ -128,25 +167,29 @@ class MqttWriter {
 bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& snap, const String& base, const String& installTopic) {
   for (int i = 0; i < MQ_COUNT; i++) {
     const String topic = configTopic(cfg, i);
-    if (i == MQ_LED && !snap.led) {
+    if (!objectAvailable(i,snap)) {
       if (!mqtt.beginPublish(topic.c_str(), 0, true) || !mqtt.endPublish()) return false;
       continue;
     }
     JsonDocument doc(psramJson());
-    doc["unique_id"] = "touchdeck_" + s_id + "_" + OBJECTS[i];
+    doc["unique_id"] = s_deviceId + "_" + OBJECTS[i];
     doc["name"] = NAMES[i];
     doc["has_entity_name"] = true;
     doc["availability_topic"] = base + "/status";
     JsonObject device = doc["device"].to<JsonObject>();
-    device["identifiers"].to<JsonArray>().add("touchdeck_" + s_id);
+    device["identifiers"].to<JsonArray>().add(s_deviceId);
     // Device model/name are stable product branding; hostname is still used
     // for network reachability and the unique MQTT device ID differentiates decks.
     device["name"] = cfg.deviceName.length() ? cfg.deviceName : String(PRODUCT_NAME);
+    // Waveshare also defines the legacy shared P4 guard; check it first.
+#if defined(BOARD_IS_WAVESHARE_7B)
+    device["manufacturer"] = "Waveshare";
+    device["model"] = "tactula Waveshare ESP32-P4 7B";
+#elif defined(BOARD_IS_JC8012P4A1C)
     device["manufacturer"] = "Guition";
-    // Preserve discovery identifiers and topics to avoid duplicate HA entities.
-#if defined(BOARD_IS_JC8012P4A1C)
     device["model"] = "tactula JC8012P4A1C";
 #else
+    device["manufacturer"] = "Guition";
     device["model"] = "tactula JC3248W535";
 #endif
     device["sw_version"] = FW_VERSION;
@@ -160,6 +203,14 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
     } else if (i == MQ_PAGE) {
       JsonArray options = doc["options"].to<JsonArray>();
       for (const String& name : snap.pages) options.add(name);
+    } else if (i == MQ_VOLUME) {
+      doc["min"] = 0;
+      doc["max"] = 100;
+      doc["step"] = 1;
+      doc["mode"] = "slider";
+      doc["unit_of_measurement"] = "%";
+      doc["icon"] = "mdi:volume-high";
+      doc["retain"] = false;
     } else if (i == MQ_NIGHT_BRIGHTNESS || i == MQ_SCREEN_BRIGHTNESS) {
       // Stored daytime and night levels are independent of screen power.
       doc["min"] = i == MQ_SCREEN_BRIGHTNESS ? 1 : 0;
@@ -168,6 +219,14 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
       doc["mode"] = "slider";
       doc["unit_of_measurement"] = "%";
       doc["icon"] = "mdi:brightness-percent";
+    } else if (micObject(i)) {
+      doc["entity_category"]="config";doc["retain"]=false;doc["icon"]="mdi:microphone";
+      if(i==MQ_MIC_BOOST){doc["min"]=0;doc["max"]=24;doc["step"]=1;doc["mode"]="slider";doc["unit_of_measurement"]="dB";}
+      else {auto options=doc["options"].to<JsonArray>();if(i==MQ_MIC_PGA){for(auto gain:MIC_GAINS)options.add(gain);}else{for(auto source:MIC_SOURCES)options.add(source);}}
+    } else if (voiceObject(i)) {
+      doc["icon"] = i==MQ_VOICE_SPEAKER?"mdi:speaker":i==MQ_VOICE_MIC?"mdi:microphone":"mdi:message-processing-outline";
+      doc["retain"] = false;
+      doc["entity_category"] = "config";
     } else if (i == MQ_TOUCH) {
       doc["device_class"] = "occupancy";
     } else if (i == MQ_RSSI) {
@@ -200,7 +259,7 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
 }
 
 bool sameDiscovery(const MqttSnapshot& a, const MqttSnapshot& b) {
-  return a.pages == b.pages && a.led == b.led && a.hostname == b.hostname && a.ip == b.ip &&
+  return a.pages == b.pages && a.led == b.led && a.voice == b.voice && a.speaker == b.speaker && a.hostname == b.hostname && a.ip == b.ip &&
       a.haInstall == b.haInstall && a.updateVersion == b.updateVersion;
 }
 
@@ -219,8 +278,8 @@ void task(void*) {
   uint32_t sentRssi = 0;
   uint32_t generation = 0, version = 0, retryAt = 0, backoff = 5000;
   bool replay = true, configs = true, wasConnected = false;
-  const String base = "touchdeck/" + s_id;
-  const String clientId = "touchdeck-" + s_id;
+  const String base = "tactula/" + s_id;
+  const String clientId = "tactula-" + s_id;
   const String availability = base + "/status";
   String installTopic;
   const String companionRequest = base + "/companion/pair/request";
@@ -232,7 +291,7 @@ void task(void*) {
     const String incoming(topic);
     length = input.length;
     if (incoming == companionRequest) {
-      if (!length || length > sizeof(input.bounded)) return;
+      if (!length || length > 600) return;
       JsonDocument doc(psramJson());
       if (deserializeJson(doc, input.bounded, length) || !doc.is<JsonObject>()) return;
       if (!doc["version"].is<int>() || !doc["mode"].is<const char*>() ||
@@ -335,7 +394,7 @@ void task(void*) {
         next.generation = generation;
         next.secure = secure;
         if (secure && !companionCrypto::exchange(String(doc["public"].as<const char*>()),
-            "touchdeck_" + s_id,id,next.publicKey,next.key,next.code)) return;
+            s_deviceId,id,next.publicKey,next.key,next.code)) return;
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (s_workerSettings.enabled && generation == s_generation && !s_pair.id.length())
           s_pair = next;
@@ -353,6 +412,13 @@ void task(void*) {
       if (length == 6 && memcmp(payload, "online", 6) == 0) replay = configs = true;
       return;
     }
+    if(incoming==base+"/voice/speak"){
+      if(!snap.voice||!length||length>sizeof(input.bounded)||memchr(input.bounded,0,length))return;
+      String body;if(!body.concat((const char*)input.bounded,length))return;
+      xSemaphoreTake(s_lock,portMAX_DELAY);
+      if(s_workerSettings.enabled&&generation==s_generation&&s_commands.size()<8)s_commands.push_back({MQ_VOICE_SPEAK,body,generation});
+      xSemaphoreGive(s_lock);return;
+    }
     if (incoming == installTopic) {
       if (!snap.haInstall || length > 64) return;
       String text;
@@ -366,6 +432,7 @@ void task(void*) {
     }
     for (int i = 0; i < MQ_COUNT; i++) {
       if (!commandObject(i) || incoming != base + "/" + OBJECTS[i] + "/set") continue;
+      if((voiceObject(i)||i==MQ_VOLUME)&&!objectAvailable(i,snap))return;
       String text;
       if (i == MQ_PAGE) {
         const int page = input.page();
@@ -374,7 +441,7 @@ void task(void*) {
       } else {
         if (i != MQ_MESSAGE && length > 256) return;
         // Keep complete structured messages; never parse a truncated JSON object.
-        if (i == MQ_MESSAGE && length > sizeof(input.bounded)) {
+        if (i == MQ_MESSAGE && length > 600) {
           debugSerial.println("Notification: MQTT payload too long"); return;
         }
         text.concat((const char*)input.bounded, length);
@@ -450,9 +517,16 @@ void task(void*) {
       heartbeatNonce = heartbeatProof = "";
       if (ok) ok = mqtt.subscribe(installTopic.c_str());
       if (ok) ok = mqtt.subscribe(companionRequest.c_str());
+      if (ok) ok = mqtt.subscribe((base+"/voice/speak").c_str());
       if (ok) ok = mqtt.subscribe((cfg.prefix + "/status").c_str());
       for (int i = 0; i < MQ_COUNT && ok; i++)
         if (commandObject(i)) ok = mqtt.subscribe((base + "/" + OBJECTS[i] + "/set").c_str());
+      // Remove the old retained discovery records for this physical device before
+      // advertising its renamed identity. Repeat on reconnect for safe retries.
+      for (int i = 0; i < MQ_COUNT && ok; ++i) {
+        const String legacyTopic = cfg.prefix + "/" + COMPONENTS[i] + "/touchdeck_" + s_id + "/" + OBJECTS[i] + "/config";
+        ok = mqtt.beginPublish(legacyTopic.c_str(), 0, true) && mqtt.endPublish();
+      }
       if (ok) ok = mqtt.publish(availability.c_str(), "online", true);
       if (!ok) {
         status("error", bufferReady ? String("MQTT connection failed (") + mqtt.state() + ")" : String("MQTT buffer allocation failed"));
@@ -468,13 +542,28 @@ void task(void*) {
     }
     input.begin(snap.pages);
     if (!mqtt.loop()) continue;
+    // Replies are events, not state: take once, never replay or retain.
+    String voiceReply;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    if(s_voiceReply.length()){
+      if(snap.voice&&s_voiceReplyGeneration==generation&&millis()-s_voiceReplyAt<2000)voiceReply=std::move(s_voiceReply);
+      s_voiceReply="";
+    }
+    xSemaphoreGive(s_lock);
+    if(voiceReply.length()){
+      const String topic=base+"/voice/reply";
+      if(!mqtt.beginPublish(topic.c_str(),voiceReply.length(),false)||
+         mqtt.write((const uint8_t*)voiceReply.c_str(),voiceReply.length())!=voiceReply.length()||!mqtt.endPublish()){
+        socket.stop();status("error","Voice reply publish failed");continue;
+      }
+    }
     if (pendingProbe.length()) {
       JsonDocument response(psramJson());
       response["version"] = 1;
       response["request_id"] = pendingProbe;
       response["mode"] = "probe";
       response["status"] = "received";
-      response["device_id"] = "touchdeck_" + s_id;
+      response["device_id"] = s_deviceId;
       String body;
       if (!response.overflowed()) serializeJson(response, body);
       if (body.length() && mqtt.publish(companionResponse.c_str(), body.c_str(), false))
@@ -487,7 +576,7 @@ void task(void*) {
       response["request_id"] = heartbeatNonce;
       response["mode"] = "heartbeat";
       response["status"] = "online";
-      response["device_id"] = "touchdeck_" + s_id;
+      response["device_id"] = s_deviceId;
       response["proof"] = heartbeatProof;
       if (heartbeatWidth > 0 && heartbeatHeight > 0 && displayProof.length() == 64) {
         JsonObject display = response["display"].to<JsonObject>();
@@ -531,7 +620,7 @@ void task(void*) {
         response["request_id"] = decision.id;
         response["mode"] = decision.secure ? "pair" : "confirm";
         response["status"] = state;
-        response["device_id"] = "touchdeck_" + s_id;
+        response["device_id"] = s_deviceId;
         if (hello) response["public"] = decision.publicKey;
         else if (decision.secure) response["proof"] = companionCrypto::proof(decision.key,
             state == "accepted" ? "accept" : state.c_str());
@@ -552,7 +641,7 @@ void task(void*) {
     bool ok = !configs || discovery(mqtt, cfg, snap, base, installTopic);
     if (ok) configs = false;
     for (int i = 0; i < MQ_COUNT && ok; i++) {
-      if (i == MQ_MESSAGE || i == MQ_RESTART || (i == MQ_LED && !snap.led)) continue;
+      if (i == MQ_MESSAGE || i == MQ_RESTART || !objectAvailable(i,snap)) continue;
       if (replay || snap.state[i] != sent[i] || (i == MQ_RSSI && snap.rssiSeq != sentRssi)) {
         const String topic = base + "/" + OBJECTS[i] + "/state";
         const String& value = snap.state[i];
@@ -643,6 +732,7 @@ void mqttBegin() {
   char id[7];
   snprintf(id, sizeof(id), "%02x%02x%02x", mac[3], mac[4], mac[5]);
   s_id = id;
+  s_deviceId = "tactula_" + s_id;
   // Load only the Companion-specific record; never expose the key in JSON.
   if (prefs.begin("tactula_comp", true)) {
     const String stored = prefs.getString("pair", "");
@@ -680,7 +770,7 @@ bool mqttSaveSettings(const MqttSettings& settings) {
     s_workerSettings = next;
     s_generation++;
     s_companionLastSeenUs = 0;
-    s_commands.clear();
+    s_commands.clear();s_voiceReply="";
     s_pair = PairRequest();
     s_revokeKey = "";
     s_state = next.enabled ? "connecting" : "off";
@@ -700,11 +790,23 @@ void mqttConfigJson(JsonObject out, bool includeHasPass) {
   if (includeHasPass) out["has_pass"] = s_settings.pass.length() > 0;
 }
 
+// Initialized once by mqttBegin; stable for the lifetime of this boot.
+const char* mqttDeviceIdentifier() { return s_deviceId.c_str(); }
+bool mqttQueueVoiceReply(const char* text,size_t length){
+  if(!s_lock||!text||!length||length>4095||memchr(text,0,length))return false;
+  String body;if(!body.concat(text,length))return false;
+  xSemaphoreTake(s_lock,portMAX_DELAY);
+  const bool ok=s_workerSettings.enabled&&s_state=="connected"&&!s_voiceReply.length();
+  if(ok){s_voiceReply=std::move(body);s_voiceReplyAt=millis();s_voiceReplyGeneration=s_generation;}
+  xSemaphoreGive(s_lock);return ok;
+}
+
 void mqttStatusJson(JsonObject out) {
   if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
   out["state"] = !s_settings.enabled ? String("off") : !s_lock ? String("error") : s_state;
   out["error"] = s_lock ? s_error : String("MQTT mutex allocation failed");
   out["broker"] = s_settings.host + ":" + s_settings.port;
+  out["device_identifier"] = s_deviceId;
   const bool paired = s_companionKey.length() == 64;
   out["companion_paired"] = paired;
   const bool seen = s_companionLastSeenUs > 0;
@@ -790,11 +892,14 @@ void mqttTick() {
     }
   }
   if (!s_settings.enabled) return;
-  for (int i = 0; i < 8 && mqttUiReady(); i++) {
+  for (int i = 0; i < 8; i++) {
     Command cmd;
+    const bool uiReady=mqttUiReady();
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const bool have = !s_commands.empty();
-    if (have) { cmd = s_commands.front(); s_commands.erase(s_commands.begin()); }
+    // Voice privacy and volume controls do not depend on LVGL ownership.
+    auto it=uiReady?s_commands.begin():std::find_if(s_commands.begin(),s_commands.end(),[](const Command& c){return voiceObject(c.object)||c.object==MQ_VOLUME||c.object==MQ_VOICE_SPEAK;});
+    const bool have=it!=s_commands.end();
+    if(have){cmd=*it;s_commands.erase(it);}
     xSemaphoreGive(s_lock);
     if (!have) break;
     if (cmd.generation != s_generation) continue;
@@ -803,6 +908,28 @@ void mqttTick() {
     } else if (cmd.object == MQ_FIRMWARE) {
       if (!firmwareUpdate::requestInstallFromHa(cmd.payload.c_str()))
         debugSerial.println("OTA: ignored unavailable or unauthorised MQTT install request");
+    } else if(cmd.object==MQ_VOICE_SPEAK){
+      JsonDocument doc(psramJson());const time_t now=time(nullptr);
+      if(deserializeJson(doc,cmd.payload)||!doc.is<JsonObject>()||!doc["text"].is<const char*>()||!doc["sent_at"].is<uint32_t>()||now<1700000000)continue;
+      const int64_t age=int64_t(now)-int64_t(doc["sent_at"].as<uint32_t>());
+      if(age < -5 || age >= 60)continue;
+      String text=doc["text"].as<const char*>();text.trim();
+      if(!agentQueueAnnouncement(text,uint32_t(60-(age>0?age:0))*1000))debugSerial.println("Voice MQTT: announcement unavailable or queue full");
+    } else if(cmd.object==MQ_VOLUME){
+      uint8_t volume=0;
+      if(localSpeakerAvailable()&&parseVolume(cmd.payload,volume)&&!saveAudioVolume(volume))
+        debugSerial.println("Audio MQTT: volume could not be saved");
+    } else if(micObject(cmd.object)){
+      uint8_t pga,boost,source;agentMicSettings(pga,boost,source);bool valid=false;
+      if(cmd.object==MQ_MIC_BOOST){valid=parseVolume(cmd.payload,boost)&&boost<=24;}
+      else if(cmd.object==MQ_MIC_PGA){for(uint8_t i=0;i<15;++i)if(cmd.payload==MIC_GAINS[i]){pga=i;valid=true;break;}}
+      else{for(uint8_t i=0;i<3;++i)if(cmd.payload==MIC_SOURCES[i]){source=i;valid=true;break;}}
+      String error;if(valid&&!agentSetMicSettings(pga,boost,source,error))debugSerial.printf("Voice MQTT: %s\n",error.c_str());
+    } else if(voiceObject(cmd.object)){
+      if(cmd.payload!="ON"&&cmd.payload!="OFF")continue;
+      String error;
+      const auto control=cmd.object==MQ_VOICE_SPEAKER?VOICE_INTERNAL_SPEAKER:cmd.object==MQ_VOICE_MIC?VOICE_MICROPHONE:VOICE_CONTINUOUS;
+      if(!agentVoiceSetControl(control,cmd.payload=="ON",error))debugSerial.printf("Voice MQTT: %s\n",error.c_str());
     } else mqttUiCommand(cmd.object, cmd.payload);
   }
   static uint32_t last = 0, lastRssi = 0, rssiSeq = 0;
@@ -812,6 +939,16 @@ void mqttTick() {
   last = now;
   MqttSnapshot snap;
   mqttUiSnapshot(snap);
+  snap.speaker=localSpeakerAvailable();
+  if(snap.speaker)snap.state[MQ_VOLUME]=String(audioSettings.volume);
+  snap.voice=agentVoiceControlsSupported();
+  if(snap.voice){
+    snap.state[MQ_VOICE_SPEAKER]=agentVoiceControlState(VOICE_INTERNAL_SPEAKER)?"ON":"OFF";
+    snap.state[MQ_VOICE_MIC]=agentVoiceControlState(VOICE_MICROPHONE)?"ON":"OFF";
+    snap.state[MQ_VOICE_CONTINUOUS]=agentVoiceControlState(VOICE_CONTINUOUS)?"ON":"OFF";
+    uint8_t pga,boost,source;agentMicSettings(pga,boost,source);
+    snap.state[MQ_MIC_PGA]=MIC_GAINS[pga];snap.state[MQ_MIC_BOOST]=String(boost);snap.state[MQ_MIC_SOURCE]=MIC_SOURCES[source];
+  }
   const int displayWidth = deck::logicalW(), displayHeight = deck::logicalH(), displayRotation = deck::panelRotation();
   snap.hostname = netSettings.hostname;
   snap.ip = WiFi.localIP().toString();
@@ -876,7 +1013,7 @@ bool mqttCompanionGallery(String& host, String& device, String& key) {
   xSemaphoreTake(s_lock, portMAX_DELAY);
   const bool ready = s_companionKey.length() == 64 && s_galleryHost.length() &&
       time(nullptr) - s_galleryStamp < 600;
-  if (ready) { host = s_galleryHost; device = "touchdeck_" + s_id; key = s_companionKey; }
+  if (ready) { host = s_galleryHost; device = s_deviceId; key = s_companionKey; }
   xSemaphoreGive(s_lock);
   return ready;
 }

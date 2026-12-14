@@ -46,6 +46,9 @@
 #include "deck_sys.h"
 #include "psram_json.h"
 #include "crash_log.h"
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B) && defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_extension_verify.h"
+#endif
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <nvs.h>
@@ -2023,6 +2026,9 @@ static bool legacyPrinterRetired() {
 #endif
 }
 static bool nvsCleanupAllowed(const String& name) {
+  // The Guition touch driver loads its controller firmware from jc8012.
+  // Never erase this namespace, including when NVS is almost full.
+  if (name == "jc8012" || name == "p4dma") return false;
   return (name == "bedroomdeck" && legacySettingsMigrated()) ||
          (name == "officebambu" && legacyPrinterRetired());
 }
@@ -2035,9 +2041,13 @@ static void handleNvsStatus() {
   JsonDocument doc;
   doc["used"] = stats.used_entries;
   doc["free"] = stats.free_entries;
+  doc["available"] = stats.available_entries;
+  doc["reserved"] = stats.free_entries >= stats.available_entries ?
+      stats.free_entries - stats.available_entries : 0;
   doc["total"] = stats.total_entries;
   doc["namespaceCount"] = stats.namespace_count;
   doc["migrationComplete"] = legacySettingsMigrated();
+  doc["portableSettings"] = portableSettingsStatus();
   JsonObject spaces = doc["namespaces"].to<JsonObject>();
   nvs_iterator_t it = nullptr;
   esp_err_t err = nvs_entry_find("nvs", nullptr, NVS_TYPE_ANY, &it);
@@ -2069,6 +2079,110 @@ static void handleNvsStatus() {
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", output);
 }
+// Read-only key metadata. Bound each response; don't read or return values.
+static void handleNvsKeys() {
+  const String name = server.arg("namespace");
+  const String rawOffset = server.arg("offset");
+  if (!name.length() || name.length() > 15 || rawOffset.length() > 4) {
+    sendJsonMessage(400, false, "Invalid namespace or page.");
+    return;
+  }
+  for (size_t i = 0; i < rawOffset.length(); ++i) {
+    if (rawOffset[i] < '0' || rawOffset[i] > '9') {
+      sendJsonMessage(400, false, "Invalid page."); return;
+    }
+  }
+  const unsigned offset = rawOffset.toInt();
+  constexpr unsigned limit = 24;
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(name.c_str(), NVS_READONLY, &handle);
+  if (err != ESP_OK) {
+    sendJsonMessage(err == ESP_ERR_NVS_NOT_FOUND ? 404 : 500, false, "Namespace unavailable.");
+    return;
+  }
+  JsonDocument doc;
+  doc["namespace"] = name;
+  doc["offset"] = offset;
+  doc["limit"] = limit;
+  JsonArray keys = doc["keys"].to<JsonArray>();
+  unsigned index = 0;
+  nvs_iterator_t it = nullptr;
+  err = nvs_entry_find("nvs", name.c_str(), NVS_TYPE_ANY, &it);
+  while (err == ESP_OK && index < offset + limit) {
+    nvs_entry_info_t info{};
+    if (nvs_entry_info(it, &info) != ESP_OK) { err = ESP_FAIL; break; }
+    if (index++ >= offset) {
+      const char* type = "unknown";
+      size_t bytes = 0;
+      bool known = true;
+      switch (info.type) {
+        case NVS_TYPE_U8: type = "u8"; bytes = 1; break;
+        case NVS_TYPE_I8: type = "i8"; bytes = 1; break;
+        case NVS_TYPE_U16: type = "u16"; bytes = 2; break;
+        case NVS_TYPE_I16: type = "i16"; bytes = 2; break;
+        case NVS_TYPE_U32: type = "u32"; bytes = 4; break;
+        case NVS_TYPE_I32: type = "i32"; bytes = 4; break;
+        case NVS_TYPE_U64: type = "u64"; bytes = 8; break;
+        case NVS_TYPE_I64: type = "i64"; bytes = 8; break;
+        // Only query lengths; never allocate/read the stored data.
+        // String length includes its terminating NUL.
+        case NVS_TYPE_STR: type = "string";
+          known = nvs_get_str(handle, info.key, nullptr, &bytes) == ESP_OK; break;
+        case NVS_TYPE_BLOB: type = "blob";
+          known = nvs_get_blob(handle, info.key, nullptr, &bytes) == ESP_OK; break;
+        default: known = false; break;
+      }
+      JsonObject key = keys.add<JsonObject>();
+      key["key"] = info.key;
+      key["type"] = type;
+      if (known) key["bytes"] = bytes;
+      key["protected"] = true; // No individual-key deletion API.
+      if (name == "jc8012" && strcmp(info.key, "gsl3680fw") == 0)
+        key["purpose"] = "Touchscreen controller firmware - required for touch";
+    }
+    err = nvs_entry_next(&it);
+  }
+  doc["more"] = err == ESP_OK;
+  nvs_release_iterator(it);
+  nvs_close(handle);
+  if ((err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) || doc.overflowed()) {
+    sendJsonMessage(500, false, "Could not inspect namespace.");
+    return;
+  }
+  String output;
+  serializeJson(doc, output);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", output);
+}
+
+static void handleNvsPortableMigration() {
+  const String action = server.arg("action");
+  if (server.header("X-Tactula-Cleanup") != "1" ||
+      (action != "prepare" && action != "restore") || server.arg("confirmation") != action) {
+    sendJsonMessage(400, false, "Migration confirmation is missing."); return;
+  }
+  const auto update = firmwareUpdate::snapshot();
+  esp_ota_img_states_t state;
+  if (otaInProgress || restartAt || update.downloading || update.staged || update.remoteInstalling ||
+      (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+       (state == ESP_OTA_IMG_NEW || state == ESP_OTA_IMG_PENDING_VERIFY ||
+        state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED))
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+      || deck::extensionBusy() || deck::extensionTransitioning()
+#endif
+      ) {
+    sendJsonMessage(409, false, "Finish firmware/extension verification first."); return;
+  }
+  String error;
+  const bool prepare = action == "prepare";
+  const bool ok = prepare ? preparePortableSettings(error) : restorePortableSettings(error);
+  if (!ok) { sendJsonMessage(500, false, error.c_str()); return; }
+  sendJsonMessage(200, true, prepare ?
+    "Settings file verified. Restarting; cleanup will run automatically after a healthy boot." :
+    "All migrated values restored to NVS and verified. Automatic migration paused. Restarting.", true);
+  scheduleRestart(1500);
+}
+
 static void handleNvsCleanup() {
   const String name = server.arg("namespace");
   // A custom header prevents a cross-origin HTML form from invoking cleanup
@@ -2107,7 +2221,7 @@ static void handleNvsCleanup() {
     sendJsonMessage(500, false, "Cleanup failed; check debug logs.");
     return;
   }
-  sendJsonMessage(200, true, "Retired settings cleared. Retry saving authentication.");
+  sendJsonMessage(200, true, "Retired settings cleared. Refresh storage before retrying the failed operation.");
 }
 
 
@@ -2302,6 +2416,21 @@ static void handleApiStatus() {
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
   doc["native_menu_revision"]=deck::nativeMenuRevision();
   doc["native_autostart_recovery"]=deck::nativeAutostartRecovery();
+#endif
+#if defined(BOARD_IS_JC8012P4A1C)
+  doc["p4_dma_mode"] = p4Board::dmaBootStatus();
+  doc["p4_dma_live"] = p4Board::liveReloadActive();
+#if !defined(BOARD_IS_WAVESHARE_7B) && defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  doc["extension_sha_software"] = deck::extensionSoftwareSha();
+#endif
+#endif
+#if defined(BOARD_IS_WAVESHARE_7B)
+  doc["waveshare_dma_live"] = p4Board::liveReloadActive();
+  doc["waveshare_underrun_probe"] = p4Board::waveshareUnderrunProbe();
+  doc["waveshare_observed_underruns"] = p4Board::scanoutUnderruns();
+  doc["waveshare_handoff_timeouts"] = p4Board::waveshareHandoffTimeouts();
+  doc["waveshare_reload_slow_bands"] = p4Board::waveshareReloadSlowBands();
+  doc["waveshare_reload_copy_failures"] = p4Board::waveshareReloadCopyFailures();
 #endif
   doc["ap_mode"] = isAPMode();
   String out;
@@ -4540,7 +4669,9 @@ void initWebServer() {
   authOn("/api/config/export", HTTP_GET, handleConfigExport);
   authOn("/api/config/import", HTTP_POST, handleConfigImport);
   authOn("/api/nvs", HTTP_GET, handleNvsStatus);
+  authOn("/api/nvs/keys", HTTP_GET, handleNvsKeys);
   authOn("/api/nvs/cleanup", HTTP_POST, handleNvsCleanup);
+  authOn("/api/nvs/migrate", HTTP_POST, handleNvsPortableMigration);
   authOn("/api/factory-reset", HTTP_POST, handleFactoryReset);
   authOn("/api/status", HTTP_GET, handleApiStatus);
   authOn("/screen_live.bmp", HTTP_GET, handleLiveScreenshot);
@@ -4679,11 +4810,64 @@ void initWebServer() {
     sendJsonMessage(200, true, "Display test stop requested; live reload disabled for future boots");
   });
   authOn("/api/deck/dma-enable-boot", HTTP_POST, []() {
-    const bool ok = p4Board::setDmaBootEnabled(true);
-    sendJsonMessage(ok ? 200 : 500, ok, ok ?
-                    "Automatic live DMA enabled for next boot; reboot normally" :
-                    "Could not save DMA boot mode");
+    bool enable = true;
+#if defined(BOARD_IS_WAVESHARE_7B)
+    const String requested = server.arg("enabled");
+    if(requested.length() && requested!="0" && requested!="1"){
+      sendJsonMessage(400,false,"Invalid display driver mode");
+      return;
+    }
+    enable = requested!="0";
+    if(enable && p4Board::liveReloadActive()){
+      sendJsonMessage(409,false,"Live DMA is already active.");
+      return;
+    }
+#endif
+    const bool restart = server.arg("restart") == "1";
+    const auto update = firmwareUpdate::snapshot();
+    esp_ota_img_states_t state;
+    if (otaInProgress || restartAt || update.downloading || update.staged || update.remoteInstalling ||
+        (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+         (state == ESP_OTA_IMG_NEW || state == ESP_OTA_IMG_PENDING_VERIFY))
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+        || deck::extensionBusy() || deck::extensionTransitioning()
+#endif
+        ) {
+      sendJsonMessage(409, false, "Finish firmware or extension updates before restoring live DMA.");
+      return;
+    }
+    if (!p4Board::setDmaBootEnabled(enable)) {
+      sendJsonMessage(500, false, "Could not save DMA boot mode");
+      return;
+    }
+    sendJsonMessage(200, true, enable ?
+                    (restart ? "Live DMA enabled. Restarting..." : "Automatic live DMA enabled for next boot; reboot normally") :
+                    (restart ? "Original display driver selected. Restarting..." : "Original display driver selected for next boot"), restart);
+    if (restart) scheduleRestart(1500);
   });
+#if !defined(BOARD_IS_WAVESHARE_7B) && defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  authOn("/api/deck/extension-trace", HTTP_GET, [](){
+    JsonDocument doc;
+    doc["software"] = deck::extensionSoftwareSha();
+    doc["last_crash"] = lastCrash();
+    doc["trace"] = lastExtensionCrashTrace();
+    String output;serializeJson(doc,output);
+    server.sendHeader("Cache-Control","no-store");
+    server.send(200,"application/json",output);
+  });
+  authOn("/api/deck/extension-trace", HTTP_POST, [](){
+    const String mode=server.arg("mode");
+    if(server.header("X-Tactula-Cleanup")!="1"||(mode!="software"&&mode!="hardware")){
+      sendJsonMessage(400,false,"Invalid SHA diagnostic request");return;
+    }
+    if(otaInProgress||restartAt||deck::extensionBusy()||deck::extensionTransitioning()){
+      sendJsonMessage(409,false,"Wait for extension or firmware work to finish");return;
+    }
+    deck::extensionSetSoftwareSha(mode=="software");
+    extensionCrashTrace("SHA mode selected",mode.c_str());
+    sendJsonMessage(200,true,"Extension SHA mode changed for this boot only");
+  });
+#endif
   authOn("/api/deck/dma-reload", HTTP_POST, handleDeckDmaReload);
   authOn("/api/deck/dma-reload", HTTP_GET, []() {
     sendJsonMessage(200, true, "DMA auto-reload diagnostic endpoint v1");
@@ -4729,12 +4913,23 @@ void handleWebServer() {
   static uint32_t lastSoundPoll = 0;
   if (millis()-lastSoundPoll >= 1000) { lastSoundPoll = millis(); soundCataloguePoll(); }
   {
+#if defined(BOARD_IS_WAVESHARE_7B)
+    static uint32_t lastHttpPoll = 0;
+    const uint32_t now = millis();
+    // Keep extension/cleanup/restart handling on every loop. Limit only
+    // HTTP dispatch frequency; OTA upload handling stays unthrottled.
+    if (otaInProgress || uint32_t(now - lastHttpPoll) >= 5U) {
+      lastHttpPoll = now;
+#endif
     p4Trace::HttpScope trace(p4Trace::HttpPhase::Client);
     const uint32_t started = millis();
     server.handleClient();
     const uint32_t elapsed = millis() - started;
     if (debugLogActive() && elapsed >= 250)
       debugSerial.printf("Web: handleClient took %lu ms\n", (unsigned long)elapsed);
+#if defined(BOARD_IS_WAVESHARE_7B)
+    }
+#endif
   }
   p4Trace::HttpScope cleanup(p4Trace::HttpPhase::Cleanup);
   // Parsing can fail after a file ends without calling the finish handler.

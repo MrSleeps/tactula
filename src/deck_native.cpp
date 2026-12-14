@@ -1,5 +1,6 @@
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 #include "deck_native.h"
+#include "crash_log.h"
 #include "deck_date_format.h"
 #include "tactula_settings.h"
 #include "deck_extensions.h"
@@ -1827,7 +1828,9 @@ bool nativeStart(String& error,const String& prefix,const String& requested) {
   #if !defined(BOARD_IS_WAVESHARE_7B)
   if(key=="voice-assist"){error="Voice Assist requires Waveshare 7B";return false;}
 #endif
+  extensionCrashTrace("module start request",key.c_str());
   if(!extensionMayStart(key,error))return false;
+  extensionCrashTrace("module permitted",key.c_str());
   if(find(key)) {error="Native module already running";return false;}
   if(!validModuleConfig(key,prefix)) {error="Invalid entity prefix";return false;}
   size_t index=0; while(index<MAX_MODULES && slots[index]) ++index;
@@ -1856,12 +1859,16 @@ bool nativeStart(String& error,const String& prefix,const String& requested) {
   if(esp_elf_init(&m->elf)!=0) {heap_caps_free(buf);nativeHaDestroy(m->ha);delete m;error="ELF init failed";return false;}
   nativeRuntimeSelect(&m->runtime);
   nativeHeapCheckpoint("before relocation",key);
+  extensionCrashTrace("ELF relocate begin",key.c_str());
   int ret=esp_elf_relocate(&m->elf,buf,n);
+  extensionCrashTrace(ret?"ELF relocate failed":"ELF relocate OK",key.c_str());
   nativeHeapCheckpoint("after relocation",key);
   heap_caps_free(buf);
   nativeRuntimeSelect(nullptr);
   if(ret) {error=String("ELF relocation failed: ")+ret+" "+m->runtime.missing;unload(m);return false;}
+  extensionCrashTrace("module callback begin",key.c_str());
   ret=m->invoke(TACTULA_NATIVE_START);
+  extensionCrashTrace(ret?"module callback failed":"module callback OK",key.c_str());
   nativeHeapCheckpoint("after start callback",key);
   if(!ret&&key=="voice-assist"&&(!m->voicePreferenceAware||!m->voiceProcess||!m->sessionRun||!m->settingsControl)){
     error=m->voiceWorkerError?m->voiceWorkerError:"Voice Assist requires the module-owned session and inference workers from PR #49.";

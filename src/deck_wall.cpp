@@ -132,6 +132,10 @@ struct JpegInput {
   size_t bytes = 0, offset = 0;
   uint16_t* rgb565 = nullptr;
   int sourceW = 0, sourceH = 0, cropX = 0, cropY = 0;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  bool paced = false;
+  unsigned blocks = 0;
+#endif
 };
 
 size_t jpegRead(JDEC* jd, uint8_t* data, size_t size) {
@@ -174,6 +178,9 @@ int jpegScaledOutput(JpegInput& in, const uint8_t* pixels, const JRECT& rect) {
 
 int jpegOutput(JDEC* jd, void* pixels, JRECT* rect) {
   JpegInput& in = *(JpegInput*)jd->device;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  if (in.paced && (++in.blocks % 64u) == 0) vTaskDelay(1);
+#endif
   if (!in.bgr && !in.rgb565) return 1;  // Verify without changing the displayed pixels.
   if (in.sourceW) return jpegScaledOutput(in, (const uint8_t*)pixels, *rect);
   if (rect->right >= in.w || rect->bottom >= in.h) return 0;
@@ -207,13 +214,19 @@ bool decodeJpeg(JpegInput& in, void* work, bool decompress) {
   return !decompress || jd_decomp(&jd, jpegOutput, 0) == JDR_OK;
 }
 
-bool jpegLoad(const char* path, int w, int h, BlurPixels* bgr, uint16_t* rgb565 = nullptr) {
+bool jpegLoad(const char* path, int w, int h, BlurPixels* bgr, uint16_t* rgb565 = nullptr,
+              bool paced = false) {
   WallReader file(path);
   if (!file || file.read() != 0xFF || file.read() != 0xD8 || !file.seek(0)) return false;
   void* work = heap_caps_malloc(JPEG_WORK_BYTES, MALLOC_CAP_SPIRAM);
   if (!work) return false;
   JpegInput in{bgr, w, h, &file};
   in.rgb565 = rgb565;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  in.paced = paced;
+#else
+  (void)paced;
+#endif
   const bool ok = decodeJpeg(in, work, bgr || rgb565);
   free(work);
   return ok;
@@ -406,24 +419,28 @@ void blurPackedLine(uint8_t* pixels, uint8_t* line, int length,
   memcpy(pixels, line, 3 * length);
 }
 
-void blurPacked(BlurPixels& pixels, uint8_t* line, int w, int h, int radius) {
+void blurPacked(BlurPixels& pixels, uint8_t* line, int w, int h, int radius, bool paced) {
   if (radius <= 0) return;
   const int window = 2 * radius + 1;
   const uint32_t reciprocal = 0xFFFFFFFFu / window + 1;
   uint8_t* column = line + 3 * std::max(w, h);
   for (int pass = 0; pass < 3; ++pass) {
-    for (int y = 0; y < h; ++y)
+    for (int y = 0; y < h; ++y) {
       blurPackedLine(pixels.row(y), line, w, radius, window, reciprocal);
+      if (paced && (y % 16) == 15) vTaskDelay(1);
+    }
     for (int x = 0; x < w; ++x) {
       for (int y = 0; y < h; ++y) memcpy(column + 3 * y, pixels.row(y) + 3 * x, 3);
       blurPackedLine(column, line, h, radius, window, reciprocal);
       for (int y = 0; y < h; ++y) memcpy(pixels.row(y) + 3 * x, column + 3 * y, 3);
+      if (paced && (x % 16) == 15) vTaskDelay(1);
     }
     if (esp_task_wdt_status(nullptr) == ESP_OK) esp_task_wdt_reset();
   }
 }
 
-void finishImage(const WallJob& job, uint16_t* sharp, BlurPixels& pixels, uint8_t* scratch) {
+void finishImage(const WallJob& job, uint16_t* sharp, BlurPixels& pixels, uint8_t* scratch,
+                 bool paced = false) {
   const int w = job.w, h = job.h;
   // Pre-composite a black overlay with the wallpaper ONCE when it loads.
   // Keep this off the render loop: both sharp and frosted tiles use the same
@@ -436,11 +453,13 @@ void finishImage(const WallJob& job, uint16_t* sharp, BlurPixels& pixels, uint8_
       sharp[y * w + x] = wallDither565(pixel[2] * keep >> 8, pixel[1] * keep >> 8,
                                       pixel[0] * keep >> 8, x, y);
     }
+    if (paced && (y % 16) == 15) vTaskDelay(1);
   }
-  blurPacked(pixels, scratch, w, h, job.blur);
+  blurPacked(pixels, scratch, w, h, job.blur, paced);
   for (int y = 0; y < h; ++y) {
     uint8_t* row = pixels.row(y);
     for (int x = 0; x < pixels.stride; ++x) row[x] = row[x] * keep >> 8;
+    if (paced && (y % 16) == 15) vTaskDelay(1);
   }
 }
 
@@ -458,6 +477,25 @@ bool prepareImage(WallJob& job) {
   };
   // Blur scratch holds one output line and one gathered column.
   const size_t scratchBytes = 3 * (std::max(w, h) + h);
+#if defined(BOARD_IS_WAVESHARE_7B)
+  if (job.reuseBuffers) {
+    // The existing image remains live while the worker prepares a complete
+    // replacement. Include room for the optional old-image crossfade and
+    // leave 8 MiB for voice, networking, rendering and other allocations.
+    constexpr size_t reserve = 8u * 1024u * 1024u;
+    const size_t extra = n * 5 + scratchBytes + JPEG_WORK_BYTES;
+    const size_t freeBytes = heap_caps_get_free_size(caps);
+    const size_t largest = heap_caps_get_largest_free_block(caps);
+    if (freeBytes >= extra + n * 2 + reserve && largest >= n * 2) {
+      job.reuseBuffers = false;
+      debugSerial.printf("Deck: Waveshare background wallpaper preparation (%u B; PSRAM free %u B)\n",
+                         unsigned(extra), unsigned(freeBytes));
+    } else {
+      debugSerial.printf("Deck: Waveshare wallpaper reuse (PSRAM free %u B, largest %u B)\n",
+                         unsigned(freeBytes), unsigned(largest));
+    }
+  }
+#endif
   if (job.reuseBuffers) {
     // Keep just the compressed file. Validate all its JPEG blocks off the UI
     // thread before decoding the same bytes into the existing bands at commit.
@@ -497,7 +535,14 @@ bool prepareImage(WallJob& job) {
   }
   uint32_t start = millis();
   const bool jpeg = job.name[0];
-  const bool loaded = jpeg ? jpegLoad(job.path, w, h, &job.blurred)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Full replacement is prepared in wallJob; never pace the in-place UI
+  // commit (it cannot safely yield while rewriting the current image).
+  constexpr bool paced = true;
+#else
+  constexpr bool paced = false;
+#endif
+  const bool loaded = jpeg ? jpegLoad(job.path, w, h, &job.blurred, nullptr, paced)
                            : loadFile(job.blurred, w, h);
   if (jpeg && !loaded) {
     debugSerial.printf("Deck: wallpaper decode failed: %s\n", job.name);
@@ -506,7 +551,7 @@ bool prepareImage(WallJob& job) {
   if (!loaded) gradient(job.blurred, w, h);
   const uint32_t decodeMs = millis() - start;
   start = millis();
-  finishImage(job, job.sharp, job.blurred, line.get());
+  finishImage(job, job.sharp, job.blurred, line.get(), paced);
   debugSerial.printf("Deck: wallpaper %s decode %lu ms, dim+blur %lu ms\n",
                 jpeg ? job.name : loaded ? "legacy" : "gradient",
                 (unsigned long)decodeMs, (unsigned long)(millis() - start));
@@ -1054,12 +1099,15 @@ bool wallPoll(int w, int h, bool idle, bool canSwitch, bool automatic) {
 
 void wallCommit() {
   if (jobState() != JOB_READY) return;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  p4Trace::MainScope commitTrace(p4Trace::Stage::WallpaperCommit);
+#endif
   const uint32_t start = millis();
   const bool reused = s_job.reuseBuffers;
   const bool installed = installImage(s_job);
   discardJob();
   if (installed) debugSerial.printf("Deck: wallpaper swap %lu ms%s\n", (unsigned long)(millis() - start),
-                                    reused ? " (reused pixel buffers)" : "");
+                                    reused ? " (reused pixel buffers)" : " (prepared pixel buffers)");
   else {
     s_retryMs = millis();
     debugSerial.println("Deck: wallpaper commit decode failed");

@@ -20,8 +20,10 @@ bool beginPanel(uint8_t rotation, bool allocateDrawBuffers);
 bool testStaticReload();
 bool testLiveReload();
 bool liveReloadActive();
+// Cached P4 boot guard status; no NVS reads during status polling.
+const char* dmaBootStatus();
 void confirmDmaBoot();
-// Guition only: persist a single automatic retry after a healthy fallback.
+// Persist a single automatic retry after a healthy fallback.
 bool rearmDmaRecovery();
 bool setDmaBootEnabled(bool enabled);
 void enableRadio();
@@ -31,6 +33,11 @@ bool hasPresentedFrame();
 void setBacklight(uint8_t level);  // Tactula brightness, 0–255
 // Waveshare-only development trial, called from the main display loop.
 void pollPanelSleepTrial();
+void pollDmaHealth(); // Waveshare: detect a stopped reload channel even while idle.
+uint32_t waveshareHandoffTimeouts();
+bool waveshareUnderrunProbe();
+uint32_t waveshareReloadSlowBands();
+uint32_t waveshareReloadCopyFailures();
 struct BacklightStats {
     uint32_t duty, frequencyHz, writes;
 };

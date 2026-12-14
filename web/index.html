@@ -334,6 +334,10 @@
                   <span class="note-k">Extension error</span>
                   <div><strong>Extensions failed to start</strong><p id="overviewNativeFailureDetails"></p><a href="#modules" data-page="modules" id="overviewExtensionErrorsLink">Review extensions</a></div>
                 </div>
+                <div id="overviewDmaRecovery" class="note warn hidden">
+                  <span class="note-k">Display recovery</span>
+                  <div><strong>Live DMA is not active</strong><p id="overviewDmaDetails"></p><button type="button" class="btn" id="overviewDmaEnable" disabled>Enable live DMA and restart</button></div>
+                </div>
                 <div id="overviewUnexpectedReset" class="note warn hidden">
                   <span class="note-k">Unexpected reset</span>
                   <div><strong>Device restarted unexpectedly</strong><p id="overviewResetDetails"></p><a href="#debug" data-page="debug">View diagnostics</a></div>
@@ -2073,6 +2077,30 @@
                   </div>
                 </dl>
               </div>
+              <div class="card hidden" id="p4DmaRecoveryCard">
+                <h2 class="card-title">Display recovery (P4)</h2>
+                <p id="p4DmaRecoveryStatus" class="maintenance-copy" role="status">Checking display mode...</p>
+                <p class="field-hint">Live DMA helps reduce display flashing. If startup fails, the original driver is restored and live DMA is retried once after a healthy recovery boot. A new firmware build resets the retry allowance unless live DMA was manually disabled.</p>
+                <div class="hidden" id="waveshareDmaTrialCard">
+                  <p id="waveshareDmaTrialStatus" class="field-hint" role="status"></p>
+                  <p class="field-hint">Observed hardware underruns are not a count of visible flashes. Manual driver selection persists across firmware updates.</p>
+                </div>
+                <div class="maintenance-actions">
+                  <button type="button" class="btn btn-accent" id="p4DmaEnable" disabled>Enable live DMA and restart</button>
+                  <button type="button" class="btn hidden" id="waveshareDmaTry" disabled>Use original driver and restart</button>
+                </div>
+              </div>
+              <div class="card hidden" id="extensionTraceCard">
+                <h2 class="card-title">Extension crash diagnostics (Guition P4)</h2>
+                <p class="field-hint">Software SHA-256 bypasses the hardware SHA engine for extension hashes only. Signatures, file hashes, revocation and compatibility checks still apply. Hardware test mode resets to software after reboot.</p>
+                <p id="extensionShaStatus" role="status">Checking SHA mode...</p>
+                <div class="maintenance-actions">
+                  <button type="button" class="btn" id="extensionShaSoftware">Use software SHA</button>
+                  <button type="button" class="btn" id="extensionShaHardware">Test hardware SHA</button>
+                  <button type="button" class="btn" id="extensionTraceRefresh">Previous crash trace</button>
+                </div>
+                <pre id="extensionTraceOutput" class="field-hint" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+              </div>
                   <div class="card">
                 <h2 class="card-title">Configuration backup</h2>
                 <p class="maintenance-copy">
@@ -2097,10 +2125,18 @@
                 </div>
                 <div class="card settings-wide">
                   <h2 class="card-title">Settings storage (NVS)</h2>
-                  <p class="maintenance-copy">Inspect storage used by saved settings. Only retired namespaces can be cleared; active settings, WiFi, Home Assistant and layouts are not touched.</p>
+                  <p class="maintenance-copy">Inspect storage used by saved settings. Expand a namespace to view key names, types and payload sizes (not values). Only verified retired namespaces can be cleared. Active settings, touchscreen firmware, WiFi, Home Assistant and layouts are protected.</p>
                   <p id="nvsSummary" class="field-hint" role="status">Select Refresh to inspect storage.</p>
                   <div id="nvsNamespaces"></div>
                   <div class="maintenance-actions"><button type="button" class="btn" id="nvsRefresh">Refresh storage</button></div>
+                  <div class="note" id="nvsPortablePanel">
+                    <span class="note-k">Settings migration</span><div>
+                    <p id="nvsPortableStatus">Refresh storage to check migration status.</p>
+                    <p class="field-hint">Eligible saved settings migrate automatically on boot. Original entries are retained until the verified settings file has been loaded and the device has run normally for a minute with no pending OTA verification. WiFi, Home Assistant, touchscreen firmware and network configuration stay in NVS. Restore to NVS and verify success before downgrading.</p>
+                    <button type="button" class="btn hidden" id="nvsPortablePrepare" disabled>Retry or resume automatic migration</button>
+                    <button type="button" class="btn" id="nvsPortableRestore" disabled>Restore settings to NVS for downgrade</button>
+                    </div>
+                  </div>
                   <div class="note warn"><span class="note-k">Rollback warning</span><span>Clearing retired settings is permanent. Older firmware may need reconfiguration. Export a configuration backup first; it does not contain passwords or printer access codes.</span></div>
                 </div>
                 <div class="card danger-card settings-wide">

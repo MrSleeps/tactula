@@ -5,6 +5,11 @@
 #include "led.h"       // sanitizeLedPin()
 #include "haptic.h"    // sanitizeHapticPin()
 #include <Preferences.h>
+#include <ArduinoJson.h>
+#include <LittleFS.h>
+#include <nvs.h>
+#include <utility>
+#include "deck_config.h"
 #include <esp_mac.h>
 #include "settings_nvs_migration.h"
 
@@ -89,6 +94,416 @@ static Preferences prefs;
 static const char* s_settingsNamespace = NVS_NAMESPACE;
 static const uint8_t BACKLIGHT_SETTINGS_VERSION = 1;
 static const uint8_t LED_SETTINGS_VERSION = 2;
+
+namespace {
+// Only this explicit, versioned allowlist is eligible for migration. The
+// network/authentication, controller firmware, rotation marker, strings,
+// hardware blobs and fast-changing manual state remain in NVS.
+struct PortableKey { const char* name; uint8_t bits; };
+constexpr PortableKey kPortableKeys[] = {
+    {"tscale", 16},
+    {"pscale", 16},
+    {"warnpct", 8},
+    {"theme", 8},
+    {"tacradius", 8},
+    {"tacpadding", 8},
+    {"gtint", 8},
+    {"gblur", 8},
+    {"gdim", 8},
+    {"gon", 8},
+    {"wevery", 8},
+    {"worder", 8},
+    {"wdaily", 8},
+    {"wsrc", 8},
+    {"dmirror", 8},
+    {"dsource", 8},
+    {"sdon", 8},
+    {"dmax", 16},
+    {"dhour", 8},
+    {"dorient", 8},
+    {"dcount", 8},
+    {"gauto", 8},
+    {"smooth", 8},
+    {"tilefx", 8},
+    {"fxtouch", 8},
+    {"fxtoggle", 8},
+    {"fxpage", 8},
+    {"fxcard", 8},
+    {"bright", 8},
+    {"psleep", 16},
+    {"pdim", 8},
+    {"pframe", 8},
+    {"pfevery", 8},
+    {"pfclock", 8},
+    {"pfclocklarge", 8},
+    {"pfweathericon", 8},
+    {"pfweathertemp", 8},
+    {"pfclockbg", 8},
+    {"pfanim", 8},
+    {"pfclockmove", 8},
+    {"mediaawake", 8},
+    {"nt_enabled", 8},
+    {"nt_persist", 8},
+    {"nt_seconds", 16},
+    {"nt_wake", 8},
+    {"nt_quiet", 8},
+    {"nt_sound", 8},
+    {"nt_speech", 8},
+    {"nt_title", 8},
+    {"nt_style", 8},
+    {"nt_local", 8},
+    {"nt_remote", 8},
+    {"tm_local", 8},
+    {"tm_remote", 8},
+    {"tm_repeat", 8},
+    {"tm_dur_ms", 32},
+    {"tm_quiet", 8},
+    {"pnwake", 8},
+    {"pnwlvl", 8},
+    {"hapon", 8},
+    {"happin", 8},
+    {"hapstr", 8},
+    {"hapms", 8},
+    {"audon", 8},
+    {"audnight", 8},
+    {"audclk", 8},
+    {"audremote", 8},
+    {"tts_on", 8},
+    {"tts_cache", 8},
+};
+constexpr const char* kPortablePath = "/tactula-settings.json";
+constexpr const char* kPortableTemp = "/tactula-settings.tmp";
+constexpr const char* kPortableMarker = "fssettings";
+constexpr size_t kPortableMax = 8192;
+// Marker 3 deliberately pauses migration after a verified downgrade restore.
+uint8_t s_portableState = 0; // 0=NVS; 1=prepared; 2=active/cleanup resumable; 3=paused
+bool s_portableBootVerified = false;
+bool s_portableWriteFailed = false;
+bool s_portablePrepareFailed = false;
+bool s_portableCleanupFailed = false;
+bool s_portableCleanupDone = false;
+bool portableOverlaySelected() {
+  return s_portableState == 1 || s_portableState == 2;
+}
+JsonDocument s_portable;
+JsonDocument s_portableDraft;
+
+bool validPortable(JsonDocument& doc) {
+  if ((doc["schema"] | 0) != 1 || !doc["settings"].is<JsonObject>()) return false;
+  JsonObjectConst entries = doc["settings"].as<JsonObjectConst>();
+  if (!entries.size()) return false;
+  for (JsonPairConst item : entries) {
+    bool known = false;
+    for (const auto& key : kPortableKeys) {
+      if (strcmp(key.name, item.key().c_str())) continue;
+      const uint32_t maximum = key.bits == 8 ? UINT8_MAX : key.bits == 16 ? UINT16_MAX : UINT32_MAX;
+      if (!item.value().is<uint32_t>() || item.value().as<uint32_t>() > maximum) return false;
+      known = true;
+      break;
+    }
+    if (!known) return false;
+  }
+  return true;
+}
+bool readPortable(const char* path, JsonDocument& doc) {
+  File file = LittleFS.open(path, "r");
+  if (!file || !file.size() || file.size() > kPortableMax) return false;
+  const auto err = deserializeJson(doc, file);
+  file.close();
+  return !err && !doc.overflowed() && validPortable(doc);
+}
+bool writePortable(JsonDocument& doc) {
+  if (doc.overflowed() || !validPortable(doc) || measureJson(doc) > kPortableMax) return false;
+  String expected;
+  if (!serializeJson(doc, expected) || expected.length() != measureJson(doc)) return false;
+  File file = LittleFS.open(kPortableTemp, "w");
+  if (!file) return false;
+  const size_t written = file.print(expected);
+  file.close();
+  JsonDocument check;
+  String encoded;
+  if (written != expected.length() || !readPortable(kPortableTemp, check) ||
+      !serializeJson(check, encoded) || encoded != expected) return false;
+  if (!LittleFS.rename(kPortableTemp, kPortablePath)) return false;
+  check.clear(); encoded = "";
+  return readPortable(kPortablePath, check) && serializeJson(check, encoded) && encoded == expected;
+}
+void loadPortable() {
+  s_portableState = 0;
+  s_portableBootVerified = false;
+  s_portableWriteFailed = false;
+  s_portablePrepareFailed = false;
+  s_portableCleanupFailed = false;
+  s_portableCleanupDone = false;
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+  if (err == ESP_OK) {
+    err = nvs_get_u8(handle, kPortableMarker, &s_portableState);
+    nvs_close(handle);
+  }
+  if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+    s_portableState = 0xff;
+    s_portableWriteFailed = true;
+    debugSerial.printf("Settings: migration marker unavailable: %s\n", esp_err_to_name(err));
+    return;
+  }
+  if (!s_portableState || s_portableState == 3) return;
+  if (portableOverlaySelected() &&
+      deck::deckFsReady() && readPortable(kPortablePath, s_portable)) {
+    s_portableBootVerified = true;
+    debugSerial.println("Settings: verified LittleFS settings overlay loaded");
+  } else {
+    s_portableWriteFailed = true;
+    debugSerial.println("Settings: LittleFS overlay unavailable; retained NVS/defaults, migration blocked");
+  }
+}
+bool portableValue(const char* key, uint32_t& out) {
+  if (!s_portableBootVerified) return false;
+  JsonVariantConst value = s_portable["settings"][key];
+  if (!value.is<uint32_t>()) return false;
+  out = value.as<uint32_t>();
+  return true;
+}
+uint8_t portableUChar(const char* key, uint8_t fallback) { uint32_t v; return portableValue(key, v) ? uint8_t(v) : prefs.getUChar(key, fallback); }
+uint16_t portableUShort(const char* key, uint16_t fallback) { uint32_t v; return portableValue(key, v) ? uint16_t(v) : prefs.getUShort(key, fallback); }
+uint32_t portableUInt(const char* key, uint32_t fallback) { uint32_t v; return portableValue(key, v) ? v : prefs.getUInt(key, fallback); }
+bool portableBool(const char* key, bool fallback) { uint32_t v; return portableValue(key, v) ? v != 0 : prefs.getBool(key, fallback); }
+bool portableHas(const char* key) {
+  return (s_portableBootVerified && s_portable["settings"][key].is<uint32_t>()) || prefs.isKey(key);
+}
+bool s_portableDraftReady = false;
+void putPortable(const char* key, uint32_t value, uint8_t bits) {
+  if (portableOverlaySelected() || s_portableState == 0xff) {
+    if (s_portableDraftReady) s_portableDraft["settings"][key] = value;
+    // If the migrated file is unavailable, do not recreate or overwrite
+    // reclaimed keys in NVS; credentials/other settings still work.
+    return;
+  }
+  if (bits == 8) prefs.putUChar(key, static_cast<uint8_t>(value));
+  else if (bits == 16) prefs.putUShort(key, static_cast<uint16_t>(value));
+  else prefs.putUInt(key, value);
+}
+void beginPortableSave() {
+  s_portableDraftReady = s_portableBootVerified && s_portableDraft.set(s_portable);
+  if (s_portableBootVerified && !s_portableDraftReady) {
+    s_portableWriteFailed = true;
+    debugSerial.println("Settings: unable to allocate complete LittleFS settings draft");
+  }
+}
+void finishPortableSave() {
+  if (!s_portableBootVerified) return;
+  if (s_portableDraftReady && writePortable(s_portableDraft)) {
+    s_portable = std::move(s_portableDraft);
+    s_portableWriteFailed = false;
+  } else {
+    s_portableWriteFailed = true;
+    debugSerial.println("Settings: LittleFS settings save failed; previous verified file retained when possible");
+  }
+  s_portableDraftReady = false;
+  s_portableDraft.clear();
+}
+esp_err_t readPortableNvs(nvs_handle_t handle, const PortableKey& key, uint32_t& value) {
+  if (key.bits == 8) {
+    uint8_t v = 0; const auto err = nvs_get_u8(handle, key.name, &v); value = v; return err;
+  }
+  if (key.bits == 16) {
+    uint16_t v = 0; const auto err = nvs_get_u16(handle, key.name, &v); value = v; return err;
+  }
+  return nvs_get_u32(handle, key.name, &value);
+}
+} // namespace
+
+const char* portableSettingsStatus() {
+  if (s_portableWriteFailed) return "error";
+  if (s_portablePrepareFailed) return "prepare_failed";
+  if (s_portableCleanupFailed) return "cleanup_pending";
+  if (s_portableState == 3) return "paused";
+  if (s_portableState == 2 && s_portableCleanupDone) return "active";
+  if (portableOverlaySelected()) return s_portableBootVerified ? "verified" : "prepared";
+  return "nvs";
+}
+
+bool preparePortableSettings(String& error) {
+  if ((s_portableState != 0 && s_portableState != 3) || s_portableWriteFailed ||
+      strcmp(s_settingsNamespace, NVS_NAMESPACE)) {
+    error = "Settings migration already started or legacy settings are still active."; return false;
+  }
+  if (!deck::deckFsReady()) { error = "Internal filesystem unavailable."; return false; }
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+  if (err != ESP_OK) { error = esp_err_to_name(err); return false; }
+  uint8_t rotation = 0;
+  if (nvs_get_u8(handle, "rot", &rotation) != ESP_OK) {
+    nvs_close(handle);
+    error = "Complete the existing display settings migration first."; return false;
+  }
+  JsonDocument candidate;
+  candidate["schema"] = 1;
+  JsonObject entries = candidate["settings"].to<JsonObject>();
+  for (const auto& key : kPortableKeys) {
+    uint32_t value = 0;
+    err = readPortableNvs(handle, key, value);
+    if (err == ESP_ERR_NVS_NOT_FOUND) continue;
+    if (err != ESP_OK) { error = String(key.name) + ": " + esp_err_to_name(err); break; }
+    entries[key.name] = value;
+  }
+  nvs_close(handle);
+  if (error.length()) return false;
+  if (!entries.size()) { error = "No eligible saved scalar settings."; return false; }
+  if (!writePortable(candidate)) { error = "Settings file write/read-back verification failed."; return false; }
+  Preferences flag;
+  if (!flag.begin(NVS_NAMESPACE, false)) { error = "Cannot open migration marker."; return false; }
+  const bool saved = flag.putUChar(kPortableMarker, 1) == 1 && flag.getUChar(kPortableMarker, 0) == 1;
+  flag.end();
+  if (!saved) { error = "Cannot persist migration marker; original settings were not removed."; return false; }
+  s_portableState = 1;
+  s_portablePrepareFailed = false;
+  return true;
+}
+
+// Called before settings are read and before the display driver starts.
+// Fresh/unconfigured devices and intentional downgrade restores are left alone.
+static void preparePortableAutomatically() {
+  if (s_portableState != 0 || s_portableWriteFailed ||
+      strcmp(s_settingsNamespace, NVS_NAMESPACE)) return;
+  nvs_handle_t handle;
+  const auto open = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+  if (open == ESP_ERR_NVS_NOT_FOUND) return;
+  if (open != ESP_OK) {
+    s_portablePrepareFailed = true;
+    debugSerial.printf("Settings: automatic migration inspection deferred: %s\n", esp_err_to_name(open));
+    return;
+  }
+  uint8_t rotation = 0;
+  const auto rotationResult = nvs_get_u8(handle, "rot", &rotation);
+  bool eligible = false;
+  if (rotationResult == ESP_OK) {
+    for (const auto& key : kPortableKeys) {
+      uint32_t value = 0;
+      const auto result = readPortableNvs(handle, key, value);
+      if (result != ESP_ERR_NVS_NOT_FOUND) { eligible = true; break; }
+    }
+  }
+  nvs_close(handle);
+  if (!eligible) return;
+  String error;
+  if (!preparePortableSettings(error)) {
+    s_portablePrepareFailed = true;
+    debugSerial.printf("Settings: automatic migration deferred: %s\n", error.c_str());
+    return;
+  }
+  // Read the durable marker and file afresh. The normal settings loader below
+  // will actually use the overlay during this boot, not merely compare files.
+  loadPortable();
+  if (s_portableBootVerified)
+    debugSerial.println("Settings: automatic migration prepared; original NVS keys retained until healthy runtime");
+}
+
+bool reclaimPortableSettings(String& error) {
+  if ((s_portableState != 1 && s_portableState != 2) || !s_portableBootVerified || s_portableWriteFailed) {
+    error = "Boot successfully with the verified file before reclaiming entries."; return false;
+  }
+  JsonDocument disk;
+  String current, check;
+  if (!readPortable(kPortablePath, disk) || !serializeJson(s_portable, current) ||
+      !serializeJson(disk, check) || current != check) {
+    error = "Settings file verification failed; NVS retained."; return false;
+  }
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+  if (err != ESP_OK) { error = esp_err_to_name(err); return false; }
+  // Persist active mode before deleting anything. Each removed key is
+  // independently present in the verified file. A partial cleanup is safe.
+  if (s_portableState == 1) {
+    err = nvs_set_u8(handle, kPortableMarker, 2);
+    if (err == ESP_OK) err = nvs_commit(handle);
+  }
+  if (err == ESP_OK) {
+    s_portableState = 2;
+    for (const auto& key : kPortableKeys) {
+      if (!disk["settings"][key.name].is<uint32_t>()) continue;
+      // Avoid needless flash writes on subsequent boots after cleanup.
+      uint32_t stored = 0;
+      err = readPortableNvs(handle, key, stored);
+      if (err == ESP_ERR_NVS_NOT_FOUND) { err = ESP_OK; continue; }
+      if (err != ESP_OK) break;
+      err = nvs_erase_key(handle, key.name);
+      if (err == ESP_ERR_NVS_NOT_FOUND) { err = ESP_OK; continue; }
+      if (err != ESP_OK) break;
+      err = nvs_commit(handle);
+      if (err != ESP_OK) break;
+    }
+  }
+  nvs_close(handle);
+  if (err != ESP_OK) { error = esp_err_to_name(err); return false; }
+  s_portableCleanupDone = true;
+  return true;
+}
+
+bool portableSettingsNeedsMaintenance() {
+  return portableOverlaySelected() && s_portableBootVerified &&
+         !s_portableWriteFailed && !s_portableCleanupDone && !s_portableCleanupFailed;
+}
+
+void finishPortableSettingsMigration() {
+  if (!portableSettingsNeedsMaintenance()) return;
+  String error;
+  if (reclaimPortableSettings(error)) {
+    debugSerial.println("Settings: automatic migration complete; verified NVS entries reclaimed");
+  } else {
+    // No hot-loop retry; the next healthy boot resumes the allowlisted cleanup.
+    s_portableCleanupFailed = true;
+    debugSerial.printf("Settings: migration cleanup deferred until next boot: %s\n", error.c_str());
+  }
+}
+
+bool restorePortableSettings(String& error) {
+  if (!portableOverlaySelected() || !s_portableBootVerified || s_portableWriteFailed) {
+    error = "A verified, readable settings file is required."; return false;
+  }
+  JsonDocument disk;
+  String current, check;
+  if (!readPortable(kPortablePath, disk) || !serializeJson(s_portable, current) ||
+      !serializeJson(disk, check) || current != check) {
+    error = "Settings file verification failed; nothing restored."; return false;
+  }
+  nvs_handle_t handle;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+  if (err != ESP_OK) { error = esp_err_to_name(err); return false; }
+  // Keep the overlay authoritative until every value has been restored.
+  for (const auto& key : kPortableKeys) {
+    JsonVariantConst item = disk["settings"][key.name];
+    if (!item.is<uint32_t>()) continue;
+    const uint32_t value = item.as<uint32_t>();
+    uint32_t stored = 0;
+    if (readPortableNvs(handle, key, stored) == ESP_OK && stored == value) continue;
+    if (key.bits == 8) err = nvs_set_u8(handle, key.name, static_cast<uint8_t>(value));
+    else if (key.bits == 16) err = nvs_set_u16(handle, key.name, static_cast<uint16_t>(value));
+    else err = nvs_set_u32(handle, key.name, value);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    if (err != ESP_OK) break;
+    err = readPortableNvs(handle, key, stored);
+    if (err == ESP_OK && stored != value) err = ESP_FAIL;
+    if (err != ESP_OK) break;
+  }
+  if (err == ESP_OK) {
+    // A restored device must not immediately migrate again on restart.
+    err = nvs_set_u8(handle, kPortableMarker, 3);
+    if (err == ESP_OK) err = nvs_commit(handle);
+  }
+  nvs_close(handle);
+  if (err != ESP_OK) {
+    error = String("Restore incomplete; LittleFS remains authoritative: ") + esp_err_to_name(err);
+    return false;
+  }
+  s_portableState = 3;
+  s_portableBootVerified = false;
+  s_portableCleanupDone = false;
+  s_portableCleanupFailed = false;
+  s_portable.clear();
+  return true;
+}
+
 
 // ---------------------------------------------------------------------------
 //  StatNode migration
@@ -236,6 +651,8 @@ void loadSettings() {
   // Migrate before reading Wi-Fi and display settings; on failure use the old
   // namespace without disturbing the contents of either namespace.
   s_settingsNamespace = migrateSettingsNamespace() ? NVS_NAMESPACE : NVS_NAMESPACE_LEGACY;
+  loadPortable();
+  preparePortableAutomatically();
   defaultDisplaySettings(dispSettings);
   defaultNetworkSettings(netSettings);
   defaultBacklightSettings(backlightSettings);
@@ -246,23 +663,23 @@ void loadSettings() {
     migrateFromStatNode();
   } else {
     dispSettings.rotation = prefs.getUChar("rot", dispSettings.rotation) & 3;
-    dispSettings.tempScaleMax = prefs.getUShort("tscale", dispSettings.tempScaleMax);
-    dispSettings.powerScaleW = prefs.getUShort("pscale", dispSettings.powerScaleW);
-    dispSettings.warnThresholdPct = prefs.getUChar("warnpct", dispSettings.warnThresholdPct);
+    dispSettings.tempScaleMax = portableUShort("tscale", dispSettings.tempScaleMax);
+    dispSettings.powerScaleW = portableUShort("pscale", dispSettings.powerScaleW);
+    dispSettings.warnThresholdPct = portableUChar("warnpct", dispSettings.warnThresholdPct);
   }
-  dispSettings.theme = normalizeDisplayTheme(prefs.getUChar("theme", dispSettings.theme));
-  dispSettings.tactulaRadius = min<uint8_t>(prefs.getUChar("tacradius", dispSettings.tactulaRadius), TACTULA_RADIUS_MAX);
-  dispSettings.tactulaPadding = min<uint8_t>(prefs.getUChar("tacpadding", dispSettings.tactulaPadding), TACTULA_PADDING_MAX);
-  dispSettings.glassTint = min<uint8_t>(prefs.getUChar("gtint", dispSettings.glassTint), 100);
-  dispSettings.glassBlur = min<uint8_t>(prefs.getUChar("gblur", dispSettings.glassBlur), 24);
-  dispSettings.glassDim = min<uint8_t>(prefs.getUChar("gdim", dispSettings.glassDim), 100);
-  dispSettings.glassOn = constrain(prefs.getUChar("gon", dispSettings.glassOn), 20, 100);
-  dispSettings.wallEvery = prefs.getUChar("wevery", 5);
+  dispSettings.theme = normalizeDisplayTheme(portableUChar("theme", dispSettings.theme));
+  dispSettings.tactulaRadius = min<uint8_t>(portableUChar("tacradius", dispSettings.tactulaRadius), TACTULA_RADIUS_MAX);
+  dispSettings.tactulaPadding = min<uint8_t>(portableUChar("tacpadding", dispSettings.tactulaPadding), TACTULA_PADDING_MAX);
+  dispSettings.glassTint = min<uint8_t>(portableUChar("gtint", dispSettings.glassTint), 100);
+  dispSettings.glassBlur = min<uint8_t>(portableUChar("gblur", dispSettings.glassBlur), 24);
+  dispSettings.glassDim = min<uint8_t>(portableUChar("gdim", dispSettings.glassDim), 100);
+  dispSettings.glassOn = constrain(portableUChar("gon", dispSettings.glassOn), 20, 100);
+  dispSettings.wallEvery = portableUChar("wevery", 5);
   if (!validWallEvery(dispSettings.wallEvery)) dispSettings.wallEvery = 5;
-  dispSettings.wallOrder = min<uint8_t>(prefs.getUChar("worder", 0), 1);
-  dispSettings.wallSource = prefs.isKey("wsrc") ? min<uint8_t>(prefs.getUChar("wsrc", 0), WALL_SOURCE_FEED)
-                                               : prefs.getBool("wdaily", false) ? 1 : 0;
-  dispSettings.dailyMirror = min<uint8_t>(prefs.getUChar("dsource", prefs.getBool("dmirror", false) ? 1 : 0), 2);
+  dispSettings.wallOrder = min<uint8_t>(portableUChar("worder", 0), 1);
+  dispSettings.wallSource = portableHas("wsrc") ? min<uint8_t>(portableUChar("wsrc", 0), WALL_SOURCE_FEED)
+                                               : portableBool("wdaily", false) ? 1 : 0;
+  dispSettings.dailyMirror = min<uint8_t>(portableUChar("dsource", portableBool("dmirror", false) ? 1 : 0), 2);
   normalizeWallpaperSource(dispSettings);
   dailyFeedId = prefs.getString("dfeedid", "");
   dailyFeedBase = prefs.getString("dfeedbase", DEFAULT_DAILY_FEED_BASE);
@@ -271,19 +688,19 @@ void loadSettings() {
     dailyFeedId = "";
     dailyFeedBase = DEFAULT_DAILY_FEED_BASE;
   }
-  dispSettings.sdCard = prefs.getBool("sdon", false);
-  dispSettings.dailyMax = prefs.getUShort("dmax", 100);
+  dispSettings.sdCard = portableBool("sdon", false);
+  dispSettings.dailyMax = portableUShort("dmax", 100);
   if (!validDailyMax(dispSettings.dailyMax)) dispSettings.dailyMax = 100;
-  dispSettings.dailyHour = min<uint8_t>(prefs.getUChar("dhour", 3), 23);
-  dispSettings.dailyOrient = min<uint8_t>(prefs.getUChar("dorient", 0), 2);
-  dispSettings.dailyCount = constrain(prefs.getUChar("dcount", 12), 1, DAILY_MAX_COUNT);
-  dispSettings.glassAutoText = prefs.getBool("gauto", false);
-  dispSettings.smoothCharts = prefs.getBool("smooth", true);
-  dispSettings.tileFx = min<uint8_t>(prefs.getUChar("tilefx", 0), 5);
-  dispSettings.fxTouch = min<uint8_t>(prefs.getUChar("fxtouch", 0), 4);
-  dispSettings.fxToggle = min<uint8_t>(prefs.getUChar("fxtoggle", 0), 4);
-  dispSettings.fxPage = min<uint8_t>(prefs.getUChar("fxpage", 0), 4);
-  dispSettings.fxCard = min<uint8_t>(prefs.getUChar("fxcard", 0), 3);
+  dispSettings.dailyHour = min<uint8_t>(portableUChar("dhour", 3), 23);
+  dispSettings.dailyOrient = min<uint8_t>(portableUChar("dorient", 0), 2);
+  dispSettings.dailyCount = constrain(portableUChar("dcount", 12), 1, DAILY_MAX_COUNT);
+  dispSettings.glassAutoText = portableBool("gauto", false);
+  dispSettings.smoothCharts = portableBool("smooth", true);
+  dispSettings.tileFx = min<uint8_t>(portableUChar("tilefx", 0), 5);
+  dispSettings.fxTouch = min<uint8_t>(portableUChar("fxtouch", 0), 4);
+  dispSettings.fxToggle = min<uint8_t>(portableUChar("fxtoggle", 0), 4);
+  dispSettings.fxPage = min<uint8_t>(portableUChar("fxpage", 0), 4);
+  dispSettings.fxCard = min<uint8_t>(portableUChar("fxcard", 0), 3);
   if (prefs.getBytesLength("net") == sizeof(NetworkSettings))
     prefs.getBytes("net", &netSettings, sizeof(NetworkSettings));
   if (prefs.getBytesLength("backlight") == sizeof(BacklightSettings)) {
@@ -309,61 +726,61 @@ void loadSettings() {
   }
   prefs.getString("ssid", wifiSSID, sizeof(wifiSSID));
   prefs.getString("pass", wifiPass, sizeof(wifiPass));
-  brightness = prefs.getUChar("bright", 200);
+  brightness = portableUChar("bright", 200);
   manualNightSetting = prefs.getBool("manualnight", false);
   nightOverrideUntil = prefs.getUInt("nightoverride", 0);
   manualDisplayOffSetting = prefs.getBool("manualoff", false);
-  presenceSettings.sleepMin = min<uint16_t>(prefs.getUShort("psleep", 0), 1440);
-  presenceSettings.dimPct = min<uint8_t>(prefs.getUChar("pdim", 0), 100);
-  presenceSettings.frame = prefs.getBool("pframe", false);
-  presenceSettings.frameEvery = prefs.getUChar("pfevery", 5);
+  presenceSettings.sleepMin = min<uint16_t>(portableUShort("psleep", 0), 1440);
+  presenceSettings.dimPct = min<uint8_t>(portableUChar("pdim", 0), 100);
+  presenceSettings.frame = portableBool("pframe", false);
+  presenceSettings.frameEvery = portableUChar("pfevery", 5);
   if (!validFrameEvery(presenceSettings.frameEvery)) presenceSettings.frameEvery = 5;
-  presenceSettings.frameClock = prefs.getBool("pfclock", true);
-  presenceSettings.frameClockLarge = prefs.getBool("pfclocklarge", false);
-  presenceSettings.frameWeatherIcon = prefs.getBool("pfweathericon", true);
+  presenceSettings.frameClock = portableBool("pfclock", true);
+  presenceSettings.frameClockLarge = portableBool("pfclocklarge", false);
+  presenceSettings.frameWeatherIcon = portableBool("pfweathericon", true);
   presenceSettings.frameWeatherEntity = prefs.getString("pfweatherent", "");
   if (!presenceSettings.frameWeatherEntity.startsWith("weather.") || presenceSettings.frameWeatherEntity.length() > 80)
     presenceSettings.frameWeatherEntity = "";
-  presenceSettings.frameWeatherTemperature = min<uint8_t>(prefs.getUChar("pfweathertemp", 0), 2);
-  presenceSettings.frameClockBackground = prefs.getBool("pfclockbg", true);
-  presenceSettings.frameAnim = prefs.getBool("pfanim", true);
-  presenceSettings.frameClockMove = prefs.getBool("pfclockmove", true);
-  presenceSettings.mediaKeepAwake = prefs.getBool("mediaawake", false);
-  presenceSettings.notifyEnabled = prefs.getBool("nt_enabled", true);
-  presenceSettings.notifyPersistent = prefs.getBool("nt_persist", false);
-  presenceSettings.notifySeconds = constrain(prefs.getUShort("nt_seconds", 6), 3, 120);
-  presenceSettings.notifyWake = prefs.getBool("nt_wake", true);
-  presenceSettings.notifyQuiet = prefs.getBool("nt_quiet", true);
-  presenceSettings.notifySound = prefs.getBool("nt_sound", false);
-  presenceSettings.notifySpeechMode = min<uint8_t>(prefs.getUChar("nt_speech", 0), 2);
-  presenceSettings.notifySpeakTitle = prefs.getBool("nt_title", false);
-  presenceSettings.notifyStyle = min<uint8_t>(prefs.getUChar("nt_style", 0), 3);
-  presenceSettings.timerLocal = prefs.getBool("tm_local", true);
+  presenceSettings.frameWeatherTemperature = min<uint8_t>(portableUChar("pfweathertemp", 0), 2);
+  presenceSettings.frameClockBackground = portableBool("pfclockbg", true);
+  presenceSettings.frameAnim = portableBool("pfanim", true);
+  presenceSettings.frameClockMove = portableBool("pfclockmove", true);
+  presenceSettings.mediaKeepAwake = portableBool("mediaawake", false);
+  presenceSettings.notifyEnabled = portableBool("nt_enabled", true);
+  presenceSettings.notifyPersistent = portableBool("nt_persist", false);
+  presenceSettings.notifySeconds = constrain(portableUShort("nt_seconds", 6), 3, 120);
+  presenceSettings.notifyWake = portableBool("nt_wake", true);
+  presenceSettings.notifyQuiet = portableBool("nt_quiet", true);
+  presenceSettings.notifySound = portableBool("nt_sound", false);
+  presenceSettings.notifySpeechMode = min<uint8_t>(portableUChar("nt_speech", 0), 2);
+  presenceSettings.notifySpeakTitle = portableBool("nt_title", false);
+  presenceSettings.notifyStyle = min<uint8_t>(portableUChar("nt_style", 0), 3);
+  presenceSettings.timerLocal = portableBool("tm_local", true);
   presenceSettings.timerLocalFile = prefs.getString("tm_local_file", "");
-  presenceSettings.timerRemote = prefs.getBool("tm_remote", false);
-  presenceSettings.timerRepeat = prefs.getBool("tm_repeat", false);
-  presenceSettings.timerDurationMs = prefs.getUInt("tm_dur_ms", 0);
-  presenceSettings.timerQuiet = prefs.getBool("tm_quiet", false);
+  presenceSettings.timerRemote = portableBool("tm_remote", false);
+  presenceSettings.timerRepeat = portableBool("tm_repeat", false);
+  presenceSettings.timerDurationMs = portableUInt("tm_dur_ms", 0);
+  presenceSettings.timerQuiet = portableBool("tm_quiet", false);
   presenceSettings.timerPlayer = prefs.getString("tm_player", "");
   presenceSettings.timerMedia = prefs.getString("tm_media", "");
-  presenceSettings.notifyLocal = prefs.getBool("nt_local", presenceSettings.timerLocal);
-  presenceSettings.notifyRemote = prefs.getBool("nt_remote", presenceSettings.timerRemote);
+  presenceSettings.notifyLocal = portableBool("nt_local", presenceSettings.timerLocal);
+  presenceSettings.notifyRemote = portableBool("nt_remote", presenceSettings.timerRemote);
   presenceSettings.notifyLocalFile = prefs.getString("nt_file", presenceSettings.timerLocalFile);
   presenceSettings.notifyPlayer = prefs.getString("nt_player", presenceSettings.timerPlayer);
   presenceSettings.notifyMedia = prefs.getString("nt_media", presenceSettings.timerMedia);
-  presenceSettings.nightWake = prefs.getBool("pnwake", false);
-  presenceSettings.nightWakeLevel = prefs.getUChar("pnwlvl", 128);
-  hapticSettings.enabled = prefs.getBool("hapon", false);
-  hapticSettings.pin = prefs.getUChar("happin", 0);
-  hapticSettings.strength = constrain(prefs.getUChar("hapstr", 100), HAPTIC_MIN_STRENGTH, 100);
-  hapticSettings.pulseMs = constrain(prefs.getUChar("hapms", 40), HAPTIC_MIN_MS, HAPTIC_MAX_MS);
-  audioSettings.enabled = prefs.getBool("audon", false);
+  presenceSettings.nightWake = portableBool("pnwake", false);
+  presenceSettings.nightWakeLevel = portableUChar("pnwlvl", 128);
+  hapticSettings.enabled = portableBool("hapon", false);
+  hapticSettings.pin = portableUChar("happin", 0);
+  hapticSettings.strength = constrain(portableUChar("hapstr", 100), HAPTIC_MIN_STRENGTH, 100);
+  hapticSettings.pulseMs = constrain(portableUChar("hapms", 40), HAPTIC_MIN_MS, HAPTIC_MAX_MS);
+  audioSettings.enabled = portableBool("audon", false);
   audioSettings.volume = min<uint8_t>(prefs.getUChar("audvol", 70), 100);
-  audioSettings.nightMute = prefs.getBool("audnight", true);
-  audioSettings.click = prefs.getBool("audclk", false);
-  audioSettings.remoteEnabled = prefs.getBool("audremote", true);
-  audioSettings.ttsEnabled = prefs.getBool("tts_on", false);
-  audioSettings.ttsCache = prefs.getBool("tts_cache", true);
+  audioSettings.nightMute = portableBool("audnight", true);
+  audioSettings.click = portableBool("audclk", false);
+  audioSettings.remoteEnabled = portableBool("audremote", true);
+  audioSettings.ttsEnabled = portableBool("tts_on", false);
+  audioSettings.ttsCache = portableBool("tts_cache", true);
   audioSettings.ttsProvider = prefs.getString("tts_provider", "");
   audioSettings.ttsPlayer = prefs.getString("tts_player", "");
   audioSettings.ttsLanguage = prefs.getString("tts_lang", "");
@@ -444,91 +861,92 @@ void saveSettings() {
   sanitizeLedPin();
   sanitizeHapticPin();
   prefs.begin(s_settingsNamespace, false);
+  beginPortableSave();
   prefs.putUChar("rot", dispSettings.rotation);
-  prefs.putUShort("tscale", dispSettings.tempScaleMax);
-  prefs.putUShort("pscale", dispSettings.powerScaleW);
-  prefs.putUChar("warnpct", dispSettings.warnThresholdPct);
-  prefs.putUChar("theme", dispSettings.theme);
-  prefs.putUChar("tacradius", dispSettings.tactulaRadius);
-  prefs.putUChar("tacpadding", dispSettings.tactulaPadding);
-  prefs.putUChar("gtint", dispSettings.glassTint);
-  prefs.putUChar("gblur", dispSettings.glassBlur);
-  prefs.putUChar("gdim", dispSettings.glassDim);
-  prefs.putUChar("gon", dispSettings.glassOn);
-  prefs.putUChar("wevery", dispSettings.wallEvery);
-  prefs.putUChar("worder", dispSettings.wallOrder);
-  prefs.putBool("wdaily", dispSettings.wallSource != 0);
-  prefs.putUChar("wsrc", dispSettings.wallSource);
-  prefs.putBool("dmirror", dispSettings.dailyMirror == 1);
-  prefs.putUChar("dsource", dispSettings.dailyMirror);
+  putPortable("tscale", dispSettings.tempScaleMax, 16);
+  putPortable("pscale", dispSettings.powerScaleW, 16);
+  putPortable("warnpct", dispSettings.warnThresholdPct, 8);
+  putPortable("theme", dispSettings.theme, 8);
+  putPortable("tacradius", dispSettings.tactulaRadius, 8);
+  putPortable("tacpadding", dispSettings.tactulaPadding, 8);
+  putPortable("gtint", dispSettings.glassTint, 8);
+  putPortable("gblur", dispSettings.glassBlur, 8);
+  putPortable("gdim", dispSettings.glassDim, 8);
+  putPortable("gon", dispSettings.glassOn, 8);
+  putPortable("wevery", dispSettings.wallEvery, 8);
+  putPortable("worder", dispSettings.wallOrder, 8);
+  putPortable("wdaily", dispSettings.wallSource != 0, 8);
+  putPortable("wsrc", dispSettings.wallSource, 8);
+  putPortable("dmirror", dispSettings.dailyMirror == 1, 8);
+  putPortable("dsource", dispSettings.dailyMirror, 8);
   prefs.putString("dfeedid", dailyFeedId);
   prefs.putString("dfeedbase", dailyFeedBase);
-  prefs.putBool("sdon", dispSettings.sdCard);
-  prefs.putUShort("dmax", dispSettings.dailyMax);
-  prefs.putUChar("dhour", dispSettings.dailyHour);
-  prefs.putUChar("dorient", dispSettings.dailyOrient);
-  prefs.putUChar("dcount", dispSettings.dailyCount);
-  prefs.putBool("gauto", dispSettings.glassAutoText);
-  prefs.putBool("smooth", dispSettings.smoothCharts);
-  prefs.putUChar("tilefx", dispSettings.tileFx);
-  prefs.putUChar("fxtouch", dispSettings.fxTouch);
-  prefs.putUChar("fxtoggle", dispSettings.fxToggle);
-  prefs.putUChar("fxpage", dispSettings.fxPage);
-  prefs.putUChar("fxcard", dispSettings.fxCard);
+  putPortable("sdon", dispSettings.sdCard, 8);
+  putPortable("dmax", dispSettings.dailyMax, 16);
+  putPortable("dhour", dispSettings.dailyHour, 8);
+  putPortable("dorient", dispSettings.dailyOrient, 8);
+  putPortable("dcount", dispSettings.dailyCount, 8);
+  putPortable("gauto", dispSettings.glassAutoText, 8);
+  putPortable("smooth", dispSettings.smoothCharts, 8);
+  putPortable("tilefx", dispSettings.tileFx, 8);
+  putPortable("fxtouch", dispSettings.fxTouch, 8);
+  putPortable("fxtoggle", dispSettings.fxToggle, 8);
+  putPortable("fxpage", dispSettings.fxPage, 8);
+  putPortable("fxcard", dispSettings.fxCard, 8);
   prefs.putBytes("net", &netSettings, sizeof(NetworkSettings));
   prefs.putBytes("backlight", &backlightSettings, sizeof(BacklightSettings));
   prefs.putBytes("led", &ledSettings, sizeof(LedSettings));
   prefs.putString("ssid", wifiSSID);
   prefs.putString("pass", wifiPass);
-  prefs.putUChar("bright", brightness);
-  prefs.putUShort("psleep", presenceSettings.sleepMin);
-  prefs.putUChar("pdim", presenceSettings.dimPct);
-  prefs.putBool("pframe", presenceSettings.frame);
-  prefs.putUChar("pfevery", presenceSettings.frameEvery);
-  prefs.putBool("pfclock", presenceSettings.frameClock);
-  prefs.putBool("pfclocklarge", presenceSettings.frameClockLarge);
-  prefs.putBool("pfweathericon", presenceSettings.frameWeatherIcon);
+  putPortable("bright", brightness, 8);
+  putPortable("psleep", presenceSettings.sleepMin, 16);
+  putPortable("pdim", presenceSettings.dimPct, 8);
+  putPortable("pframe", presenceSettings.frame, 8);
+  putPortable("pfevery", presenceSettings.frameEvery, 8);
+  putPortable("pfclock", presenceSettings.frameClock, 8);
+  putPortable("pfclocklarge", presenceSettings.frameClockLarge, 8);
+  putPortable("pfweathericon", presenceSettings.frameWeatherIcon, 8);
   prefs.putString("pfweatherent", presenceSettings.frameWeatherEntity);
-  prefs.putUChar("pfweathertemp", presenceSettings.frameWeatherTemperature);
-  prefs.putBool("pfclockbg", presenceSettings.frameClockBackground);
-  prefs.putBool("pfanim", presenceSettings.frameAnim);
-  prefs.putBool("pfclockmove", presenceSettings.frameClockMove);
-  prefs.putBool("mediaawake", presenceSettings.mediaKeepAwake);
-  prefs.putBool("nt_enabled", presenceSettings.notifyEnabled);
-  prefs.putBool("nt_persist", presenceSettings.notifyPersistent);
-  prefs.putUShort("nt_seconds", presenceSettings.notifySeconds);
-  prefs.putBool("nt_wake", presenceSettings.notifyWake);
-  prefs.putBool("nt_quiet", presenceSettings.notifyQuiet);
-  prefs.putBool("nt_sound", presenceSettings.notifySound);
-  prefs.putUChar("nt_speech", presenceSettings.notifySpeechMode);
-  prefs.putBool("nt_title", presenceSettings.notifySpeakTitle);
-  prefs.putUChar("nt_style", presenceSettings.notifyStyle);
-  prefs.putBool("nt_local", presenceSettings.notifyLocal);
-  prefs.putBool("nt_remote", presenceSettings.notifyRemote);
+  putPortable("pfweathertemp", presenceSettings.frameWeatherTemperature, 8);
+  putPortable("pfclockbg", presenceSettings.frameClockBackground, 8);
+  putPortable("pfanim", presenceSettings.frameAnim, 8);
+  putPortable("pfclockmove", presenceSettings.frameClockMove, 8);
+  putPortable("mediaawake", presenceSettings.mediaKeepAwake, 8);
+  putPortable("nt_enabled", presenceSettings.notifyEnabled, 8);
+  putPortable("nt_persist", presenceSettings.notifyPersistent, 8);
+  putPortable("nt_seconds", presenceSettings.notifySeconds, 16);
+  putPortable("nt_wake", presenceSettings.notifyWake, 8);
+  putPortable("nt_quiet", presenceSettings.notifyQuiet, 8);
+  putPortable("nt_sound", presenceSettings.notifySound, 8);
+  putPortable("nt_speech", presenceSettings.notifySpeechMode, 8);
+  putPortable("nt_title", presenceSettings.notifySpeakTitle, 8);
+  putPortable("nt_style", presenceSettings.notifyStyle, 8);
+  putPortable("nt_local", presenceSettings.notifyLocal, 8);
+  putPortable("nt_remote", presenceSettings.notifyRemote, 8);
   prefs.putString("nt_file", presenceSettings.notifyLocalFile);
   prefs.putString("nt_player", presenceSettings.notifyPlayer);
   prefs.putString("nt_media", presenceSettings.notifyMedia);
-  prefs.putBool("tm_local", presenceSettings.timerLocal);
+  putPortable("tm_local", presenceSettings.timerLocal, 8);
   prefs.putString("tm_local_file", presenceSettings.timerLocalFile);
-  prefs.putBool("tm_remote", presenceSettings.timerRemote);
-  prefs.putBool("tm_repeat", presenceSettings.timerRepeat);
-  prefs.putUInt("tm_dur_ms", presenceSettings.timerDurationMs);
-  prefs.putBool("tm_quiet", presenceSettings.timerQuiet);
+  putPortable("tm_remote", presenceSettings.timerRemote, 8);
+  putPortable("tm_repeat", presenceSettings.timerRepeat, 8);
+  putPortable("tm_dur_ms", presenceSettings.timerDurationMs, 32);
+  putPortable("tm_quiet", presenceSettings.timerQuiet, 8);
   prefs.putString("tm_player", presenceSettings.timerPlayer);
   prefs.putString("tm_media", presenceSettings.timerMedia);
-  prefs.putBool("pnwake", presenceSettings.nightWake);
-  prefs.putUChar("pnwlvl", presenceSettings.nightWakeLevel);
-  prefs.putBool("hapon", hapticSettings.enabled);
-  prefs.putUChar("happin", hapticSettings.pin);
-  prefs.putUChar("hapstr", hapticSettings.strength);
-  prefs.putUChar("hapms", hapticSettings.pulseMs);
-  prefs.putBool("audon", audioSettings.enabled);
+  putPortable("pnwake", presenceSettings.nightWake, 8);
+  putPortable("pnwlvl", presenceSettings.nightWakeLevel, 8);
+  putPortable("hapon", hapticSettings.enabled, 8);
+  putPortable("happin", hapticSettings.pin, 8);
+  putPortable("hapstr", hapticSettings.strength, 8);
+  putPortable("hapms", hapticSettings.pulseMs, 8);
+  putPortable("audon", audioSettings.enabled, 8);
   prefs.putUChar("audvol", audioSettings.volume);
-  prefs.putBool("audnight", audioSettings.nightMute);
-  prefs.putBool("audclk", audioSettings.click);
-  prefs.putBool("audremote", audioSettings.remoteEnabled);
-  prefs.putBool("tts_on", audioSettings.ttsEnabled);
-  prefs.putBool("tts_cache", audioSettings.ttsCache);
+  putPortable("audnight", audioSettings.nightMute, 8);
+  putPortable("audclk", audioSettings.click, 8);
+  putPortable("audremote", audioSettings.remoteEnabled, 8);
+  putPortable("tts_on", audioSettings.ttsEnabled, 8);
+  putPortable("tts_cache", audioSettings.ttsCache, 8);
   prefs.putString("tts_provider", audioSettings.ttsProvider);
   prefs.putString("tts_player", audioSettings.ttsPlayer);
   prefs.putString("tts_lang", audioSettings.ttsLanguage);
@@ -539,6 +957,7 @@ void saveSettings() {
     if (id.length()) ids += (ids.length() ? "," : "") + id;
   prefs.putString("pent", ids);
   prefs.end();
+  finishPortableSave();
 }
 
 bool factoryResetSettings() {

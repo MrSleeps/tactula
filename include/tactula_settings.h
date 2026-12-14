@@ -231,6 +231,14 @@ bool validWallEvery(int minutes);
 bool validFrameEvery(int minutes);
 void loadSettings();
 void saveSettings();
+// Automatically staged noncredential scalar settings migration. Reclamation
+// is gated by healthy application runtime and OTA verification in main.cpp.
+const char* portableSettingsStatus();
+bool portableSettingsNeedsMaintenance();
+void finishPortableSettingsMigration();
+bool preparePortableSettings(String& error); // explicit retry/resume only
+bool reclaimPortableSettings(String& error);
+bool restorePortableSettings(String& error);
 // Loop-only volume update, persisted to the same key as the Sounds page.
 // Does not rewrite unrelated settings or start/stop any audio task.
 bool saveAudioVolume(uint8_t volume);

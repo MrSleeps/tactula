@@ -7,6 +7,9 @@
 #include <atomic>
 #include <Preferences.h>
 #include <esp_system.h>
+#include <esp_app_desc.h>
+#include <nvs.h>
+#include <cstring>
 #include "debug_log.h"
 
 #if defined(TACTULA_P4_CACHE_SAFE_SCANOUT)
@@ -48,30 +51,91 @@ constexpr uint8_t DMA_AUTO = 0, DMA_PENDING = 1, DMA_RECOVERY = 2,
 bool bootReloadPending = false;
 bool recoveryBoot = false;
 bool retryAttempt = false;
+// Only the loop/boot owner reads or updates the persisted mode.
+uint8_t currentBootMode = 0xff;
+constexpr uint8_t modeForImage(uint8_t mode, bool changed) {
+    return changed && mode != DMA_DISABLED ? DMA_AUTO : mode;
+}
+constexpr uint8_t modeAfterReset(uint8_t mode, bool normalReset) {
+    return mode == DMA_PENDING ? (normalReset ? DMA_AUTO : DMA_RECOVERY) :
+           mode == DMA_RETRY_PENDING ? (normalReset ? DMA_RETRY_READY : DMA_LOCKED) : mode;
+}
+static_assert(modeForImage(DMA_LOCKED, true) == DMA_AUTO);
+static_assert(modeForImage(DMA_LOCKED, false) == DMA_LOCKED);
+static_assert(modeForImage(DMA_DISABLED, true) == DMA_DISABLED);
+static_assert(modeAfterReset(DMA_PENDING, false) == DMA_RECOVERY);
+static_assert(modeAfterReset(DMA_RETRY_PENDING, false) == DMA_LOCKED);
+static_assert(modeAfterReset(DMA_LOCKED, true) == DMA_LOCKED);
 bool storeDmaBootMode(uint8_t mode) {
     Preferences prefs;
     if (!prefs.begin("p4dma", false)) return false;
     const bool ok = prefs.putUChar("bootmode", mode) == 1;
     prefs.end();
+    if (ok) currentBootMode = mode;
     return ok;
 }
 bool armDmaBoot() {
     Preferences prefs;
     if (!prefs.begin("p4dma", false)) return false;
     uint8_t mode = prefs.getUChar("bootmode", DMA_AUTO);
+    // The ELF identity changes even when two development builds have the same
+    // displayed version. Keep explicit user disable across firmware changes.
+    // Write the reset mode BEFORE the fingerprint; never enable live DMA
+    // if persisting either fails. A missing fingerprint migrates old locks.
+    const auto* app = esp_app_get_description();
+    if (!app) { prefs.end(); return false; }
+    uint8_t previous[sizeof(app->app_elf_sha256)]{};
+    const bool hasIdentity = prefs.getBytesLength("elfsha") == sizeof(previous) &&
+                             prefs.getBytes("elfsha", previous, sizeof(previous)) == sizeof(previous);
+    const bool changed = !hasIdentity ||
+                         std::memcmp(previous, app->app_elf_sha256, sizeof(previous)) != 0;
+    if (changed) {
+        mode = modeForImage(mode, true);
+        // Use the native NVS API here so we can distinguish a full partition,
+        // fragmentation or another write error from a simple Preferences failure.
+        prefs.end();
+        nvs_handle_t handle;
+        esp_err_t err = nvs_open("p4dma", NVS_READWRITE, &handle);
+        const char* stage = "open";
+        if (err == ESP_OK) {
+            stage = "bootmode";
+            err = nvs_set_u8(handle, "bootmode", mode);
+            if (err == ESP_OK) err = nvs_commit(handle);
+            if (err == ESP_OK) {
+                stage = "elfsha";
+                err = nvs_set_blob(handle, "elfsha", app->app_elf_sha256, sizeof(previous));
+                if (err == ESP_OK) err = nvs_commit(handle);
+            }
+            nvs_close(handle);
+        }
+        if (err != ESP_OK) {
+            nvs_stats_t stats{};
+            if (nvs_get_stats(nullptr, &stats) == ESP_OK)
+                debugSerial.printf("Deck: P4 DMA guard NVS %s: %s; available=%u free=%u total=%u\n",
+                    stage, esp_err_to_name(err), (unsigned)stats.available_entries,
+                    (unsigned)stats.free_entries, (unsigned)stats.total_entries);
+            else debugSerial.printf("Deck: P4 DMA guard NVS %s: %s\n", stage, esp_err_to_name(err));
+            debugSerial.println("Deck: P4 DMA guard could not persist firmware identity; legacy retained");
+            return false;
+        }
+        if (!prefs.begin("p4dma", false)) {
+            debugSerial.println("Deck: P4 DMA guard could not reopen NVS; legacy retained");
+            return false;
+        }
+        debugSerial.println("Deck: P4 DMA guard firmware identity changed; retry allowance reset (unless disabled)");
+    }
+    currentBootMode = mode;
     const auto reason = esp_reset_reason();
     // A requested restart (including OTA) or power cycle is not evidence
     // that the display driver crashed. Other interrupted attempts fall back.
     const bool normalReset = reason == ESP_RST_SW || reason == ESP_RST_POWERON ||
                              reason == ESP_RST_EXT || reason == ESP_RST_DEEPSLEEP;
-    if (mode == DMA_PENDING)
-        mode = normalReset ? DMA_AUTO : DMA_RECOVERY;
-    else if (mode == DMA_RETRY_PENDING)
-        mode = normalReset ? DMA_RETRY_READY : DMA_LOCKED;
+    mode = modeAfterReset(mode, normalReset);
 
     if (mode == DMA_RECOVERY || mode == DMA_LOCKED || mode == DMA_DISABLED) {
         const bool saved = prefs.putUChar("bootmode", mode) == 1;
         prefs.end();
+        currentBootMode = saved ? mode : 0xff;
         recoveryBoot = saved && mode == DMA_RECOVERY;
         debugSerial.println(mode == DMA_RECOVERY ?
             "Deck: P4 boot DMA legacy (automatic recovery)" :
@@ -86,8 +150,10 @@ bool armDmaBoot() {
         return false;
     }
     retryAttempt = mode == DMA_RETRY_READY;
-    const bool ok = prefs.putUChar("bootmode", retryAttempt ? DMA_RETRY_PENDING : DMA_PENDING) == 1;
+    const uint8_t pending = retryAttempt ? DMA_RETRY_PENDING : DMA_PENDING;
+    const bool ok = prefs.putUChar("bootmode", pending) == 1;
     prefs.end();
+    currentBootMode = ok ? pending : 0xff;
     if (ok && retryAttempt) debugSerial.println("Deck: P4 automatic live DMA retry");
     return ok;
 }
@@ -185,6 +251,19 @@ bool testLiveReload() {
 
 bool liveReloadActive() {
     return liveReload.load(std::memory_order_acquire);
+}
+
+const char* dmaBootStatus() {
+    switch (currentBootMode) {
+        case DMA_AUTO: return liveReloadActive() ? "active" : "armed";
+        case DMA_PENDING:
+        case DMA_RETRY_PENDING: return liveReloadActive() ? "validating" : "armed";
+        case DMA_RECOVERY: return "recovering";
+        case DMA_RETRY_READY: return "armed";
+        case DMA_LOCKED: return "locked";
+        case DMA_DISABLED: return "disabled";
+        default: return "unavailable";
+    }
 }
 
 void confirmDmaBoot() {

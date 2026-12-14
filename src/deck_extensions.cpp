@@ -2,6 +2,7 @@
 #include "deck_extensions.h"
 #include "deck_extension_policy.h"
 #include "deck_extension_verify.h"
+#include "crash_log.h"
 #include "deck_native.h"
 #include "deck_config.h"
 #include "deck_panel.h"
@@ -167,15 +168,21 @@ JsonVariantConst entry(const JsonDocument& d,const String& key){for(JsonVariantC
 bool manifest(const String& path,const String& key,JsonDocument& d,String& raw,String& e){
  if(!readText(path,raw))return fail(e,"Missing or unreadable installed manifest");
  if(!verifyOfficialExtensionEnvelope(raw,d,e))return false;
- if(!extensionReleasePolicy(d.as<JsonVariantConst>(),FW_VERSION,e)||key!=d["id"].as<const char*>())return fail(e,"Installed manifest incompatible");
+ if(!extensionReleasePolicy(d.as<JsonVariantConst>(),FW_VERSION,e))return false;
+ if(key!=d["id"].as<const char*>())return fail(e,"Installed manifest ID mismatch");
  return true;
 }
 bool permitted(const String& key,const String& m,const String& bin,String& e){
  JsonDocument r(psramJson()),c(psramJson());String raw,cat;
+ extensionCrashTrace("verify manifest",key.c_str());
  if(!manifest(m,key,r,raw,e))return false;
+ extensionCrashTrace("verify catalogue",key.c_str());
  if(!cached(c,cat))return fail(e,"Verified catalogue unavailable");
  if(extensionRevoked(c.as<JsonVariantConst>(),r["sha256"].as<const char*>()))return fail(e,"Extension revoked");
- return verifyExtensionFile(bin.c_str(),r["size"].as<size_t>(),r["sha256"].as<const char*>(),e);
+ extensionCrashTrace("verify ELF",key.c_str());
+ const bool ok=verifyExtensionFile(bin.c_str(),r["size"].as<size_t>(),r["sha256"].as<const char*>(),e);
+ extensionCrashTrace(ok?"verified ELF":"ELF rejected",key.c_str());
+ return ok;
 }
 // Managed ELF/manifest writes are serialized by extensionBusy() and the
 // native manager's signed-release guard. Read all installed managed releases,
@@ -262,7 +269,7 @@ void worker(void*){
        ok=fetch(r["url"].as<const char*>(),n,nullptr,nullptr,e,jobBinary);
        if(ok){
          uint8_t digest[32];char hex[65]={};
-         if(mbedtls_sha256(jobBinary,n,digest,0))ok=fail(e,"Extension SHA-256 calculation failed");
+         if(extensionSha256(jobBinary,n,digest))ok=fail(e,"Extension SHA-256 calculation failed");
          else{
            for(size_t i=0;i<32;++i)snprintf(hex+i*2,3,"%02x",(unsigned)digest[i]);
            if(strcmp(hex,r["sha256"].as<const char*>()))ok=fail(e,"Extension SHA-256 verification failed");

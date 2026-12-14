@@ -181,7 +181,9 @@ void setup() {
   delay(200);
   debugSerial.println();
   debugSerial.println(PRODUCT_NAME " " FW_VERSION " boot");
-#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  debugSerial.println("Waveshare wallpaper: paced background preparation with headroom guard");
+#elif defined(BOARD_IS_JC8012P4A1C)
   debugSerial.println("P4 wallpaper: compressed JPEG staging");
 #endif
   debugSerial.printf("Reset reason: %d\n", (int)esp_reset_reason());
@@ -225,6 +227,8 @@ void setup() {
   // Configure TLS before any network task can start in either edition.
   if (!tlsPsramInstall()) debugSerial.println("TLS: could not install PSRAM allocator");
 
+  // Archive the old crash record first to free NVS space for migration metadata.
+  crashLogStorageBegin();
   loadSettings();
   firmwareUpdate::begin();
   const esp_partition_t* runningOta = esp_ota_get_running_partition();
@@ -294,8 +298,9 @@ void setup() {
 }
 
 void loop() {
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
-  static const uint32_t recoveryLoopStart = millis();
+  static const uint32_t healthyLoopStart = millis();
+#if defined(BOARD_IS_JC8012P4A1C)
+  const uint32_t recoveryLoopStart = healthyLoopStart;
 #endif
   esp_task_wdt_reset();
   static uint32_t lastHeapLog = 0;
@@ -331,7 +336,7 @@ void loop() {
   // Only clear the persistent provisional flag after the web/application
   // loop has survived startup and at least one image was presented.
 #if defined(BOARD_IS_WAVESHARE_7B)
-  if (millis() >= 60000) p4Board::confirmDmaBoot();
+  p4Board::pollDmaHealth();
 #else
   if (millis() - recoveryLoopStart >= 60000U) p4Board::confirmDmaBoot();
 #endif
@@ -350,10 +355,29 @@ void loop() {
       sOtaBootValidationPending = false;
     }
   }
+  // Do not remove legacy values on a provisional OTA boot, during update
+  // activity or before the dashboard has survived one minute of loop runtime.
+  if (portableSettingsNeedsMaintenance() &&
+      millis() - healthyLoopStart >= 60000U &&
+      !sOtaBootValidationPending && getScreenState() == SCREEN_DECK && !webOtaBusy()
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+      && !deck::extensionBusy() && !deck::extensionTransitioning()
+#endif
+      ) {
+    const auto update = firmwareUpdate::snapshot();
+    esp_ota_img_states_t state;
+    const auto* running = esp_ota_get_running_partition();
+    const bool unsafeImage = running &&
+      esp_ota_get_state_partition(running, &state) == ESP_OK &&
+      (state == ESP_OTA_IMG_NEW || state == ESP_OTA_IMG_PENDING_VERIFY ||
+       state == ESP_OTA_IMG_INVALID || state == ESP_OTA_IMG_ABORTED);
+    if (!unsafeImage && !update.downloading && !update.staged && !update.remoteInstalling)
+      finishPortableSettingsMigration();
+  }
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   p4Trace::run(p4Trace::Stage::PrinterService, [] { deck::officeBambuTick(); });
 #endif
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
   // A recovered device retries the optimised driver once, without a user
   // pressing anything. Wait for a full minute of application-loop runtime
   // and never interrupt a provisional image or an active update.
@@ -365,11 +389,15 @@ void loop() {
 #endif
       ) {
     const auto ota = firmwareUpdate::snapshot();
-    if (!ota.downloading && !ota.staged && !ota.remoteInstalling &&
-        p4Board::rearmDmaRecovery()) {
-      debugSerial.println("Deck: restarting once to restore live DMA automatically");
-      Serial.flush();
-      ESP.restart();
+    if (!ota.downloading && !ota.staged && !ota.remoteInstalling) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+      p4Board::confirmDmaBoot();
+#endif
+      if (p4Board::rearmDmaRecovery()) {
+        debugSerial.println("Deck: restarting once to restore live DMA automatically");
+        Serial.flush();
+        ESP.restart();
+      }
     }
   }
 #endif

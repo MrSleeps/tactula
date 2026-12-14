@@ -17,7 +17,7 @@ namespace p4Trace {
 enum class Stage : uint8_t {
     Wifi, Web, Ota, Backlight, Daily, PrinterService, PrinterUi, SystemScreen, Mqtt,
     TileImages, Wallpaper, HomeAssistant, Layout, Render, Snapshots, UiHousekeeping,
-    ClimateHttp, Diagnostics, HeapInspect, DiagnosticOutput, FaultOutput, PhotoFrame, Extensions, Count
+    ClimateHttp, Diagnostics, HeapInspect, DiagnosticOutput, FaultOutput, PhotoFrame, Extensions, WallpaperCommit, Count
 };
 enum class Worker : uint8_t { PanelBuild, PanelSend, WallpaperDecode, HaRegistry, Count };
 enum class HttpPhase : uint8_t { Client, Auth, Handler, Upload, Write, Cleanup };
@@ -33,7 +33,7 @@ inline const char* stageName(unsigned i) {
     static constexpr const char* names[] = {
         "wifi", "web", "ota", "backlight", "daily", "printer_svc", "printer_ui", "system", "mqtt",
         "icons", "wallpaper", "ha", "layout", "lvgl", "snapshots", "ui_misc", "climate_http",
-        "diagnostics", "heap_inspect", "diag_output", "fault_output", "photo_frame", "extensions"
+        "diagnostics", "heap_inspect", "diag_output", "fault_output", "photo_frame", "extensions", "wall_commit"
     };
     static_assert(sizeof(names) / sizeof(names[0]) == static_cast<unsigned>(Stage::Count),
                   "Missing P4 trace stage name");
@@ -68,6 +68,15 @@ inline History& history() {
 }
 inline void record(Stage stage, uint32_t start, uint32_t end, uint8_t core) {
     auto& h = history();
+#if defined(BOARD_IS_WAVESHARE_7B)
+    // Repeated short web polls crowded out other stages in the fault ring.
+    // Preserve a representative sample and every invocation >= 5 ms.
+    static uint32_t lastShortWeb = 0;
+    if (stage == Stage::Web && end-start < 5000U) {
+        if (lastShortWeb && end-lastShortWeb < 10000U) return;
+        lastShortWeb=end;
+    }
+#endif
     // Keep every expensive invocation and sample shorter work at 1 ms.
     // This bounds memory while retaining a useful lead-up to a late frame.
     if (end - start < 100 && h.count && end - h.lastSample < 1000) return;
@@ -152,7 +161,15 @@ public:
         const bool client = phase_ == HttpPhase::Client;
         const bool registered = phase_ == HttpPhase::Auth || phase_ == HttpPhase::Handler ||
                                 phase_ == HttpPhase::Upload;
-        if (registered || end - start_ >= 1000U || (client && h.callbacks != callbacksAtStart_)) {
+        bool retain = registered || end - start_ >= 1000U || (client && h.callbacks != callbacksAtStart_);
+#if defined(BOARD_IS_WAVESHARE_7B)
+        static uint32_t lastIdleClient = 0;
+        if (retain && client && h.callbacks == callbacksAtStart_ && end-start_ < 5000U) {
+            if (lastIdleClient && end-lastIdleClient < 10000U) retain=false;
+            else lastIdleClient=end;
+        }
+#endif
+        if (retain) {
             const char* label = client ?
                 (h.callbacks != callbacksAtStart_ ? "(callback dispatched)" : "(no handler dispatched)") :
                 h.route;

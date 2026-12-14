@@ -1589,7 +1589,7 @@
   // Do not add polling or scan extension storage for the Overview.
   function setOverviewWarning(id, visible) {
     $(id).classList.toggle("hidden", !visible);
-    const any = ["overviewNativeRecovery", "overviewNativeFailures", "overviewUnexpectedReset"]
+    const any = ["overviewNativeRecovery", "overviewNativeFailures", "overviewUnexpectedReset", "overviewDmaRecovery"]
       .some(key => !$(key).classList.contains("hidden"));
     $("overviewWarnings").classList.toggle("hidden", !any);
   }
@@ -1606,8 +1606,95 @@
       String(m.installed_id) + ": " + String(m.last_error)).join(" · ");
     setOverviewWarning("overviewNativeFailures", failed.length > 0);
   }
+  let dmaActionBusy = false;
+  function updateDmaRecovery(s) {
+    const trialSupported = typeof s.waveshare_dma_live === "boolean";
+    $("waveshareDmaTrialCard").classList.toggle("hidden",!trialSupported);
+    $("waveshareDmaTry").classList.toggle("hidden",!trialSupported);
+    if(trialSupported){
+      $("waveshareDmaTrialStatus").textContent = "Hardware underrun probe: " + (s.waveshare_underrun_probe ? "active" : "unavailable") +
+        "; observed underruns: " + (s.waveshare_underrun_probe ? (s.waveshare_observed_underruns ?? 0) : "unknown") +
+        "; handoff timeouts: " + (s.waveshare_handoff_timeouts ?? 0) +
+        "; slow reload bands: " + (s.waveshare_reload_slow_bands ?? 0) + ".";
+      $("waveshareDmaTry").disabled=s.p4_dma_mode==="disabled" || dmaActionBusy || awaitingOtaRestart;
+    }
+    const supported = typeof s.p4_dma_mode === "string" && typeof s.p4_dma_live === "boolean";
+    $("p4DmaRecoveryCard").classList.toggle("hidden", !supported);
+    const details = {
+      active: "Live DMA is active.",
+      validating: "Live DMA is active; startup validation is in progress.",
+      recovering: "Legacy display mode. The device will automatically retry live DMA after a healthy recovery boot.",
+      locked: "Legacy display mode. The automatic retry failed; live DMA is locked for this firmware build.",
+      disabled: "Live DMA was explicitly disabled.",
+      armed: "Live DMA is enabled for the next restart.",
+      unavailable: "Live DMA status is unavailable. The device has retained its legacy display mode."
+    };
+    const description = supported ? (details[s.p4_dma_mode] || details.unavailable) : "";
+    $("p4DmaRecoveryStatus").textContent = description;
+    $("overviewDmaDetails").textContent = description;
+    setOverviewWarning("overviewDmaRecovery", supported && !s.p4_dma_live);
+    $("p4DmaEnable").disabled = $("overviewDmaEnable").disabled =
+      !supported || s.p4_dma_live || dmaActionBusy || awaitingOtaRestart;
+    $("p4DmaEnable").classList.toggle("hidden", supported && s.p4_dma_live);
+  }
+  async function enableLiveDma() {
+    if (dmaActionBusy || awaitingOtaRestart || firmwareUploadInProgress) return;
+    if (!confirm("Enable live DMA and restart the device? If startup fails, automatic recovery will remain enabled.")) return;
+    dmaActionBusy = true;
+    $("p4DmaEnable").disabled = $("overviewDmaEnable").disabled = true;
+    try {
+      const result = await getJson("/api/deck/dma-enable-boot", {
+        method: "POST", body: new URLSearchParams({restart: "1"})
+      });
+      showToast(result.message || "Live DMA enabled. Restarting...", false);
+      waitForOtaRestart();
+    } catch (error) {
+      dmaActionBusy = false;
+      showToast(error.message, true);
+      $("p4DmaEnable").disabled = $("overviewDmaEnable").disabled = false;
+    }
+  }
+  $("waveshareDmaTry").addEventListener("click",async()=>{
+    if(dmaActionBusy || awaitingOtaRestart || firmwareUploadInProgress)return;
+    if(!confirm("Use the original Waveshare display driver and restart? Live DMA will remain disabled until you enable it again."))return;
+    dmaActionBusy=true;$("waveshareDmaTry").disabled=true;
+    try{
+      const result=await getJson("/api/deck/dma-enable-boot",{method:"POST",body:new URLSearchParams({enabled:"0",restart:"1"})});
+      showToast(result.message || "Original driver selected. Restarting...",false);
+      waitForOtaRestart();
+    }catch(error){dmaActionBusy=false;$("waveshareDmaTry").disabled=false;showToast(error.message,true);}
+  });
+  $("p4DmaEnable").addEventListener("click", enableLiveDma);
+  $("overviewDmaEnable").addEventListener("click", enableLiveDma);
+  function updateExtensionTraceStatus(s) {
+    const supported=typeof s.extension_sha_software==="boolean";
+    $("extensionTraceCard").classList.toggle("hidden",!supported);
+    if(!supported)return;
+    $("extensionShaStatus").textContent="Extension SHA-256: "+(s.extension_sha_software?"software (default)":"hardware (this boot only)");
+    $("extensionShaSoftware").disabled=s.extension_sha_software;
+    $("extensionShaHardware").disabled=!s.extension_sha_software;
+  }
+  async function refreshExtensionTrace(){
+    try{
+      const data=await getJson("/api/deck/extension-trace");
+      updateExtensionTraceStatus({extension_sha_software:data.software});
+      $("extensionTraceOutput").textContent=[data.last_crash,data.trace].filter(Boolean).join("\n\n")||"No recorded extension crash trace.";
+    }catch(e){showToast(e.message,true);}
+  }
+  async function setExtensionSha(mode){
+    if(mode==="hardware"&&!confirm("Hardware SHA may reproduce the crash. Test this boot only?"))return;
+    try{
+      const result=await getJson("/api/deck/extension-trace",{method:"POST",headers:{"X-Tactula-Cleanup":"1"},body:new URLSearchParams({mode})});
+      showToast(result.message);await refreshExtensionTrace();
+    }catch(e){showToast(e.message,true);}
+  }
+  $("extensionShaSoftware").addEventListener("click",()=>setExtensionSha("software"));
+  $("extensionShaHardware").addEventListener("click",()=>setExtensionSha("hardware"));
+  $("extensionTraceRefresh").addEventListener("click",refreshExtensionTrace);
   function updateOverviewStatusWarnings(s) {
+    updateExtensionTraceStatus(s);
     updateOverviewRecovery(s.native_autostart_recovery);
+    updateDmaRecovery(s);
     const reasons = {panic:"Firmware panic", int_wdt:"Interrupt watchdog", task_wdt:"Task watchdog",
       wdt:"Watchdog", brownout:"Power supply brownout"};
     const reason = Object.prototype.hasOwnProperty.call(reasons,s.reset_reason) ? reasons[s.reset_reason] : "";
@@ -2024,19 +2111,105 @@
       $("backupFile").value = "";
     }
   }
+  let nvsInspectBusy = false;
+  let nvsInspectGeneration = 0;
+  async function inspectNvsKeys(name, target, offset = 0) {
+    if (nvsInspectBusy) return;
+    nvsInspectBusy = true;
+    const generation = nvsInspectGeneration;
+    target.textContent = "Loading key metadata...";
+    try {
+      const data = await getJson("/api/nvs/keys?" + new URLSearchParams({namespace: name, offset: String(offset)}));
+      if (generation !== nvsInspectGeneration) return;
+      target.replaceChildren();
+      const hint = document.createElement("p");
+      hint.className = "field-hint";
+      hint.textContent = "Payload bytes, not flash allocation. String sizes include the terminator. Values are never displayed.";
+      target.append(hint);
+      const list = document.createElement("dl");
+      list.className = "facts";
+      for (const item of data.keys || []) {
+        const row = document.createElement("div");
+        const key = document.createElement("dt"), meta = document.createElement("dd");
+        key.textContent = item.key;
+        meta.textContent = item.type + (Number.isInteger(item.bytes) ? " · " + item.bytes + " bytes" : " · size unavailable") +
+          (item.purpose ? " · " + item.purpose : "");
+        row.append(key, meta);
+        list.append(row);
+      }
+      target.append(list);
+      if (!(data.keys || []).length) {
+        const empty = document.createElement("p"); empty.textContent = "No keys on this page."; target.append(empty);
+      }
+      const controls = document.createElement("div"); controls.className = "maintenance-actions";
+      for (const [label, next, enabled] of [["Previous", Math.max(0, offset - 24), offset > 0],
+          ["Next", offset + 24, data.more === true]]) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "btn";
+        b.textContent = label; b.disabled = !enabled;
+        b.addEventListener("click", () => inspectNvsKeys(name, target, next));
+        controls.append(b);
+      }
+      target.append(controls);
+    } catch (e) {
+      if (generation === nvsInspectGeneration) target.textContent = "Could not inspect keys: " + e.message;
+    } finally { nvsInspectBusy = false; }
+  }
   async function refreshNvsStorage() {
+    if (nvsInspectBusy) return;
+    nvsInspectBusy = true;
+    ++nvsInspectGeneration;
     const summary = $("nvsSummary"), rows = $("nvsNamespaces");
+    $("nvsRefresh").disabled = true;
     rows.replaceChildren();
     try {
       const data = await getJson("/api/nvs");
-      summary.textContent = data.used + " / " + data.total + " entries used; " + data.free +
-        " reported free. Legacy migration: " + (data.migrationComplete ? "verified" : "not marked complete") + ".";
+      const portable = data.portableSettings;
+      const descriptions = {
+        nvs: "No eligible saved settings have been migrated yet. Migration is automatic on boot.",
+        prepared: "Settings file prepared. Cleanup will follow a verified healthy boot.",
+        verified: "Verified settings file loaded. Cleanup will run automatically after healthy runtime and firmware verification.",
+        active: "Automatic migration complete. Selected scalar settings use LittleFS.",
+        paused: "Settings restored to NVS for downgrade. Automatic migration is paused.",
+        prepare_failed: "Migration could not prepare the settings file or marker. Original settings retained; see debug logs.",
+        cleanup_pending: "Settings file is active; cleanup was interrupted and will resume on the next healthy boot.",
+        error: "Settings file unavailable or a save failed. Automatic cleanup blocked; see debug logs."
+      };
+      $("nvsPortableStatus").textContent = descriptions[portable] || "Migration not supported by this firmware.";
+      const retry = portable === "paused" || portable === "prepare_failed";
+      $("nvsPortablePrepare").classList.toggle("hidden", !retry);
+      $("nvsPortablePrepare").disabled = !retry;
+      $("nvsPortableRestore").disabled = !["verified", "active", "cleanup_pending"].includes(portable);
+      const available = Number.isInteger(data.available) ? data.available + " available for storage; " : "";
+      const reserved = Number.isInteger(data.reserved) ? " (" + data.reserved + " reserved)" : "";
+      summary.textContent = data.used + " / " + data.total + " entries used; " + available + data.free +
+        " total free" + reserved + ". Legacy migration: " + (data.migrationComplete ? "verified" : "not marked complete") + ".";
+      if (Number.isInteger(data.available) && data.available < 16)
+        summary.textContent += " Low available storage: saving settings may fail.";
       for (const [name, info] of Object.entries(data.namespaces || {}).sort(([a], [b]) => a.localeCompare(b))) {
         const row = document.createElement("div");
         row.className = "maintenance-actions";
         const label = document.createElement("span");
         label.textContent = name + ": " + info.entries + " entries";
         row.append(label);
+        if (name === "jc8012") {
+          const protectedLabel = document.createElement("span");
+          protectedLabel.className = "field-hint";
+          protectedLabel.textContent = "Protected touchscreen firmware";
+          row.append(protectedLabel);
+        }
+        const detail = document.createElement("div");
+        detail.className = "hidden";
+        const inspect = document.createElement("button");
+        inspect.type = "button"; inspect.className = "btn"; inspect.textContent = "Inspect keys";
+        inspect.addEventListener("click", () => {
+          if (!detail.classList.contains("hidden")) {
+            detail.classList.add("hidden"); inspect.textContent = "Inspect keys"; return;
+          }
+          if (nvsInspectBusy) return;
+          detail.classList.remove("hidden"); inspect.textContent = "Hide keys";
+          inspectNvsKeys(name, detail);
+        });
+        row.append(inspect);
         if (info.cleanupAllowed) {
           const button = document.createElement("button");
           button.type = "button";
@@ -2061,11 +2234,35 @@
           });
           row.append(button);
         }
-        rows.append(row);
+        rows.append(row, detail);
       }
     } catch (e) { summary.textContent = "Could not inspect storage: " + e.message; }
+    finally { nvsInspectBusy = false; $("nvsRefresh").disabled = false; }
   }
   $("nvsRefresh").addEventListener("click", refreshNvsStorage);
+  async function migrateNvsSettings(action) {
+    if (nvsInspectBusy || firmwareUploadInProgress || awaitingOtaRestart) return;
+    const warning = action === "prepare"
+      ? "Retry or resume automatic migration? The device will restart and reclaim verified settings after a healthy boot."
+      : "Restore all migrated values to NVS and pause automatic migration? This requires sufficient NVS space. The LittleFS file remains authoritative if any write fails.";
+    if (prompt(warning + "\n\nType " + action + " to confirm.") !== action) return;
+    nvsInspectBusy = true;
+    $("nvsPortablePrepare").disabled = $("nvsPortableRestore").disabled = true;
+    try {
+      const result = await getJson("/api/nvs/migrate", {
+        method: "POST", headers: {"X-Tactula-Cleanup": "1"},
+        body: new URLSearchParams({action, confirmation: action})
+      });
+      showToast(result.message);
+      waitForOtaRestart();
+    } catch (e) { showToast(e.message, true); }
+    finally {
+      nvsInspectBusy = false;
+      if (!awaitingOtaRestart) await refreshNvsStorage();
+    }
+  }
+  $("nvsPortablePrepare").addEventListener("click", () => migrateNvsSettings("prepare"));
+  $("nvsPortableRestore").addEventListener("click", () => migrateNvsSettings("restore"));
   $("backupExport").addEventListener("click", exportConfiguration);
   $("backupImport").addEventListener("click", () => $("backupFile").click());
   $("backupFile").addEventListener("change", () => importConfiguration($("backupFile").files[0]));

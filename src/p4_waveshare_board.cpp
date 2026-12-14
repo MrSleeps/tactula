@@ -10,6 +10,7 @@
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
 #include <atomic>
+#include <algorithm>
 #include <cstring>
 #include <esp_attr.h>
 #include <sdkconfig.h>
@@ -22,6 +23,14 @@
 #include <esp_timer.h>
 #include <esp_memory_utils.h>
 #include <esp_private/dw_gdma.h>
+#include <hal/dw_gdma_ll.h>
+#include <hal/mipi_dsi_brg_ll.h>
+#include <esp_intr_alloc.h>
+#include <esp_system.h>
+#include <esp_app_desc.h>
+#include <cstdlib>
+#include <Preferences.h>
+#include "waveshare_dma_recovery.h"
 #include <hal/axi_icm_ll.h>
 #include <esp32p4/rom/cache.h>
 #include <soc/cache_reg.h>
@@ -30,6 +39,112 @@
 #include <driver/gpio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+// The exact Arduino 3.3.13 IDF DPI source (a45de8cc) allocates one
+// MEM -> DSI channel and restarts its single-descriptor list on completion.
+// Linker wrappers select reload only for that channel during panel creation.
+// No opaque SDK structure casts, channel scanning or live mode switching.
+namespace {
+bool creatingDpi=false, reloadRequested=false, initializingDpi=false, reloadConfigured=false;
+DRAM_ATTR dw_gdma_channel_handle_t reloadChannel=nullptr;
+uint16_t* reloadSource=nullptr;
+int reloadChannelId=-1;
+DRAM_ATTR intr_handler_t originalBridgeIsr=nullptr;
+DRAM_ATTR volatile uint32_t bridgeUnderruns=0;
+DRAM_ATTR bool bridgeProbeInstalled=false;
+portMUX_TYPE bridgeMux=portMUX_INITIALIZER_UNLOCKED;
+
+void IRAM_ATTR countBridgeUnderruns(void* arg) {
+  if (mipi_dsi_brg_ll_get_interrupt_status(&MIPI_DSI_BRIDGE) & MIPI_DSI_BRG_LL_EVENT_UNDERRUN) {
+    portENTER_CRITICAL_ISR(&bridgeMux);
+    ++bridgeUnderruns;
+    portEXIT_CRITICAL_ISR(&bridgeMux);
+  }
+  originalBridgeIsr(arg); // Stock handler still owns interrupt acknowledgement and VSYNC.
+}
+
+uint32_t observedUnderruns() {
+  portENTER_CRITICAL(&bridgeMux);
+  const uint32_t count=bridgeUnderruns;
+  portEXIT_CRITICAL(&bridgeMux);
+  return count;
+}
+
+esp_err_t configureReload(dw_gdma_channel_handle_t chan) {
+  if (!reloadSource || (uintptr_t(reloadSource)&127u)) return ESP_ERR_INVALID_STATE;
+  dw_gdma_block_transfer_config_t cfg={};
+  cfg.src.addr=uint32_t(uintptr_t(reloadSource));
+  cfg.src.burst_mode=DW_GDMA_BURST_MODE_INCREMENT;
+  cfg.src.burst_items=DW_GDMA_BURST_ITEMS_512;
+  cfg.src.burst_len=16;
+  cfg.src.width=DW_GDMA_TRANS_WIDTH_64;
+  cfg.dst.addr=MIPI_DSI_BRG_MEM_BASE;
+  cfg.dst.burst_mode=DW_GDMA_BURST_MODE_FIXED;
+  cfg.dst.burst_items=DW_GDMA_BURST_ITEMS_256;
+  cfg.dst.burst_len=16;
+  cfg.dst.width=DW_GDMA_TRANS_WIDTH_64;
+  cfg.size=deck::FRAME_BYTES/8;
+  esp_err_t err=dw_gdma_channel_config_transfer(chan,&cfg);
+  if(err==ESP_OK) {
+    dw_gdma_block_markers_t markers={};
+    err=dw_gdma_channel_set_block_markers(chan,markers);
+  }
+  reloadConfigured=err==ESP_OK;
+  return err;
+}
+} // namespace
+
+extern "C" {
+esp_err_t __real_dw_gdma_new_channel(const dw_gdma_channel_alloc_config_t*,dw_gdma_channel_handle_t*);
+esp_err_t __real_dw_gdma_channel_register_event_callbacks(dw_gdma_channel_handle_t,dw_gdma_event_callbacks_t*,void*);
+esp_err_t __real_dw_gdma_channel_use_link_list(dw_gdma_channel_handle_t,dw_gdma_link_list_handle_t);
+esp_err_t __real_esp_intr_alloc(int,int,intr_handler_t,void*,intr_handle_t*);
+void mipi_dsi_bridge_isr_handler(void*);
+
+esp_err_t __wrap_dw_gdma_new_channel(const dw_gdma_channel_alloc_config_t* config,dw_gdma_channel_handle_t* out) {
+  if(!creatingDpi || !reloadRequested || !config || !out ||
+     config->src.role!=DW_GDMA_ROLE_MEM || config->dst.role!=DW_GDMA_ROLE_PERIPH_DSI)
+    return __real_dw_gdma_new_channel(config,out);
+  if(reloadChannel || config->src.block_transfer_type!=DW_GDMA_BLOCK_TRANSFER_LIST ||
+     config->dst.block_transfer_type!=DW_GDMA_BLOCK_TRANSFER_LIST) return ESP_ERR_INVALID_STATE;
+  auto copy=*config;
+  copy.src.block_transfer_type=DW_GDMA_BLOCK_TRANSFER_RELOAD;
+  copy.dst.block_transfer_type=DW_GDMA_BLOCK_TRANSFER_RELOAD;
+  const esp_err_t err=__real_dw_gdma_new_channel(&copy,out);
+  if(err==ESP_OK)reloadChannel=*out;
+  return err;
+}
+
+esp_err_t __wrap_dw_gdma_channel_register_event_callbacks(dw_gdma_channel_handle_t chan,dw_gdma_event_callbacks_t* cbs,void* ctx) {
+  if(reloadChannel && chan==reloadChannel) {
+    // Hardware repeats its block. Never install the SDK callback that
+    // would try to restart a linked list on every completed frame.
+    return creatingDpi ? ESP_OK : ESP_ERR_INVALID_STATE;
+  }
+  return __real_dw_gdma_channel_register_event_callbacks(chan,cbs,ctx);
+}
+
+esp_err_t IRAM_ATTR __wrap_dw_gdma_channel_use_link_list(dw_gdma_channel_handle_t chan,dw_gdma_link_list_handle_t list) {
+  if(reloadChannel && chan==reloadChannel) {
+    // Only the initial call from dpi_panel_init may configure the reload.
+    // The SDK's ordinary cache-safe ISR still reaches the real function.
+    if(!initializingDpi || reloadConfigured)return ESP_ERR_INVALID_STATE;
+    return configureReload(chan);
+  }
+  return __real_dw_gdma_channel_use_link_list(chan,list);
+}
+
+esp_err_t __wrap_esp_intr_alloc(int source,int flags,intr_handler_t handler,void* arg,intr_handle_t* out) {
+  if(creatingDpi && handler==mipi_dsi_bridge_isr_handler && !originalBridgeIsr) {
+    originalBridgeIsr=handler;
+    const esp_err_t err=__real_esp_intr_alloc(source,flags,countBridgeUnderruns,arg,out);
+    if(err==ESP_OK)bridgeProbeInstalled=true;
+    else originalBridgeIsr=nullptr;
+    return err;
+  }
+  return __real_esp_intr_alloc(source,flags,handler,arg,out);
+}
+}
+
 namespace p4Board {
 namespace {
 // EK79007 timing and register values from Waveshare's 7B Arduino board profile.
@@ -94,6 +209,122 @@ static void prefetchKeep(){
  if(!REG_GET_BIT(CACHE_L2_CACHE_AUTOLOAD_CTRL_REG,CACHE_L2_CACHE_AUTOLOAD_ENA))
   Cache_Enable_L2_Cache_Autoload();
 }
+using waveshareDma::Mode;
+// Boot task owns this until panel initialisation returns; afterwards only
+// the main task mutates it. The flush task reports fatal failures by panic,
+// never races the main task for NVS and never switches drivers in place.
+Mode bootMode=waveshareDma::Unavailable;
+bool guardWriteFailed=false;
+static bool saveMode(Mode mode) {
+ Preferences prefs;
+ if(!prefs.begin("wsdma",false))return false;
+ const bool ok=prefs.putUChar("mode",uint8_t(mode))==1 &&
+               prefs.getUChar("mode",255)==uint8_t(mode);
+ prefs.end();
+ if(ok){bootMode=mode;guardWriteFailed=false;}
+ return ok;
+}
+
+static bool armReloadBoot() {
+ using namespace waveshareDma;
+ Preferences prefs;
+ if(!prefs.begin("wsdma",false)){
+   debugSerial.println("Waveshare DMA: NVS unavailable; original driver retained");
+   return false;
+ }
+ Mode mode=Mode(prefs.getUChar("mode",uint8_t(Auto)));
+ const auto* app=esp_app_get_description();
+ if(!app){prefs.end();return false;}
+ uint8_t identity[sizeof(app->app_elf_sha256)]{};
+ const bool same=prefs.getBytesLength("elfsha")==sizeof(identity) &&
+   prefs.getBytes("elfsha",identity,sizeof(identity))==sizeof(identity) &&
+   memcmp(identity,app->app_elf_sha256,sizeof(identity))==0;
+ if(!same){
+   mode=forImage(mode,true);
+   // Save reset state before identity. The old trial's "once" key is
+   // deliberately ignored; new builds use the guarded default.
+   if(prefs.putUChar("mode",uint8_t(mode))!=1 ||
+      prefs.getUChar("mode",255)!=uint8_t(mode) ||
+      prefs.putBytes("elfsha",app->app_elf_sha256,sizeof(identity))!=sizeof(identity) ||
+      prefs.getBytes("elfsha",identity,sizeof(identity))!=sizeof(identity) ||
+      memcmp(identity,app->app_elf_sha256,sizeof(identity))!=0){
+     prefs.end();
+     debugSerial.println("Waveshare DMA: cannot save firmware identity; original driver retained");
+     return false;
+   }
+ }
+ prefs.end();
+ const auto reason=esp_reset_reason();
+ const bool normal=reason==ESP_RST_SW || reason==ESP_RST_POWERON ||
+                   reason==ESP_RST_EXT || reason==ESP_RST_DEEPSLEEP;
+ mode=afterReset(mode,normal);
+ const Mode attempt=arm(mode);
+ if(attempt==Unavailable){
+   if(mode!=Recovery && mode!=Locked && mode!=Disabled){
+     debugSerial.println("Waveshare DMA: unknown mode; original driver retained");
+     return false;
+   }
+   if(!saveMode(mode)){
+     debugSerial.println("Waveshare DMA: cannot persist recovery state; original driver retained");
+     return false;
+   }
+   debugSerial.println(mode==Recovery ? "Waveshare DMA: original driver (automatic recovery)" :
+      mode==Locked ? "Waveshare DMA: original driver (retry failed; locked)" :
+      "Waveshare DMA: original driver (manually disabled)");
+   return false;
+ }
+ // Persist provisional state before any DMA channel is created.
+ if(!saveMode(attempt)){
+   debugSerial.println("Waveshare DMA: cannot persist boot guard; original driver retained");
+   return false;
+ }
+ debugSerial.println(attempt==RetryPending ? "Waveshare DMA: automatic live reload retry" :
+                    "Waveshare DMA: live reload enabled; validating startup");
+ return true;
+}
+
+// Deliberately panic rather than perform a normal software restart: the
+// persisted Pending/Active state must be treated as a failed attempt, and
+// no flash writes may be made by a failing display task. The next boot
+// selects the original driver. This also preserves a crash breadcrumb.
+[[noreturn]] static void failReload(const char* reason) {
+ debugSerial.printf("Waveshare DMA: %s; recovering through original driver\n",reason);
+ abort();
+}
+
+static bool reloadRunning() {
+ if(reloadChannelId<0 || reloadChannelId>=DW_GDMA_LL_CHANNELS_PER_GROUP)return false;
+ const auto& regs=DW_GDMA.ch[reloadChannelId];
+ return (DW_GDMA.chen0.val & (1u<<reloadChannelId)) &&
+   regs.cfg0.src_multblk_type==DW_GDMA_BLOCK_TRANSFER_RELOAD &&
+   regs.cfg0.dst_multblk_type==DW_GDMA_BLOCK_TRANSFER_RELOAD;
+}
+
+static bool reloadPosition(size_t& pos) {
+ if(!reloadRunning() || !reloadSource)return false;
+ // The P4 may expose a bus alias of PSRAM; compare the same low 28 bits
+ // as the tested Guition reload implementation.
+ pos=(DW_GDMA.ch[reloadChannelId].sar0.sar0-uint32_t(uintptr_t(reloadSource)))&0x0fffffffu;
+ return pos<deck::FRAME_BYTES;
+}
+
+static bool verifyReload() {
+ if(!reloadConfigured || !reloadChannel ||
+    dw_gdma_channel_get_id(reloadChannel,&reloadChannelId)!=ESP_OK ||
+    !reloadRunning())return false;
+ size_t first=0;
+ bool seen=false;
+ for(unsigned i=0;i<40;++i) {
+   size_t pos=0;
+   if(reloadPosition(pos)) {
+     if(seen && pos!=first)return true;
+     first=pos;seen=true;
+   }
+   delay(2);
+ }
+ return false;
+}
+
 static uint32_t refreshSequence(){
  portENTER_CRITICAL(&refreshMux); uint32_t count=refreshCount; portEXIT_CRITICAL(&refreshMux); return count;
 }
@@ -125,15 +356,26 @@ static bool beginNativePanel(){
  pc.video_timing.h_size=1024; pc.video_timing.v_size=600;
  pc.video_timing.hsync_pulse_width=10; pc.video_timing.hsync_back_porch=160; pc.video_timing.hsync_front_porch=160;
  pc.video_timing.vsync_pulse_width=1; pc.video_timing.vsync_back_porch=23; pc.video_timing.vsync_front_porch=12;
- if(!step("DPI panel",esp_lcd_new_panel_dpi(bus,&pc,&dpi))) return false;
+ creatingDpi=true;
+ const esp_err_t created=esp_lcd_new_panel_dpi(bus,&pc,&dpi);
+ creatingDpi=false;
+ if(!step("DPI panel",created))return false;
+ debugSerial.printf("Waveshare DSI: bridge underrun probe=%d\n",bridgeProbeInstalled?1:0);
+ if(reloadRequested && !reloadChannel)return false;
  for(const auto& cmd: panelInitCommands){
   if(!step("panel command",esp_lcd_panel_io_tx_param(io,cmd.cmd,cmd.data,cmd.data_bytes))) return false;
   if(cmd.delay_ms) delay(cmd.delay_ms);
  }
- if(!step("video start",esp_lcd_panel_init(dpi))) return false;
+ // Framebuffers exist after new_panel_dpi, before video starts.
  void* fb=nullptr;
  if(!step("framebuffer",esp_lcd_dpi_panel_get_frame_buffer(dpi,2,&fb,&second))) return false;
  pixels=static_cast<uint16_t*>(fb);
+ if(reloadRequested)reloadSource=pixels;
+ initializingDpi=reloadRequested;
+ const esp_err_t video=esp_lcd_panel_init(dpi);
+ initializingDpi=false;
+ if(!step("video start",video))return false;
+ if(reloadRequested && !verifyReload())return false;
  refreshSignal=xSemaphoreCreateBinaryStatic(&refreshStorage);
  if(!refreshSignal)return false;
  esp_lcd_dpi_panel_event_callbacks_t callbacks={};
@@ -191,7 +433,7 @@ uint16_t* fb[2]={};
 uint8_t active=0;
 int pending=-1;
 uint32_t pendingAfter=0;
-uint32_t refreshTimeouts=0;
+std::atomic<uint32_t> refreshTimeouts{0};
 bool pwm=false;
 // Development-only panel sleep trial; the existing 5 kHz PWM driver is
 // unchanged. Keep touch, video DMA and the rest of the firmware running.
@@ -211,7 +453,11 @@ bool submitPanelPowerCommand(int command){
  return err==ESP_OK;
 }
 std::atomic<bool> shown{false};
-uint32_t writes=0, frames=0;
+uint32_t writes=0;
+std::atomic<uint32_t> frames{0};
+std::atomic<bool> reloadActive{false};
+std::atomic<uint32_t> reloadCopyFailures{0};
+std::atomic<uint32_t> reloadSlowBands{0};
 void writeBacklight(uint8_t level){if(pwm)ledcWrite(32,(unsigned(level)*1023)/255);++writes;}
 bool touching=false;
 TouchSample previous{};
@@ -231,10 +477,18 @@ void begin(){
 bool beginPanel(uint8_t, bool allocate){
  pwm=ledcAttach(32,5000,10)&&ledcOutputInvert(32,true);
  setBacklight(0);
- if(!beginNativePanel())return false;
+ reloadRequested=allocate && armReloadBoot();
+ if(!beginNativePanel()){
+   if(reloadRequested)failReload("setup failed");
+   return false;
+ }
  fb[0]=pixels;fb[1]=static_cast<uint16_t*>(second);
+ reloadActive.store(reloadRequested,std::memory_order_release);
+ if(reloadRequested)debugSerial.printf("Waveshare DMA: hardware reload active channel=%d\n",reloadChannelId);
  if(allocate) staging=static_cast<uint16_t*>(heap_caps_aligned_calloc(64,1,deck::FRAME_BYTES,MALLOC_CAP_SPIRAM));
- return fb[0]&&fb[1]&&(!allocate||staging);
+ const bool ready=fb[0]&&fb[1]&&(!allocate||staging);
+ if(!ready && reloadRequested)failReload("frame allocation failed");
+ return ready;
 }
 void enableRadio(){delay(200);}
 void blankBacklightForRestart(){
@@ -307,9 +561,57 @@ static bool settlePending(){
  }
  active=uint8_t(pending);pending=-1;shown.store(true);++frames;return true;
 }
-bool readyToDrawFrame(){prefetchKeep();return staging!=nullptr&&settlePending();}
-ScanoutTarget idleScanoutTarget(){prefetchKeep();if(!settlePending())return {nullptr,0};return {fb[active^1],uint8_t(active^1)};}
+static bool checkReloadRunning(){
+ if(reloadRunning())return true;
+ failReload("reload channel stopped");
+}
+bool readyToDrawFrame(){prefetchKeep();return staging!=nullptr&&(reloadActive.load()?checkReloadRunning():settlePending());}
+ScanoutTarget idleScanoutTarget(){
+ prefetchKeep();
+ if(reloadActive.load())return checkReloadRunning()?ScanoutTarget{fb[1],1}:ScanoutTarget{nullptr,0};
+ if(!settlePending())return {nullptr,0};
+ return {fb[active^1],uint8_t(active^1)};
+}
+
+// Only the flush task writes framebuffer zero in trial mode. Framebuffer one
+// is a fully rendered native image; partial double-buffer flips are disabled.
+// Copy changed aligned bands behind the DMA read head (not an atomic flip).
+static bool copyReloadFrame(){
+ constexpr size_t bytes=deck::FRAME_BYTES, band=32768;
+ static_assert(bytes%128==0 && band%128==0);
+ auto* dst=reinterpret_cast<uint8_t*>(fb[0]);
+ const auto* src=reinterpret_cast<const uint8_t*>(fb[1]);
+ if(!dst || !src || (uintptr_t(dst)&127u))return false;
+ const int64_t deadline=esp_timer_get_time()+250000;
+ for(size_t off=0;off<bytes;off+=band){
+   if(!reloadRunning() || esp_timer_get_time()>=deadline)return false;
+   const size_t n=std::min(band,bytes-off);
+   if(memcmp(dst+off,src+off,n)==0)continue;
+   for(;;){
+     if(!reloadRunning() || esp_timer_get_time()>=deadline)return false;
+     size_t pos=0;
+     if(reloadPosition(pos)){
+       const size_t ahead=(pos+bytes-off)%bytes;
+       if(ahead>=n+bytes/8 && ahead<=3*bytes/4)break;
+     }
+     vTaskDelay(1);
+   }
+   const int64_t started=esp_timer_get_time();
+   memcpy(dst+off,src+off,n);
+   if(esp_cache_msync(dst+off,n,ESP_CACHE_MSYNC_FLAG_DIR_C2M)!=ESP_OK)return false;
+   if(esp_timer_get_time()-started>3000)reloadSlowBands.fetch_add(1,std::memory_order_relaxed);
+ }
+ shown.store(true);++frames;
+ return true;
+}
 bool presentNativeScanout(const ScanoutTarget& t,const NativeScanoutWrite& write){
+ if(reloadActive.load()){
+   if(t.index!=1 || t.pixels!=fb[1])return false;
+   if(copyReloadFrame())return true;
+   reloadCopyFailures.fetch_add(1,std::memory_order_relaxed);
+   // Never continue writing against a dead or unknown DMA read head.
+   failReload("framebuffer copy failed");
+ }
  if(!settlePending()||!t.pixels||t.index!=(active^1)||t.pixels!=fb[t.index])return false;
  // The IDF DPI driver recognises the framebuffer base pointer and switches
  // buffers without copying. Limit cache writeback to rows covering damage.
@@ -346,7 +648,7 @@ bool presentFrame(){
  NativeScanoutWrite write{};return presentNativeScanout(t,write);
 }
 const uint16_t* lastPresentedFramebuffer(){return shown.load()?fb[active]:nullptr;}
-uint32_t scanoutFrames(){return frames;}
+uint32_t scanoutFrames(){return frames.load(std::memory_order_relaxed);}
 uint32_t scanoutUnderruns(){
  uint32_t gaps,maxGap;
  portENTER_CRITICAL(&refreshMux);gaps=refreshGapCount;maxGap=maxRefreshGapUs;portEXIT_CRITICAL(&refreshMux);
@@ -361,8 +663,18 @@ uint32_t scanoutUnderruns(){
   reported=gaps;
   debugSerial.printf("Waveshare DSI refresh gaps >30 ms: %lu, maximum %lu us\n",(unsigned long)gaps,(unsigned long)maxGap);
  }
- return refreshTimeouts;
+ static uint32_t reportedTimeouts=0;
+ const uint32_t timeouts=refreshTimeouts.load(std::memory_order_relaxed);
+ if(timeouts!=reportedTimeouts){
+   reportedTimeouts=timeouts;
+   debugSerial.printf("Waveshare DSI framebuffer handoff timeouts: %lu\n",(unsigned long)reportedTimeouts);
+ }
+ return observedUnderruns();
 }
+uint32_t waveshareHandoffTimeouts(){return refreshTimeouts.load(std::memory_order_relaxed);}
+bool waveshareUnderrunProbe(){return bridgeProbeInstalled;}
+uint32_t waveshareReloadSlowBands(){return reloadSlowBands.load();}
+uint32_t waveshareReloadCopyFailures(){return reloadCopyFailures.load();}
 ScanoutTiming takeScanoutTiming(){
  portENTER_CRITICAL(&refreshMux);
  const ScanoutTiming timing{intervalWorstGapUs,intervalLateFrames,lastLateUs};
@@ -370,8 +682,55 @@ ScanoutTiming takeScanoutTiming(){
  portEXIT_CRITICAL(&refreshMux);
  return timing;
 }
-bool testStaticReload(){return false;} bool testLiveReload(){return false;} bool liveReloadActive(){return false;}
-void confirmDmaBoot(){} bool setDmaBootEnabled(bool){return false;}
+// No runtime takeover: changing modes always goes through a normal reboot.
+bool testStaticReload(){return false;} bool testLiveReload(){return false;}
+bool liveReloadActive(){return reloadActive.load(std::memory_order_acquire);}
+const char* dmaBootStatus(){
+ using namespace waveshareDma;
+ switch(bootMode){
+   case Active: case RetryActive: return liveReloadActive()?"active":"armed";
+   case Pending: case RetryPending: return liveReloadActive()?"validating":"armed";
+   case Auto: case RetryReady: return "armed";
+   case Recovery: return "recovering";
+   case Locked: return "locked";
+   case Disabled: return "disabled";
+   default: return "unavailable";
+ }
+}
+void confirmDmaBoot(){
+ using namespace waveshareDma;
+ if(!liveReloadActive() || !hasPresentedFrame())return;
+ const Mode validated=validate(bootMode);
+ if(validated==Unavailable || guardWriteFailed)return;
+ if(saveMode(validated))debugSerial.println("Waveshare DMA: live reload validated after healthy runtime");
+ else {
+   guardWriteFailed=true; // no repeated flash writes on every application loop
+   debugSerial.println("Waveshare DMA: validation could not be persisted; provisional guard retained");
+ }
+}
+bool rearmDmaRecovery(){
+ using namespace waveshareDma;
+ if(bootMode!=Recovery || !hasPresentedFrame() || guardWriteFailed)return false;
+ if(!saveMode(RetryReady)){
+   guardWriteFailed=true;
+   debugSerial.println("Waveshare DMA: cannot persist retry; original driver retained");
+   return false;
+ }
+ debugSerial.println("Waveshare DMA: healthy original driver; single automatic retry armed");
+ return true;
+}
+bool setDmaBootEnabled(bool enabled){
+ return saveMode(enabled?waveshareDma::Auto:waveshareDma::Disabled);
+}
+void pollDmaHealth(){
+ if(!liveReloadActive())return;
+ static uint32_t last=0;
+ const uint32_t now=millis();
+ if(now-last<500U)return;
+ last=now;
+ // A stopped DMA channel is fatal even on a static dashboard.
+ if(!reloadRunning())failReload("reload channel stopped");
+}
 bool readTouch(TouchSample& sample){
  uint8_t status=0,point[8];
  if(!address||!readReg(0x814e,&status,1))return false;

@@ -1331,6 +1331,9 @@ static void mergeNativeRanges(p4Board::NativeScanoutWrite& write) {
 }
 
 static bool tryNativeScanout(const Frame& f, const uint16_t* staging) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  if (p4Board::liveReloadActive()) return false;
+#endif
   if (!plainLvFrame(f) || !s_latestScanout.pixels || !s_previousScanout.pixels ||
       f.lvSequence != s_latestScanout.sequence + 1 ||
       s_latestScanout.sequence != s_previousScanout.sequence + 1 ||

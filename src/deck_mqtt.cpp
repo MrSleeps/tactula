@@ -5,6 +5,8 @@
 #include "deck_updates.h"
 #include "agent.h"
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
+#include <atomic>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <time.h>
@@ -30,6 +32,8 @@ MqttSnapshot s_snapshot;
 int s_displayWidth = 0, s_displayHeight = 0, s_displayRotation = 0;
 SemaphoreHandle_t s_lock = nullptr;
 TaskHandle_t s_task = nullptr;
+// Sample the loop task from itself; never scan another live task stack.
+std::atomic<uint32_t> s_loopStackMinimum{0};
 std::vector<Command> s_commands;
 String s_voiceReply;
 uint32_t s_voiceReplyAt=0,s_voiceReplyGeneration=0;
@@ -107,8 +111,10 @@ String configTopic(const MqttSettings& cfg, int i) {
 // Streaming input lets PubSubClient deliver even a long message with its small buffer.
 class MqttInput : public Stream {
  public:
+  static constexpr size_t capacity = 2048;
+  explicit MqttInput(uint8_t* buffer) : bounded(buffer) {}
   size_t length = 0;
-  uint8_t bounded[2048] = {};
+  uint8_t* const bounded;
   void begin(const std::vector<String>& names) {
     pages = &names;
     matches = (1U << names.size()) - 1;
@@ -119,7 +125,7 @@ class MqttInput : public Stream {
       const String& name = (*pages)[i];
       if (length >= name.length() || (uint8_t)name[length] != c) matches &= ~(1U << i);
     }
-    if (length < sizeof(bounded)) bounded[length] = c;
+    if (length < capacity) bounded[length] = c;
     length++;
     return 1;
   }
@@ -164,6 +170,26 @@ class MqttWriter {
   bool ok = true;
 };
 
+void discoveryDevice(JsonObject device, const MqttSettings& cfg, const MqttSnapshot& snap) {
+  device["identifiers"].to<JsonArray>().add(s_deviceId);
+  // Device model/name are stable product branding; hostname is still used
+  // for network reachability and the unique MQTT device ID differentiates decks.
+  device["name"] = cfg.deviceName.length() ? cfg.deviceName : String(PRODUCT_NAME);
+  // Waveshare also defines the legacy shared P4 guard; check it first.
+#if defined(BOARD_IS_WAVESHARE_7B)
+  device["manufacturer"] = "Waveshare";
+  device["model"] = "tactula Waveshare ESP32-P4 7B";
+#elif defined(BOARD_IS_JC8012P4A1C)
+  device["manufacturer"] = "Guition";
+  device["model"] = "tactula JC8012P4A1C";
+#else
+  device["manufacturer"] = "Guition";
+  device["model"] = "tactula JC3248W535";
+#endif
+  device["sw_version"] = FW_VERSION;
+  device["configuration_url"] = "http://" + snap.ip + "/";
+}
+
 bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& snap, const String& base, const String& installTopic) {
   for (int i = 0; i < MQ_COUNT; i++) {
     const String topic = configTopic(cfg, i);
@@ -176,24 +202,7 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
     doc["name"] = NAMES[i];
     doc["has_entity_name"] = true;
     doc["availability_topic"] = base + "/status";
-    JsonObject device = doc["device"].to<JsonObject>();
-    device["identifiers"].to<JsonArray>().add(s_deviceId);
-    // Device model/name are stable product branding; hostname is still used
-    // for network reachability and the unique MQTT device ID differentiates decks.
-    device["name"] = cfg.deviceName.length() ? cfg.deviceName : String(PRODUCT_NAME);
-    // Waveshare also defines the legacy shared P4 guard; check it first.
-#if defined(BOARD_IS_WAVESHARE_7B)
-    device["manufacturer"] = "Waveshare";
-    device["model"] = "tactula Waveshare ESP32-P4 7B";
-#elif defined(BOARD_IS_JC8012P4A1C)
-    device["manufacturer"] = "Guition";
-    device["model"] = "tactula JC8012P4A1C";
-#else
-    device["manufacturer"] = "Guition";
-    device["model"] = "tactula JC3248W535";
-#endif
-    device["sw_version"] = FW_VERSION;
-    device["configuration_url"] = "http://" + snap.ip + "/";
+    discoveryDevice(doc["device"].to<JsonObject>(), cfg, snap);
     if (i != MQ_MESSAGE && i != MQ_RESTART) doc["state_topic"] = base + "/" + OBJECTS[i] + "/state";
     if (commandObject(i)) doc["command_topic"] = base + "/" + OBJECTS[i] + "/set";
     if (i == MQ_SCREEN || i == MQ_LED) {
@@ -258,15 +267,88 @@ bool discovery(PubSubClient& mqtt, const MqttSettings& cfg, const MqttSnapshot& 
   return true;
 }
 
+// Diagnostics share one retained JSON sample; no additional MQTT snapshots,
+// command subscriptions, worker tasks or per-tick String arrays.
+constexpr uint32_t DIAGNOSTIC_INTERVAL_MS = 60000;
+struct DiagnosticSensor {
+  const char* key;
+  const char* name;
+  const char* unit;
+  const char* deviceClass;
+  const char* stateClass;
+};
+constexpr DiagnosticSensor DIAGNOSTICS[] = {
+  {"internal_free", "Free internal RAM", "B", "data_size", "measurement"},
+  {"internal_minimum", "Minimum free internal RAM", "B", "data_size", "measurement"},
+  {"internal_largest", "Largest free internal RAM block", "B", "data_size", "measurement"},
+  {"psram_free", "Free PSRAM", "B", "data_size", "measurement"},
+  {"psram_minimum", "Minimum free PSRAM", "B", "data_size", "measurement"},
+  {"psram_largest", "Largest free PSRAM block", "B", "data_size", "measurement"},
+  {"allocation_failures", "Memory allocation failures", nullptr, nullptr, "total_increasing"},
+  {"mqtt_stack_minimum", "MQTT stack headroom", "B", "data_size", "measurement"},
+  {"loop_stack_minimum", "Main loop stack headroom", "B", "data_size", "measurement"},
+  {"uptime", "Uptime", "s", "duration", "measurement"},
+  {"reset_reason", "Last reset reason", nullptr, nullptr, nullptr},
+};
+
+bool publishJson(PubSubClient& mqtt, const String& topic, const JsonDocument& doc) {
+  if (doc.overflowed()) return false;
+  const size_t length = measureJson(doc);
+  if (!mqtt.beginPublish(topic.c_str(), length, true)) return false;
+  MqttWriter writer(mqtt);
+  const size_t written = serializeJson(doc, writer);
+  return writer.flush() && written == length && mqtt.endPublish();
+}
+
+bool diagnosticDiscovery(PubSubClient& mqtt, const MqttSettings& cfg,
+                         const MqttSnapshot& snap, const String& base) {
+  for (const auto& sensor : DIAGNOSTICS) {
+    JsonDocument doc(psramJson());
+    doc["unique_id"] = s_deviceId + "_" + sensor.key;
+    doc["name"] = sensor.name;
+    doc["has_entity_name"] = true;
+    doc["entity_category"] = "diagnostic";
+    doc["availability_topic"] = base + "/status";
+    doc["state_topic"] = base + "/diagnostics/state";
+    doc["value_template"] = String("{{ value_json.") + sensor.key + " }}";
+    if (sensor.unit) doc["unit_of_measurement"] = sensor.unit;
+    if (sensor.deviceClass) doc["device_class"] = sensor.deviceClass;
+    if (sensor.stateClass) doc["state_class"] = sensor.stateClass;
+    discoveryDevice(doc["device"].to<JsonObject>(), cfg, snap);
+    const String topic = cfg.prefix + "/sensor/" + s_deviceId + "/" + sensor.key + "/config";
+    if (!publishJson(mqtt, topic, doc)) return false;
+  }
+  return true;
+}
+
+bool publishDiagnostics(PubSubClient& mqtt, const String& base) {
+  constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  constexpr uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  JsonDocument doc(psramJson());
+  doc["internal_free"] = heap_caps_get_free_size(internal);
+  doc["internal_minimum"] = heap_caps_get_minimum_free_size(internal);
+  doc["internal_largest"] = heap_caps_get_largest_free_block(internal);
+  doc["psram_free"] = heap_caps_get_free_size(external);
+  doc["psram_minimum"] = heap_caps_get_minimum_free_size(external);
+  doc["psram_largest"] = heap_caps_get_largest_free_block(external);
+  doc["allocation_failures"] = heapAllocationFailureCount();
+  doc["mqtt_stack_minimum"] = uxTaskGetStackHighWaterMark(nullptr);
+  doc["loop_stack_minimum"] = s_loopStackMinimum.load(std::memory_order_relaxed);
+  doc["uptime"] = static_cast<uint64_t>(esp_timer_get_time() / 1000000);
+  doc["reset_reason"] = resetReasonName();
+  return publishJson(mqtt, base + "/diagnostics/state", doc);
+}
+
 bool sameDiscovery(const MqttSnapshot& a, const MqttSnapshot& b) {
   return a.pages == b.pages && a.led == b.led && a.voice == b.voice && a.speaker == b.speaker && a.hostname == b.hostname && a.ip == b.ip &&
       a.haInstall == b.haInstall && a.updateVersion == b.updateVersion;
 }
 
-void task(void*) {
+void task(void* arg) {
   WiFiClient socket;
   PubSubClient mqtt(socket);
-  MqttInput input;
+  // The loop allocates this task-lifetime receive buffer in PSRAM.
+  MqttInput input(static_cast<uint8_t*>(arg));
   mqtt.setStream(input);
   socket.setConnectionTimeout(5000);
   socket.setTimeout(5000);
@@ -278,6 +360,8 @@ void task(void*) {
   uint32_t sentRssi = 0;
   uint32_t generation = 0, version = 0, retryAt = 0, backoff = 5000;
   bool replay = true, configs = true, wasConnected = false;
+  bool diagnosticConfigs = true, diagnosticPublished = false;
+  uint32_t lastDiagnosticAt = 0;
   const String base = "tactula/" + s_id;
   const String clientId = "tactula-" + s_id;
   const String availability = base + "/status";
@@ -409,11 +493,14 @@ void task(void*) {
       return;
     }
     if (incoming == cfg.prefix + "/status") {
-      if (length == 6 && memcmp(payload, "online", 6) == 0) replay = configs = true;
+      if (length == 6 && memcmp(input.bounded, "online", 6) == 0) {
+        replay = configs = diagnosticConfigs = true;
+        diagnosticPublished = false;
+      }
       return;
     }
     if(incoming==base+"/voice/speak"){
-      if(!snap.voice||!length||length>sizeof(input.bounded)||memchr(input.bounded,0,length))return;
+      if(!snap.voice||!length||length>MqttInput::capacity||memchr(input.bounded,0,length))return;
       String body;if(!body.concat((const char*)input.bounded,length))return;
       xSemaphoreTake(s_lock,portMAX_DELAY);
       if(s_workerSettings.enabled&&generation==s_generation&&s_commands.size()<8)s_commands.push_back({MQ_VOICE_SPEAK,body,generation});
@@ -454,7 +541,14 @@ void task(void*) {
     }
   });
   bool bufferReady = mqtt.setBufferSize(768);
+  uint32_t lastStackLog = 0;
   for (;;) {
+    const uint32_t now = millis();
+    if (debugLogActive() && (!lastStackLog || now - lastStackLog >= 60000)) {
+      lastStackLog = now | 1;
+      debugSerial.printf("MQTT: worker stack minimum free=%u bytes\n",
+                         (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    }
     bool changed = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (generation != s_generation) {
@@ -537,7 +631,8 @@ void task(void*) {
       }
       wasConnected = true;
       backoff = 5000;
-      replay = configs = true;
+      replay = configs = diagnosticConfigs = true;
+      diagnosticPublished = false;
       status("connected");
     }
     input.begin(snap.pages);
@@ -640,6 +735,10 @@ void task(void*) {
     if (configs) replay = true;
     bool ok = !configs || discovery(mqtt, cfg, snap, base, installTopic);
     if (ok) configs = false;
+    if (ok && diagnosticConfigs) {
+      ok = diagnosticDiscovery(mqtt, cfg, snap, base);
+      if (ok) diagnosticConfigs = false;
+    }
     for (int i = 0; i < MQ_COUNT && ok; i++) {
       if (i == MQ_MESSAGE || i == MQ_RESTART || !objectAvailable(i,snap)) continue;
       if (replay || snap.state[i] != sent[i] || (i == MQ_RSSI && snap.rssiSeq != sentRssi)) {
@@ -648,6 +747,10 @@ void task(void*) {
         ok = mqtt.beginPublish(topic.c_str(), value.length(), true);
         if (ok) ok = mqtt.write((const uint8_t*)value.c_str(), value.length()) == value.length() && mqtt.endPublish();
       }
+    }
+    if (ok && (!diagnosticPublished || millis() - lastDiagnosticAt >= DIAGNOSTIC_INTERVAL_MS)) {
+      ok = publishDiagnostics(mqtt, base);
+      if (ok) { lastDiagnosticAt = millis(); diagnosticPublished = true; }
     }
     if (ok) {
       for (int i = 0; i < MQ_COUNT; i++) sent[i] = snap.state[i];
@@ -933,10 +1036,17 @@ void mqttTick() {
     } else mqttUiCommand(cmd.object, cmd.payload);
   }
   static uint32_t last = 0, lastRssi = 0, rssiSeq = 0;
+  static uint32_t lastLoopStackSample = 0;
+  static bool loopStackSampled = false;
   static String rssi;
   const uint32_t now = millis();
   if (last && now - last < 250) return;
   last = now;
+  if (!loopStackSampled || now - lastLoopStackSample >= DIAGNOSTIC_INTERVAL_MS) {
+    s_loopStackMinimum.store(uxTaskGetStackHighWaterMark(nullptr), std::memory_order_relaxed);
+    lastLoopStackSample = now;
+    loopStackSampled = true;
+  }
   MqttSnapshot snap;
   mqttUiSnapshot(snap);
   snap.speaker=localSpeakerAvailable();
@@ -991,8 +1101,17 @@ void mqttTick() {
   if (changed) { s_snapshot = snap; s_snapshotVersion++; }
   xSemaphoreGive(s_lock);
   if (!s_task) {
-    // PSRAM stack: the worker never calls NVS, LittleFS or LVGL.
-    if (xTaskCreatePinnedToCoreWithCaps(task, "deck_mqtt", 6144, nullptr, 2, &s_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+    // Keep the receive buffer out of the call stack. Only this persistent
+    // worker owns it after creation; release it if task creation fails.
+    auto* input = static_cast<uint8_t*>(heap_caps_calloc(1, MqttInput::capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!input) {
+      status("error", "Cannot allocate MQTT receive buffer");
+      return;
+    }
+    // PSRAM stack: the worker never calls NVS, LittleFS or LVGL. Allow
+    // headroom for nested MQTT callbacks, discovery and companion crypto.
+    if (xTaskCreatePinnedToCoreWithCaps(task, "deck_mqtt", 12288, input, 2, &s_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+      heap_caps_free(input);
       s_task = nullptr;
       status("error", "Cannot start MQTT worker");
     }

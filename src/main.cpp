@@ -6,6 +6,7 @@
 // Boot: settings -> display (splash) -> WiFi (STA or AP setup) -> web/OTA
 // server -> Home Assistant-powered deck pages. No PC companion is needed.
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
 #include "p4_trace.h"
 #include <Arduino.h>
 #include <esp_task_wdt.h>
@@ -78,6 +79,29 @@ static void heapAllocationFailed(size_t size, uint32_t caps, const char*) {
   sHeapFailedSize.store(static_cast<uint32_t>(size), std::memory_order_relaxed);
   sHeapFailedCaps.store(caps, std::memory_order_relaxed);
   sHeapFailures.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint32_t heapAllocationFailureCount() {
+  return sHeapFailures.load(std::memory_order_relaxed);
+}
+
+// Post-mortem breadcrumb for the silent-hang investigation: after the task
+// watchdog (see main.cpp) fires, the next boot reports "task_wdt"/"panic"
+// here, distinguishing a wedged loop task from a plain power cycle.
+const char* resetReasonName() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "poweron";
+    case ESP_RST_EXT:      return "external";
+    case ESP_RST_SW:       return "software";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:  return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT:      return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO:     return "sdio";
+    default:               return "unknown";
+  }
 }
 
 static void logHeap(const char* phase) {

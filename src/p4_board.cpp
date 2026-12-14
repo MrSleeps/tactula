@@ -244,6 +244,10 @@ BacklightStats backlightStats() {
     return {ledcRead(backlightPin), ledcReadFreq(backlightPin), backlightWrites};
 }
 
+const uint16_t* scanoutBuffer(unsigned index) {
+    return index < 2 ? display.getFramebuffer(index) : nullptr;
+}
+
 uint16_t* drawBuffer() {
     return display.getDrawBuffer(0);
 }

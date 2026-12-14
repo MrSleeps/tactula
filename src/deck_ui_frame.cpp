@@ -1,5 +1,6 @@
 // Idle photo frame: loop owns LVGL and buffers; the worker only decodes JPEGs.
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
 #include "deck_ui_int.h"
 #include "deck_date_format.h"
 #include <esp_random.h>
@@ -1139,6 +1140,20 @@ void frameTick() {
     }
     beginPhotoFade(false);
   }
+}
+
+void frameMemoryBreakdown(MemoryBreakdown& out) {
+  auto& bytes = out.groups[MemoryPhotoFrame];
+  bytes.add(s_page, FRAME_BYTES);
+  bytes.add(s_base, FRAME_BYTES);
+  bytes.add(s_picture, FRAME_BYTES);
+  if (s_next != s_picture) bytes.add(s_next, FRAME_BYTES);
+  bytes.add(s_crossPixels, s_crossDsc.data_size);
+  bytes.add(s_clockPixels, s_clockBuf.data_size);
+  if (s_weatherStillBuf) bytes.add(s_weatherStillBuf->data, s_weatherStillBuf->data_size);
+  if (s_weatherAtlas) bytes.add(s_weatherAtlas->data, s_weatherAtlas->data_size);
+  // Worker-owned pending JPEG pixels and small animation metadata are
+  // intentionally left in the unattributed remainder.
 }
 
 }  // namespace deckui

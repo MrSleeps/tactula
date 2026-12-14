@@ -121,6 +121,46 @@ static void logHeap(const char* phase) {
       (unsigned)uxTaskGetStackHighWaterMark(nullptr));
 }
 
+// Called only by the loop owner with debug logging enabled. No heap
+// walking, allocation hooks, new task or access to worker-owned buffers.
+static void logMemoryBreakdown(const char* phase) {
+  MemoryBreakdown breakdown{};
+  deck::panelMemoryBreakdown(breakdown);
+  deck::wallMemoryBreakdown(breakdown);
+  deckui::uiMemoryBreakdown(breakdown);
+  deckui::frameMemoryBreakdown(breakdown);
+  constexpr uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  constexpr uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  const size_t totalInternal = heap_caps_get_total_size(internal);
+  const size_t freeInternal = heap_caps_get_free_size(internal);
+  const size_t totalPsram = heap_caps_get_total_size(external);
+  const size_t freePsram = heap_caps_get_free_size(external);
+  const size_t usedInternal = totalInternal >= freeInternal ? totalInternal - freeInternal : 0;
+  const size_t usedPsram = totalPsram >= freePsram ? totalPsram - freePsram : 0;
+  static const char* const names[MemoryGroupCount] = {
+    "lvgl", "scanout", "staging", "spi_dma", "wall_sharp", "wall_blur",
+    "page_snapshots", "glass", "quick_panel", "photo_frame"
+  };
+  size_t knownInternal = 0, knownPsram = 0;
+  debugSerial.printf("Memory breakdown %s (bytes; live buffer payload, not allocator footprint)\n", phase);
+  for (unsigned i = 0; i < MemoryGroupCount; ++i) {
+    const auto& b = breakdown.groups[i];
+    knownInternal += b.internal;
+    knownPsram += b.psram;
+    debugSerial.printf("  %s: internal=%u psram=%u\n", names[i],
+        (unsigned)b.internal, (unsigned)b.psram);
+  }
+  debugSerial.printf("  internal: total=%u free=%u used=%u attributed=%u remainder=%ld\n",
+      (unsigned)totalInternal, (unsigned)freeInternal, (unsigned)usedInternal,
+      (unsigned)knownInternal, (long)usedInternal - (long)knownInternal);
+  debugSerial.printf("  psram: total=%u free=%u used=%u attributed=%u remainder=%ld\n",
+      (unsigned)totalPsram, (unsigned)freePsram, (unsigned)usedPsram,
+      (unsigned)knownPsram, (long)usedPsram - (long)knownPsram);
+  // Remainder includes SDK/driver overhead, LVGL objects, fonts, HA,
+  // extension memory and worker scratch. Live heap values can change
+  // concurrently; a negative remainder is visible rather than clamped.
+}
+
 void setup() {
 #if defined(BOARD_IS_JC8012P4A1C)
   p4Board::prepareBacklight();
@@ -150,6 +190,36 @@ void setup() {
   heap_caps_malloc_extmem_enable(128);
   if (heap_caps_register_failed_alloc_callback(heapAllocationFailed) != ESP_OK)
     debugSerial.println("Heap: failed to register allocation callback");
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // The Waveshare SDK has reported a zero SPIRAM low-water mark even
+  // before the display or network starts. Try IDF's native local monitor
+  // once, after the heaps are available but before application services.
+  // This resets the minimum window for ALL registered heaps, not just
+  // SPIRAM. Other boards keep their original boot minima.
+  constexpr uint32_t psramCaps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+  constexpr uint32_t internalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  const size_t psramFreeBefore = heap_caps_get_free_size(psramCaps);
+  const size_t psramMinBefore = heap_caps_get_minimum_free_size(psramCaps);
+  if (psramFreeBefore > 0 && psramMinBefore == 0) {
+    const size_t internalMinBefore = heap_caps_get_minimum_free_size(internalCaps);
+    const esp_err_t result = heap_caps_monitor_local_minimum_free_size_start();
+    const size_t psramMinAfter = heap_caps_get_minimum_free_size(psramCaps);
+    const size_t internalMinAfter = heap_caps_get_minimum_free_size(internalCaps);
+    debugSerial.printf("Heap: Waveshare local minimum trial result=%s free=%u PSRAM min=%u->%u internal min=%u->%u\\n",
+        esp_err_to_name(result), (unsigned)psramFreeBefore,
+        (unsigned)psramMinBefore, (unsigned)psramMinAfter,
+        (unsigned)internalMinBefore, (unsigned)internalMinAfter);
+    if (result == ESP_OK && psramMinAfter == 0) {
+      // No improvement: restore the original minima rather than changing
+      // the monitoring window for internal RAM unnecessarily.
+      const esp_err_t stop = heap_caps_monitor_local_minimum_free_size_stop();
+      debugSerial.printf("Heap: local minimum trial did not restore PSRAM minimum; stop=%s\\n",
+          esp_err_to_name(stop));
+    } else if (result == ESP_OK) {
+      debugSerial.println("Heap: local minimum tracking active from application setup (all heaps)");
+    }
+  }
+#endif
   if (debugLogActive()) logHeap("boot");
 
   // Configure TLS before any network task can start in either edition.
@@ -220,6 +290,7 @@ void setup() {
     wdt = esp_task_wdt_add(nullptr);
   if (wdt != ESP_OK)
     debugSerial.printf("Watchdog setup failed: %s\n", esp_err_to_name(wdt));
+  if (debugLogActive()) logMemoryBreakdown("startup");
 }
 
 void loop() {
@@ -231,6 +302,7 @@ void loop() {
   if (debugLogActive() && millis() - lastHeapLog >= 60000) {
     lastHeapLog = millis();
     logHeap("runtime");
+    logMemoryBreakdown("runtime");
   }
   p4Trace::run(p4Trace::Stage::Wifi, [] { handleWiFi(); });
   p4Trace::run(p4Trace::Stage::Web, [] { handleWebServer(); });

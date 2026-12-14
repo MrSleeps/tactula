@@ -2,6 +2,7 @@
 #include "debug_log.h"
 #include "p4_trace.h"
 #include "deck_wall.h"
+#include "runtime_diagnostics.h"
 #include <src/misc/cache/instance/lv_image_cache.h>
 #include "deck_config.h"
 #include "deck_panel.h"
@@ -658,6 +659,18 @@ void wallFree() {
   wallProtect(true, 0, "");
   s_w = s_h = 0;
   s_blurR = s_dim = -1;
+}
+
+void wallMemoryBreakdown(MemoryBreakdown& out) {
+  if (!s_sharp) return;
+  out.groups[MemoryWallpaperSharp].add(s_sharp, size_t(s_w) * s_h * 2);
+  for (int y = 0; y < s_h; y += WALL_BLUR_BAND_ROWS) {
+    const int band = y / WALL_BLUR_BAND_ROWS;
+    if (band >= MAX_BLUR_BANDS) break;
+    out.groups[MemoryWallpaperBlur].add(s_blur.bands[band],
+        size_t(s_blur.stride) * std::min(WALL_BLUR_BAND_ROWS, s_h - y));
+  }
+  // The JPEG worker owns its in-flight buffers; do not inspect them here.
 }
 
 const lv_image_dsc_t* wallSharp() { return s_sharp ? &s_sharpDsc : nullptr; }

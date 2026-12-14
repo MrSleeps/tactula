@@ -1,6 +1,7 @@
 #include "optional_preferences.h"
 // Guition JC3248W535 deck UI. See deck_ui.h for the threading contract.
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
 #include "p4_trace.h"
 #include "deck_ui_int.h"
 #if defined(TACTULA_TTF_BENCH) && TACTULA_TTF_BENCH && !defined(TACTULA_TTF_UI)
@@ -937,19 +938,40 @@ static void openFirmwareConfirmation(lv_event_t*) {
   }
 }
 
+// All dashboard header icons use the same MDI font and explicit size on S3
+// and P4. If the icon pack or glyph is unavailable, use ordinary UI text,
+// never an LVGL symbol from the legacy font.
+static void setHeaderIcon(lv_obj_t* label, const char* name, const char* fallback, uint32_t colour) {
+  const uint32_t cp = iconCodepoint(name);
+  const lv_font_t* font = cp ? iconFont(20, cp) : nullptr;
+  lv_font_glyph_dsc_t glyphDsc{};
+  if (font && lv_font_get_glyph_dsc(font, &glyphDsc, cp, 0) && glyphDsc.box_h) {
+    char glyph[5];
+    iconUtf8(cp, glyph);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_label_set_text(label, glyph);
+  } else {
+    lv_obj_set_style_text_font(label, deckTextFont(12), 0);
+    lv_label_set_text(label, fallback);
+  }
+  lv_obj_set_style_text_color(label, lv_color_hex(colour), 0);
+  lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(label, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+// Visibility changes must repaint the wallpaper under the transparent badge
+// as well as invalidate the off-screen navigation snapshot.
+static void setUpdateBadgeVisible(Page& page, bool visible) {
+  if (!page.updateBadge || visible == !lv_obj_has_flag(page.updateBadge, LV_OBJ_FLAG_HIDDEN)) return;
+  showObj(page.updateBadge, visible);
+  page.stale = true;
+  lv_obj_invalidate(page.root);
+}
+
 #if defined(BOARD_IS_WAVESHARE_7B)
-// Resolve icons through the installed MDI font; no baked glyph assets or
-// module-specific codepoints. A short text fallback preserves the privacy
-// indication when the icon pack is missing or the font cache is exhausted.
 static lv_obj_t* makeVoiceHeaderIcon(Page& p,const char* name,const char* fallback,uint32_t colour) {
   auto* label=lv_label_create(p.root);
-  const uint32_t cp=iconCodepoint(name);
-  const lv_font_t* font=cp?iconFont(20,cp):nullptr;
-  if(font){char glyph[5];iconUtf8(cp,glyph);lv_obj_set_style_text_font(label,font,0);lv_label_set_text(label,glyph);}
-  else{lv_obj_set_style_text_font(label,deckTextFont(12),0);lv_label_set_text(label,fallback);}
-  lv_obj_set_style_text_color(label,lv_color_hex(colour),0);
-  lv_obj_remove_flag(label,LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_remove_flag(label,LV_OBJ_FLAG_SCROLLABLE);
+  setHeaderIcon(label, name, fallback, colour);
   return label;
 }
 
@@ -1007,9 +1029,8 @@ void layoutHeader(Page& p) {
   showObj(p.headerBand, s_header);
   if (p.updateBadge) {
     const auto st = firmwareUpdate::snapshot();
-    if (s_header && st.allowTouchUpdates && st.checksEnabled && (st.showBadge || (st.staged && !st.promptOnStage)) && (st.available || st.staged))
-      lv_obj_remove_flag(p.updateBadge, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(p.updateBadge, LV_OBJ_FLAG_HIDDEN);
+    setUpdateBadgeVisible(p, s_header && st.allowTouchUpdates && st.checksEnabled &&
+      (st.showBadge || (st.staged && !st.promptOnStage)) && (st.available || st.staged));
   }
   // A clock tile already displays time on this page. Keep the header strip,
   // title and Wi-Fi, but hide only its duplicate clock.
@@ -1151,11 +1172,11 @@ void addTilesPage(const PageDef& def) {
   lv_obj_set_pos(t, 12, 5);
   p.clock = lv_label_create(p.root);
   lv_label_set_text(p.clock, "");
+  lv_obj_set_style_text_font(p.clock, deckTextFont(14), 0);
   lv_obj_set_style_text_color(p.clock, lv_color_hex(C_CLOCK), 0);
   lv_obj_align(p.clock, LV_ALIGN_TOP_RIGHT, -12, 8);
   p.wifi = lv_label_create(p.root);
-  lv_label_set_text(p.wifi, LV_SYMBOL_WIFI);
-  lv_obj_set_style_text_color(p.wifi, lv_color_hex(C_DIM), 0);
+  setHeaderIcon(p.wifi, "mdi:wifi", "Wi", C_DIM);
   lv_obj_align(p.wifi, LV_ALIGN_TOP_RIGHT, -62, 8);
   // A small LVGL label is difficult to hit on the 3.5-inch panel.
   // Use a real 36x36 touch target with a centred download glyph.
@@ -1166,8 +1187,7 @@ void addTilesPage(const PageDef& def) {
   lv_obj_set_style_border_width(p.updateBadge, 0, 0);
   lv_obj_set_style_pad_all(p.updateBadge, 0, 0);
   lv_obj_t* updateGlyph = lv_label_create(p.updateBadge);
-  lv_label_set_text(updateGlyph, LV_SYMBOL_DOWNLOAD);
-  lv_obj_set_style_text_color(updateGlyph, lv_color_hex(C_OK), 0);
+  setHeaderIcon(updateGlyph, "mdi:download", "OTA", C_OK);
   lv_obj_center(updateGlyph);
   lv_obj_align(p.updateBadge, LV_ALIGN_TOP_RIGHT, -81, 0);
   lv_obj_add_flag(p.updateBadge, LV_OBJ_FLAG_HIDDEN);
@@ -1835,12 +1855,7 @@ void updateHeaders() {
     const bool visible = s_header && updateState.allowTouchUpdates && updateState.checksEnabled &&
       (updateState.showBadge || (updateState.staged && !updateState.promptOnStage)) &&
       (updateState.available || updateState.staged);
-    const bool hidden = lv_obj_has_flag(page.updateBadge, LV_OBJ_FLAG_HIDDEN);
-    if (visible == hidden) {
-      if (visible) lv_obj_remove_flag(page.updateBadge, LV_OBJ_FLAG_HIDDEN);
-      else lv_obj_add_flag(page.updateBadge, LV_OBJ_FLAG_HIDDEN);
-      page.stale = true;
-    }
+    setUpdateBadgeVisible(page, visible);
 #if defined(BOARD_IS_WAVESHARE_7B)
     layoutVoiceHeader(page);
 #endif
@@ -2104,6 +2119,20 @@ void logStats() {
                 internalFree);
   s_waitTimeouts = 0;
   s_snapUsMax = 0;
+}
+
+void uiMemoryBreakdown(MemoryBreakdown& out) {
+  auto add = [&](MemoryGroup group, const lv_draw_buf_t* buf) {
+    if (buf) out.groups[group].add(buf->data, buf->data_size);
+  };
+  for (int i = 0; i < s_count; ++i) {
+    add(MemoryPageSnapshots, s_pages[i].snap);
+    add(MemoryGlass, s_pages[i].glass);
+  }
+  // A cached glass buffer is transferred, not shared, with a live page.
+  for (const auto& entry : s_glassCache) add(MemoryGlass, entry.buffer);
+  add(MemoryQuickPanel, s_qp.snap);
+  add(MemoryQuickPanel, s_qp.glass);
 }
 
 }  // namespace deckui

@@ -1,6 +1,7 @@
 // Guition JC3248W535 display pipeline. See deck_panel.h for the contract and
 // the measured panel facts behind it.
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
 #include "p4_trace.h"
 #include "deck_panel.h"
 #if defined(BOARD_IS_JC8012P4A1C)
@@ -2038,6 +2039,25 @@ uint8_t panelNativeRotation() { return s_rot; }
 
 int logicalW() { return (s_rot & 1) ? NATIVE_H : NATIVE_W; }
 int logicalH() { return (s_rot & 1) ? NATIVE_W : NATIVE_H; }
+
+void panelMemoryBreakdown(MemoryBreakdown& out) {
+  for (const auto* fb : s_fb) out.groups[MemoryLvgl].add(fb, FRAME_BYTES);
+#if defined(BOARD_IS_JC8012P4A1C)
+  // Query only after panel initialization. These buffers have stable
+  // ownership; never ask the flush task for its writable/idle target.
+  if (s_fb[0] || s_fb[1]) {
+    const auto* a = p4Board::scanoutBuffer(0);
+    const auto* b = p4Board::scanoutBuffer(1);
+    const auto* staging = p4Board::drawBuffer();
+    out.groups[MemoryScanout].add(a, FRAME_BYTES);
+    if (b != a) out.groups[MemoryScanout].add(b, FRAME_BYTES);
+    if (staging != a && staging != b)
+      out.groups[MemoryStaging].add(staging, FRAME_BYTES);
+  }
+#else
+  for (const auto* bounce : s_bounce) out.groups[MemoryBounce].add(bounce, CHUNK_BYTES);
+#endif
+}
 
 uint16_t* panelLvBuffer(int i) { return s_fb[i & 1]; }
 

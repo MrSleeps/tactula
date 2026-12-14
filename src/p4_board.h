@@ -36,6 +36,8 @@ struct BacklightStats {
 };
 BacklightStats backlightStats();
 uint16_t* drawBuffer();
+// Read-only pointer to an allocated native scanout buffer; loop owner only.
+const uint16_t* scanoutBuffer(unsigned index);
 bool readyToDrawFrame();
 bool presentFrame();
 struct ScanoutTarget {

@@ -22,6 +22,22 @@ constexpr uint32_t C_LIGHT_ACCENT = 0x48A5FF;
 bool s_header = true;
 
 QuickPanel s_qp = {};
+static lv_obj_t* s_wifiIcon = nullptr;
+
+// Icon and UI text use separate labels, not the legacy symbol fallback.
+static bool qpSetMdi(lv_obj_t* label, const char* name, int px) {
+  const uint32_t cp = iconCodepoint(name);
+  const lv_font_t* font = cp ? iconFont(px, cp) : nullptr;
+  lv_font_glyph_dsc_t dsc{};
+  if (!font || !lv_font_get_glyph_dsc(font, &dsc, cp, 0) || !dsc.box_h) return false;
+  char glyph[5];
+  iconUtf8(cp, glyph);
+  lv_obj_set_style_text_font(label, font, 0);
+  lv_label_set_text(label, glyph);
+  lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(label, LV_OBJ_FLAG_SCROLLABLE);
+  return true;
+}
 
 void qpMarkStale() { s_qp.stale = s_qp.snap != nullptr; }
 
@@ -64,7 +80,9 @@ void setChip(lv_obj_t* chip, const String& text, bool good) {
   lv_obj_t* lbl = lv_obj_get_child(chip, 0);
   if (strcmp(lv_label_get_text(lbl), text.c_str()) == 0) return;
   lv_label_set_text(lbl, text.c_str());
-  lv_obj_set_style_text_color(lbl, lv_color_hex(good ? (themeUsesModernLayout(s_theme) ? 0x69D7AE : C_OK) : (themeUsesModernLayout(s_theme) ? 0xF2B58A : C_CLOCK)), 0);
+  const lv_color_t colour = lv_color_hex(good ? (themeUsesModernLayout(s_theme) ? 0x69D7AE : C_OK) : (themeUsesModernLayout(s_theme) ? 0xF2B58A : C_CLOCK));
+  lv_obj_set_style_text_color(lbl, colour, 0);
+  if (chip == s_qp.wifi && s_wifiIcon) lv_obj_set_style_text_color(s_wifiIcon, colour, 0);
   qpMarkStale();
 }
 
@@ -79,7 +97,7 @@ void qpUpdateStatus(bool force) {
       s_qp.lastNightWake != nightWakeActive())) qpSyncValues();
   const bool wifi = WiFi.status() == WL_CONNECTED;
   const int rssi = wifi ? (WiFi.RSSI() / 5) * 5 : 0;
-  setChip(s_qp.wifi, wifi ? String(LV_SYMBOL_WIFI " ") + rssi + " dBm" : String(LV_SYMBOL_WIFI " offline"), wifi);
+  setChip(s_qp.wifi, wifi ? String(rssi) + " dBm" : String("offline"), wifi);
   const HaLink hl = haLink();
   const bool haOnline = hl == HA_CONNECTED;
   setChip(s_qp.ha, haOnline ? String("HA online") : String("HA ") + haLinkName(hl), haOnline);
@@ -201,6 +219,36 @@ lv_obj_t* qpButton(lv_obj_t* parent, int x, int y, int w, const char* text, bool
   lv_obj_t* l = lv_label_create(b);
   lv_label_set_text(l, text);
   lv_obj_center(l);
+  return b;
+}
+
+// Keep the original button and event target. Missing icon packs fall back
+// to a readable caption; checked colours continue to inherit from the button.
+static lv_obj_t* qpIconButton(lv_obj_t* parent, int x, int y, int w,
+                             const char* mdi, const char* caption, const char* fallback,
+                             bool checkable, bool stacked, int iconPx, int textPx) {
+  lv_obj_t* b = qpButton(parent, x, y, w, "", checkable);
+  lv_obj_t* icon = lv_obj_get_child(b, 0);
+  const bool haveIcon = qpSetMdi(icon, mdi, iconPx);
+  lv_obj_set_style_pad_all(b, 2, 0);
+  lv_obj_set_style_pad_row(b, 2, 0);
+  lv_obj_set_style_pad_column(b, 4, 0);
+  lv_obj_set_flex_flow(b, stacked ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  if (!haveIcon) {
+    lv_obj_set_style_text_font(icon, deckTextFont(textPx), 0);
+    lv_label_set_text(icon, caption && *caption ? caption : fallback);
+    lv_obj_set_style_max_width(icon, std::max(1, w - 4), 0);
+    lv_label_set_long_mode(icon, LV_LABEL_LONG_MODE_DOTS);
+  } else if (caption && *caption) {
+    auto* text = lv_label_create(b);
+    lv_obj_set_style_text_font(text, deckTextFont(textPx), 0);
+    lv_label_set_text(text, caption);
+    lv_obj_set_style_max_width(text, std::max(1, w - 4 - (stacked ? 0 : iconPx + 4)), 0);
+    lv_label_set_long_mode(text, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_remove_flag(text, LV_OBJ_FLAG_CLICKABLE);
+  }
   return b;
 }
 
@@ -421,8 +469,9 @@ void buildQuickPanel() {
     };
     label(box, "Quick settings", pad, y0 + pad, w / 2,
           large ? deckTextFont(28) : deckTextFont(20), C_TEXT);
-    auto* close = qpButton(box, w - pad - (large ? 44 : 30), y0 + pad - 4,
-                           large ? 44 : 30, LV_SYMBOL_CLOSE, false);
+    auto* close = qpIconButton(box, w - pad - (large ? 44 : 30), y0 + pad - 4,
+                                large ? 44 : 30, "mdi:close", "", "X", false, false,
+                                large ? 20 : 14, 12);
     lv_obj_set_height(close, large ? 36 : 26);
     lv_obj_set_style_bg_opa(close, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(close, onScrim, LV_EVENT_CLICKED, nullptr);
@@ -440,9 +489,20 @@ void buildQuickPanel() {
       // Status value must be child zero: setChip updates it in place.
       label(c, "", inset, large ? 34 : 23, statusW - 2 * inset,
             large ? deckTextFont(20) : deckTextFont(12), C_TEXT);
-      auto* caption = label(c, !large && statusCols == 4 && i == 1 ? "HA" : captions[i], inset, large ? 10 : 5, statusW - 2 * inset,
+      const int iconPx = large ? 20 : 14;
+      auto* caption = label(c, !large && statusCols == 4 && i == 1 ? "HA" : captions[i], inset, large ? 10 : 5,
+            statusW - 2 * inset - (i == 0 ? iconPx + 4 : 0),
             large ? deckTextFont(14) : deckTextFont(12), C_DIM);
       lv_obj_set_height(caption, lv_font_get_line_height(large ? deckTextFont(14) : deckTextFont(12)));
+      if (i == 0) {
+        s_wifiIcon = lv_label_create(c);
+        if (qpSetMdi(s_wifiIcon, "mdi:wifi", iconPx))
+          lv_obj_align(s_wifiIcon, LV_ALIGN_TOP_RIGHT, -inset, large ? 10 : 5);
+        else {
+          lv_obj_add_flag(s_wifiIcon, LV_OBJ_FLAG_HIDDEN);
+          lv_obj_set_width(caption, statusW - 2 * inset);
+        }
+      }
     }
     s_qp.wifi = cards[0]; s_qp.ha = cards[1]; s_qp.ip = cards[2];
     lv_label_set_text_fmt(lv_obj_get_child(cards[3], 0), "v%s", FW_VERSION);
@@ -471,22 +531,19 @@ void buildQuickPanel() {
       }
     }
     const char* names[] = {"Screen off", "Night", "Photo frame", "Home", "Top bar", "Edit"};
-    const char* symbols[] = {LV_SYMBOL_POWER, LV_SYMBOL_EYE_CLOSE, LV_SYMBOL_IMAGE,
-                            LV_SYMBOL_HOME, LV_SYMBOL_UP, LV_SYMBOL_EDIT};
+    const char* symbols[] = {"mdi:power", "mdi:weather-night", "mdi:image",
+                            "mdi:home", "mdi:arrow-up", "mdi:pencil"};
     lv_event_cb_t callbacks[] = {onScreenOff, onNight, onFrameBtn, onHomeBtn, onHeaderBtn, onEditBtn};
     const int bw = (w - 2 * pad - (buttonCols - 1) * gap) / buttonCols;
     for (int i = 0; i < 6; ++i) {
       const bool toggle = i == 1 || i == 4;
-      auto* b = qpButton(box, pad + (i % buttonCols) * (bw + gap),
-                         buttonY + (i / buttonCols) * (buttonH + gap), bw, "", toggle);
+      auto* b = qpIconButton(box, pad + (i % buttonCols) * (bw + gap),
+                              buttonY + (i / buttonCols) * (buttonH + gap), bw,
+                              symbols[i], names[i], names[i], toggle, large,
+                              large ? 20 : 14, large ? 20 : 12);
       lv_obj_set_height(b, buttonH);
       lv_obj_set_style_radius(b, large ? 14 : 9, 0);
       lv_obj_set_style_bg_color(b, lv_color_hex(modernColour(0x28588D)), LV_STATE_CHECKED);
-      auto* l = lv_obj_get_child(b, 0);
-      const String title = String(symbols[i]) + (large ? "\n" : " ") + names[i];
-      lv_label_set_text(l, title.c_str());
-      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-      lv_obj_set_style_text_font(l, large ? deckTextFont(20) : deckTextFont(12), 0);
       if (i == 1) s_qp.nightBtn = b;
       if (i == 4) {
         s_qp.headerBtn = b;
@@ -508,7 +565,16 @@ void buildQuickPanel() {
   lv_obj_set_style_pad_column(chips, QP_CHIP_GAP, 0);
   lv_obj_set_style_pad_row(chips, QP_CHIP_GAP, 0);
   lv_obj_remove_flag(chips, (lv_obj_flag_t)(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE));
-  s_qp.wifi = qpChip(chips, chipTextWidth);
+  const int wifiPx = large ? 20 : 14;
+  s_qp.wifi = qpChip(chips, std::max(1, chipTextWidth - wifiPx - 4));
+  lv_obj_set_flex_flow(s_qp.wifi, LV_FLEX_FLOW_ROW_REVERSE);
+  lv_obj_set_flex_align(s_qp.wifi, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(s_qp.wifi, 4, 0);
+  s_wifiIcon = lv_label_create(s_qp.wifi);
+  if (!qpSetMdi(s_wifiIcon, "mdi:wifi", wifiPx)) {
+    lv_obj_set_style_text_font(s_wifiIcon, deckTextFont(12), 0);
+    lv_label_set_text(s_wifiIcon, "Wi");
+  }
   s_qp.ha = qpChip(chips, chipTextWidth);
   s_qp.ip = qpChip(chips, chipTextWidth);
   lv_obj_t* versionChip = qpChip(chips, chipTextWidth);
@@ -562,17 +628,17 @@ void buildQuickPanel() {
   // Four buttons; on a portrait screen they carry only their symbols.
   const int bw = (w - 16 * 2 - 3 * 10) / 4;
   const bool wide = w >= 400;
-  lv_obj_t* off = qpButton(controls, 16, buttonY, bw, wide ? LV_SYMBOL_POWER "  Off" : LV_SYMBOL_POWER, false);
+  const int iconPx = large ? 20 : 14;
+  const int textPx = large ? 20 : 14;
+  lv_obj_t* off = qpIconButton(controls, 16, buttonY, bw, "mdi:power", wide ? "Off" : "", "Off", false, false, iconPx, textPx);
   lv_obj_add_event_cb(off, onScreenOff, LV_EVENT_CLICKED, nullptr);
-  s_qp.nightBtn = qpButton(controls, 16 + bw + 10, buttonY, bw, wide ? LV_SYMBOL_EYE_CLOSE "  Night" : LV_SYMBOL_EYE_CLOSE, true);
+  s_qp.nightBtn = qpIconButton(controls, 16 + bw + 10, buttonY, bw, "mdi:weather-night", wide ? "Night" : "", "Night", true, false, iconPx, textPx);
   lv_obj_add_event_cb(s_qp.nightBtn, onNight, LV_EVENT_VALUE_CHANGED, nullptr);
-  s_qp.headerBtn = qpButton(controls, 16 + 2 * (bw + 10), buttonY, bw, wide ? LV_SYMBOL_UP "  Top bar" : LV_SYMBOL_UP, true);
+  s_qp.headerBtn = qpIconButton(controls, 16 + 2 * (bw + 10), buttonY, bw, "mdi:arrow-up", wide ? "Top bar" : "", "Bar", true, false, iconPx, textPx);
   if (s_header) lv_obj_add_state(s_qp.headerBtn, LV_STATE_CHECKED);
   lv_obj_add_event_cb(s_qp.headerBtn, onHeaderBtn, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_t* edit = qpButton(controls, 16 + 3 * (bw + 10), buttonY, bw, wide ? LV_SYMBOL_EDIT "  Edit" : LV_SYMBOL_EDIT, false);
+  lv_obj_t* edit = qpIconButton(controls, 16 + 3 * (bw + 10), buttonY, bw, "mdi:pencil", wide ? "Edit" : "", "Edit", false, false, iconPx, textPx);
   lv_obj_add_event_cb(edit, onEditBtn, LV_EVENT_CLICKED, nullptr);
-  for (lv_obj_t* button : {off, s_qp.nightBtn, s_qp.headerBtn, edit})
-    lv_obj_set_style_text_font(lv_obj_get_child(button, 0), panelFont, 0);
 
   }
   lv_obj_t* grip = lv_obj_create(box);
@@ -602,6 +668,7 @@ void destroyQuickPanel() {
   if (s_qp.snap) lv_draw_buf_destroy(s_qp.snap);
   if (s_qp.glass) lv_draw_buf_destroy(s_qp.glass);
   s_qp = {};
+  s_wifiIcon = nullptr;
   portENTER_CRITICAL(&s_mux);
   sh.panelOpen = false;
   sh.panelValid = false;

@@ -295,6 +295,7 @@ void pollPanelSleepTrial(){
 BacklightStats backlightStats(){return {ledcRead(32),ledcReadFreq(32),writes};}
 bool hasPresentedFrame(){return shown.load();}
 uint16_t* drawBuffer(){return staging;}
+const uint16_t* scanoutBuffer(unsigned index){return index<2?fb[index]:nullptr;}
 // Do not recycle either framebuffer until the submitted frame has had two
 // actual refresh boundaries. A timeout retains ownership for the next call.
 static bool settlePending(){

@@ -10,6 +10,22 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 
+#if defined(TACTULA_GUITION_HOSTED_ABI_CHECK) && TACTULA_GUITION_HOSTED_ABI_CHECK
+#include <esp_wifi.h>
+#include <esp_wifi_remote_version.h>
+#include <stddef.h>
+
+// HybridCompile replaces libraries, not the Arduino package's dependency headers.
+// Refuse to build with an incompatible remote Wi-Fi initialization ABI.
+static_assert(ESP_WIFI_REMOTE_VERSION_MAJOR == 1 &&
+              ESP_WIFI_REMOTE_VERSION_MINOR == 6 &&
+              ESP_WIFI_REMOTE_VERSION_PATCH == 5,
+              "Guition Wi-Fi Remote headers must match pinned 1.6.5 libraries");
+static_assert(offsetof(wifi_init_config_t, magic) ==
+              offsetof(wifi_init_config_t, wifi_task_stack_size) + sizeof(int),
+              "Guition requires the IDF 5.5.6 Wi-Fi init structure");
+#endif
+
 static bool apMode = false;
 static DNSServer* dnsServer = nullptr;
 static unsigned long disconnectTime = 0;

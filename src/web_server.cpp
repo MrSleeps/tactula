@@ -3025,6 +3025,7 @@ static void handleIconsStatus() {
   doc["loaded"] = deck::iconsReady();
   doc["count"] = deck::iconsCount();
   doc["size"] = deck::iconsFileSize();
+  doc["chunk_size"] = 4096; // negotiated by the portal; legacy clients keep 8 KiB
   char crc[9];snprintf(crc,sizeof(crc),"%08lx",(unsigned long)deck::iconsFileCrc32());
   doc["crc32"]=crc;
   String out;
@@ -3060,8 +3061,10 @@ static void handleIconsFont() {
   if(!valid||first>=size||!f.seek((size_t)first)){
     server.send(416,"text/plain","Invalid font offset");return;
   }
-  constexpr size_t FONT_CHUNK=8192;
-  const size_t count=min(FONT_CHUNK,size-(size_t)first);
+  // The old portal and offset API expect 8 KiB. New clients explicitly opt
+  // into smaller chunks, which fit more readily in the TCP send window.
+  const size_t chunkSize=(independentChunk&&server.arg("length")=="4096")?4096:8192;
+  const size_t count=min(chunkSize,size-(size_t)first);
   // Read once, then make one bounded write. Do not retry indefinitely while
   // holding the UI task; the browser can retry an incomplete chunk.
   auto* buffer=(uint8_t*)heap_caps_malloc(count,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -3080,7 +3083,9 @@ static void handleIconsFont() {
   server.setContentLength(count);
   server.send(independentChunk?200:206,independentChunk?"application/octet-stream":"font/ttf","");
   WiFiClient client=server.client();
-  const bool ok=writeClientAll(client,buffer,count,250,400);
+  // A transient full TCP send buffer is not a failed response. Still bound
+  // the wait so the portal cannot monopolise the UI task indefinitely.
+  const bool ok=writeClientAll(client,buffer,count,750,1500);
   heap_caps_free(buffer);
   if(!ok)client.stop();
 }

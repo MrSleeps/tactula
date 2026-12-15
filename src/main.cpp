@@ -74,15 +74,36 @@ SET_LOOP_TASK_STACK_SIZE(12 * 1024);
 static std::atomic<uint32_t> sHeapFailures{0};
 static std::atomic<uint32_t> sHeapFailedSize{0};
 static std::atomic<uint32_t> sHeapFailedCaps{0};
+// ESP-IDF passes static allocator function names (e.g. __func__). Retain
+// only the pointer in the hook; logging and heap queries happen later.
+static std::atomic<const char*> sHeapFailedFunction{nullptr};
 
-static void heapAllocationFailed(size_t size, uint32_t caps, const char*) {
+static void heapAllocationFailed(size_t size, uint32_t caps, const char* functionName) {
   sHeapFailedSize.store(static_cast<uint32_t>(size), std::memory_order_relaxed);
   sHeapFailedCaps.store(caps, std::memory_order_relaxed);
+  sHeapFailedFunction.store(functionName, std::memory_order_relaxed);
   sHeapFailures.fetch_add(1, std::memory_order_relaxed);
 }
 
 uint32_t heapAllocationFailureCount() {
   return sHeapFailures.load(std::memory_order_relaxed);
+}
+
+void logDmaHeap(const char* phase, const char* detail) {
+  if (!debugLogActive()) return;
+  constexpr uint32_t dma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+  const uint32_t failures = heapAllocationFailureCount();
+  const char* functionName = sHeapFailedFunction.load(std::memory_order_relaxed);
+  debugSerial.printf("Heap DMA %s%s%s: t=%lu free=%u min=%u largest=%u failures=%u last_size=%u last_caps=0x%x last_function=%s\n",
+      phase, detail ? " " : "", detail ? detail : "",
+      (unsigned long)millis(),
+      (unsigned)heap_caps_get_free_size(dma),
+      (unsigned)heap_caps_get_minimum_free_size(dma),
+      (unsigned)heap_caps_get_largest_free_block(dma),
+      (unsigned)failures,
+      (unsigned)sHeapFailedSize.load(std::memory_order_relaxed),
+      (unsigned)sHeapFailedCaps.load(std::memory_order_relaxed),
+      functionName ? functionName : "-");
 }
 
 // Post-mortem breadcrumb for the silent-hang investigation: after the task
@@ -119,6 +140,7 @@ static void logHeap(const char* phase) {
       (unsigned)sHeapFailedSize.load(std::memory_order_relaxed),
       (unsigned)sHeapFailedCaps.load(std::memory_order_relaxed),
       (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  logDmaHeap(phase);
 }
 
 // Called only by the loop owner with debug logging enabled. No heap
@@ -244,6 +266,7 @@ void setup() {
 #endif
   setScreenState(SCREEN_SPLASH);
   initDisplay();
+  logDmaHeap("display ready");
 
 #if defined(BOARD_IS_JC8012P4A1C)
   p4Board::enableRadio();
@@ -256,6 +279,7 @@ void setup() {
   }
 
   initWiFi();                     // blocks until STA connects or AP comes up
+  logDmaHeap("WiFi/HA ready");
 #if defined(BOARD_IS_JC8012P4A1C)
   const ScanoutSample beforeServices = sampleScanout();
 #endif
@@ -294,7 +318,10 @@ void setup() {
     wdt = esp_task_wdt_add(nullptr);
   if (wdt != ESP_OK)
     debugSerial.printf("Watchdog setup failed: %s\n", esp_err_to_name(wdt));
-  if (debugLogActive()) logMemoryBreakdown("startup");
+  if (debugLogActive()) {
+    logDmaHeap("services ready");
+    logMemoryBreakdown("startup");
+  }
 }
 
 void loop() {

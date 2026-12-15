@@ -2127,7 +2127,7 @@
       hint.textContent = "Payload bytes, not flash allocation. String sizes include the terminator. Values are never displayed.";
       target.append(hint);
       const list = document.createElement("dl");
-      list.className = "facts";
+      list.className = "nvs-key-list";
       for (const item of data.keys || []) {
         const row = document.createElement("div");
         const key = document.createElement("dt"), meta = document.createElement("dd");
@@ -2141,7 +2141,7 @@
       if (!(data.keys || []).length) {
         const empty = document.createElement("p"); empty.textContent = "No keys on this page."; target.append(empty);
       }
-      const controls = document.createElement("div"); controls.className = "maintenance-actions";
+      const controls = document.createElement("div"); controls.className = "nvs-actions";
       for (const [label, next, enabled] of [["Previous", Math.max(0, offset - 24), offset > 0],
           ["Next", offset + 24, data.more === true]]) {
         const b = document.createElement("button"); b.type = "button"; b.className = "btn";
@@ -2161,6 +2161,7 @@
     const summary = $("nvsSummary"), rows = $("nvsNamespaces");
     $("nvsRefresh").disabled = true;
     rows.replaceChildren();
+    summary.textContent = "Checking storage...";
     try {
       const data = await getJson("/api/nvs");
       const portable = data.portableSettings;
@@ -2179,37 +2180,85 @@
       $("nvsPortablePrepare").classList.toggle("hidden", !retry);
       $("nvsPortablePrepare").disabled = !retry;
       $("nvsPortableRestore").disabled = !["verified", "active", "cleanup_pending"].includes(portable);
-      const available = Number.isInteger(data.available) ? data.available + " available for storage; " : "";
-      const reserved = Number.isInteger(data.reserved) ? " (" + data.reserved + " reserved)" : "";
-      summary.textContent = data.used + " / " + data.total + " entries used; " + available + data.free +
-        " total free" + reserved + ". Legacy migration: " + (data.migrationComplete ? "verified" : "not marked complete") + ".";
-      if (Number.isInteger(data.available) && data.available < 16)
-        summary.textContent += " Low available storage: saving settings may fail.";
-      for (const [name, info] of Object.entries(data.namespaces || {}).sort(([a], [b]) => a.localeCompare(b))) {
+      summary.replaceChildren();
+      const metrics = document.createElement("dl");
+      metrics.className = "nvs-metrics";
+      const metric = (label, value) => {
+        const item = document.createElement("div");
+        const title = document.createElement("dt"), number = document.createElement("dd");
+        title.textContent = label; number.textContent = value;
+        item.append(title, number); metrics.append(item);
+      };
+      metric("Entries used", data.used + " / " + data.total);
+      metric("Available for storage", Number.isInteger(data.available) ? data.available : "Unavailable");
+      metric("Total free", data.free);
+      if (Number.isInteger(data.reserved)) metric("Reserved entries", data.reserved);
+      summary.append(metrics);
+      if (Number.isFinite(data.used) && Number.isFinite(data.total) && data.total > 0) {
+        const meter = document.createElement("progress");
+        meter.className = "nvs-meter";
+        meter.max = data.total;
+        meter.value = Math.max(0, Math.min(data.used, data.total));
+        meter.setAttribute("aria-label", "NVS entries used");
+        summary.append(meter);
+      }
+      const migration = document.createElement("p");
+      migration.className = "field-hint";
+      migration.textContent = "Legacy migration: " + (data.migrationComplete ? "verified" : "not marked complete") + ".";
+      summary.append(migration);
+      if (Number.isInteger(data.available) && data.available < 16) {
+        const warning = document.createElement("p");
+        warning.className = "nvs-low";
+        warning.textContent = "Low available storage: saving settings may fail.";
+        summary.append(warning);
+      }
+      const namespaces = Object.entries(data.namespaces || {}).sort(([a], [b]) => a.localeCompare(b));
+      if (!namespaces.length) {
+        const empty = document.createElement("p");
+        empty.className = "field-hint"; empty.textContent = "No namespaces reported.";
+        rows.append(empty);
+      }
+      for (const [name, info] of namespaces) {
+        const group = document.createElement("div");
+        group.className = "nvs-namespace";
         const row = document.createElement("div");
-        row.className = "maintenance-actions";
+        row.className = "nvs-namespace-row";
+        const identity = document.createElement("div");
+        identity.className = "nvs-namespace-identity";
         const label = document.createElement("span");
-        label.textContent = name + ": " + info.entries + " entries";
-        row.append(label);
+        label.className = "nvs-namespace-name";
+        label.textContent = name;
+        identity.append(label);
         if (name === "jc8012") {
           const protectedLabel = document.createElement("span");
-          protectedLabel.className = "field-hint";
+          protectedLabel.className = "nvs-namespace-note";
           protectedLabel.textContent = "Protected touchscreen firmware";
-          row.append(protectedLabel);
+          identity.append(protectedLabel);
         }
+        const count = document.createElement("span");
+        count.className = "nvs-namespace-count";
+        count.textContent = info.entries + (info.entries === 1 ? " entry" : " entries");
+        const actions = document.createElement("div");
+        actions.className = "nvs-actions";
+        row.append(identity, count, actions);
         const detail = document.createElement("div");
-        detail.className = "hidden";
+        detail.className = "nvs-key-detail hidden";
+        detail.id = "nvs-key-detail-" + rows.childElementCount;
         const inspect = document.createElement("button");
         inspect.type = "button"; inspect.className = "btn"; inspect.textContent = "Inspect keys";
+        inspect.setAttribute("aria-expanded", "false");
+        inspect.setAttribute("aria-controls", detail.id);
         inspect.addEventListener("click", () => {
           if (!detail.classList.contains("hidden")) {
-            detail.classList.add("hidden"); inspect.textContent = "Inspect keys"; return;
+            detail.classList.add("hidden"); inspect.textContent = "Inspect keys";
+            inspect.setAttribute("aria-expanded", "false"); return;
           }
           if (nvsInspectBusy) return;
           detail.classList.remove("hidden"); inspect.textContent = "Hide keys";
+          inspect.setAttribute("aria-expanded", "true");
           inspectNvsKeys(name, detail);
         });
-        row.append(inspect);
+        actions.append(inspect);
         if (info.cleanupAllowed) {
           const button = document.createElement("button");
           button.type = "button";
@@ -2232,9 +2281,10 @@
             } catch (e) { showToast(e.message, true); }
             finally { await refreshNvsStorage(); }
           });
-          row.append(button);
+          actions.append(button);
         }
-        rows.append(row, detail);
+        group.append(row, detail);
+        rows.append(group);
       }
     } catch (e) { summary.textContent = "Could not inspect storage: " + e.message; }
     finally { nvsInspectBusy = false; $("nvsRefresh").disabled = false; }
@@ -3371,6 +3421,40 @@
     for(const byte of bytes)crc=(crc>>>8)^table[(crc^byte)&255];
     return ((crc^0xffffffff)>>>0).toString(16).padStart(8,"0");
   }
+  // Persist only the complete, validated font. One record per origin keeps
+  // storage bounded; cache failures (private mode, quota, etc.) are harmless.
+  function mdiCache(record){
+    return new Promise(resolve=>{
+      if(!window.indexedDB){resolve(null);return;}
+      let db=null,tx=null,finished=false;
+      const finish=value=>{
+        if(finished)return;
+        finished=true;clearTimeout(timer);
+        if(db)db.close();
+        resolve(value);
+      };
+      const timer=setTimeout(()=>{
+        if(tx)try{tx.abort();}catch(_){}
+        finish(null);
+      },1500);
+      try{
+        const req=indexedDB.open("tactula-mdi",1);
+        req.onupgradeneeded=()=>req.result.createObjectStore("fonts");
+        req.onerror=req.onblocked=()=>finish(null);
+        req.onsuccess=()=>{
+          if(finished){req.result.close();return;}
+          db=req.result;
+          try{
+            tx=db.transaction("fonts",record?"readwrite":"readonly");
+            const store=tx.objectStore("fonts");
+            const op=record?store.put(record,"verified"):store.get("verified");
+            tx.oncomplete=()=>finish(record?null:op.result);
+            tx.onabort=tx.onerror=()=>finish(null);
+          }catch(_){finish(null);}
+        };
+      }catch(_){finish(null);}
+    });
+  }
   function loadPortalMdi(size){
     if(mdiFontPromise)return mdiFontPromise;
     const generation=mdiGeneration;
@@ -3382,33 +3466,48 @@
       const cacheKey=crc?"&crc="+crc:"";
       size=Number(size);
       if(!Number.isSafeInteger(size)||size<=0||size>16*1024*1024)throw new Error("Invalid MDI font size");
-      const font=new Uint8Array(size);
-      // Bounded requests let the firmware process touch, LVGL and HA between
-      // chunks. Fetch sequentially, not in parallel, and retry short writes.
-      for(let offset=0;offset<size;){
-        if(generation!==mdiGeneration)throw new Error("MDI font changed");
-        let chunk=null,lastError;
-        for(let attempt=0;attempt<3;attempt++){
-          try{
-            // Always bypass HTTP cache: fresh chunks have been verified
-            // byte-for-byte against the full font, while cached ones differed.
-            // The complete verified font remains shared in browser memory.
-            const response=await fetch("/mdi.ttf?v="+encodeURIComponent(size)+cacheKey+"&chunk="+offset,
-              {cache:"no-store"});
-            if(!response.ok)throw new Error("HTTP "+response.status);
-            const bytes=new Uint8Array(await response.arrayBuffer());
-            const start=response.headers.get("X-Tactula-Font-Offset");
-            const total=response.headers.get("X-Tactula-Font-Size");
-            if(response.status===200&&start===null&&offset===0&&bytes.length===size){chunk=bytes;break;} // older firmware
-            const expected=Math.min(8192,size-offset);
-            if(response.status!==200||start!==String(offset)||total!==String(size)||bytes.length!==expected)
-              throw new Error("Incomplete MDI font chunk at "+offset+" ("+bytes.length+"/"+expected+" bytes)");
-            chunk=bytes;break;
-          }catch(e){lastError=e;await new Promise(resolve=>setTimeout(resolve,75*(attempt+1)));}
+      // Older firmware returns no chunk size and expects its original 8 KiB.
+      const chunkSize=state.chunk_size===4096?4096:8192;
+      const lengthArg=chunkSize===4096?"&length=4096":"";
+      let font=null,fromCache=false;
+      if(crc){
+        const cached=await mdiCache();
+        if(cached&&cached.crc===crc&&cached.size===size&&
+           cached.buffer instanceof ArrayBuffer&&cached.buffer.byteLength===size){
+          const bytes=new Uint8Array(cached.buffer);
+          if(mdiCrc32(bytes)===crc){font=bytes;fromCache=true;}
         }
-        if(!chunk)throw lastError||new Error("MDI font download failed");
-        font.set(chunk,offset);offset+=chunk.length;
-        if(offset<size)await new Promise(resolve=>setTimeout(resolve,0));
+      }
+      if(generation!==mdiGeneration)throw new Error("MDI font changed");
+      if(!font){
+        font=new Uint8Array(size);
+        // Bounded requests let the firmware process touch, LVGL and HA between
+        // chunks. Fetch sequentially, not in parallel, and retry short writes.
+        for(let offset=0;offset<size;){
+          if(generation!==mdiGeneration)throw new Error("MDI font changed");
+          let chunk=null,lastError;
+          for(let attempt=0;attempt<5;attempt++){
+            if(generation!==mdiGeneration)throw new Error("MDI font changed");
+            try{
+              // Never use the HTTP cache for individual chunks; only the
+              // complete checksum-verified font is persisted in IndexedDB.
+              const response=await fetch("/mdi.ttf?v="+encodeURIComponent(size)+cacheKey+"&chunk="+offset+lengthArg,
+                {cache:"no-store"});
+              if(!response.ok)throw new Error("HTTP "+response.status);
+              const bytes=new Uint8Array(await response.arrayBuffer());
+              const start=response.headers.get("X-Tactula-Font-Offset");
+              const total=response.headers.get("X-Tactula-Font-Size");
+              if(response.status===200&&start===null&&offset===0&&bytes.length===size){chunk=bytes;break;} // older firmware
+              const expected=Math.min(chunkSize,size-offset);
+              if(response.status!==200||start!==String(offset)||total!==String(size)||bytes.length!==expected)
+                throw new Error("Incomplete MDI font chunk at "+offset+" ("+bytes.length+"/"+expected+" bytes)");
+              chunk=bytes;break;
+            }catch(e){lastError=e;if(attempt<4)await new Promise(resolve=>setTimeout(resolve,150*(attempt+1)));}
+          }
+          if(!chunk)throw lastError||new Error("MDI font download failed");
+          font.set(chunk,offset);offset+=chunk.length;
+          if(offset<size)await new Promise(resolve=>setTimeout(resolve,0));
+        }
       }
       const actualCrc=mdiCrc32(font);
       if(crc&&actualCrc!==crc)throw new Error("MDI checksum mismatch: device="+crc+", downloaded="+actualCrc);
@@ -3420,6 +3519,7 @@
       }
       if(generation!==mdiGeneration)throw new Error("MDI font changed");
       document.fonts.add(face);mdiFontFace=face;mdiAutoRetries=0;
+      if(crc&&!fromCache)void mdiCache({crc,size,buffer:buf});
       return map;
     })();
     mdiFontPromise=promise;

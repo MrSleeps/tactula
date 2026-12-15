@@ -20,6 +20,7 @@
 #include <esp_system.h>
 #include "esp_memory_utils.h"
 #include "debug_log.h"
+#include "runtime_diagnostics.h"
 #include "deck_native_runtime.h"
 #include "deck_native_ha.h"
 #include "deck_wall.h"
@@ -2047,8 +2048,10 @@ void nativeAutostartTick() {
     String error;
     const uint32_t startedAt=millis();
     debugSerial.printf("Native autostart %s loading at %lu ms\n",id.c_str(),(unsigned long)startedAt);
+    logDmaHeap("module before",id.c_str());
     const bool ok=nativeStart(error,settings.config,id);
     const uint32_t elapsed=millis()-startedAt;
+    logDmaHeap("module after",id.c_str());
 #if defined(BOARD_IS_JC8012P4A1C)
     lastAutoStart=millis();
 #endif

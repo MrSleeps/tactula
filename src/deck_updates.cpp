@@ -4,6 +4,7 @@
 // board/edition, size, SHA-256 and ESP image verification remain mandatory.
 #include "debug_log.h"
 #include "deck_updates.h"
+#include "runtime_diagnostics.h"
 #include "deck_auth.h"
 #include "firmware_mirror_ca.h"
 #include "config.h"
@@ -49,7 +50,9 @@ constexpr const char* MIRROR_BOARD = "s3";
 #endif
 constexpr uint32_t INTERVAL_MS = 6UL * 60 * 60 * 1000;
 constexpr uint32_t RETRY_MS = 30UL * 60 * 1000;
-constexpr uint32_t START_DELAY_MS = 45000;
+// Let Wi-Fi, HA, modules and the UI settle before automatic HTTPS discovery.
+// Explicit user requests bypass this scheduled deadline in tick().
+constexpr uint32_t START_DELAY_MS = 120000;
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 State status;
 bool requested = false;
@@ -386,11 +389,18 @@ CheckHeap checkHeap() {
 // checkForUpdate() destroys its HTTPS and JSON objects before returning.
 void checkTask(void*) {
   const CheckHeap before = checkHeap();
+  const uint32_t failuresBefore = heapAllocationFailureCount();
+  logDmaHeap("OTA before HTTPS");
   CheckTiming timing;
   const uint32_t started = millis();
   checkForUpdate(timing);
   const uint32_t elapsed = millis() - started;
   const CheckHeap after = checkHeap();
+  const uint32_t failuresAfter = heapAllocationFailureCount();
+  logDmaHeap("OTA after HTTPS");
+  debugSerial.printf("[Tactula OTA] Allocation failures during check: %u -> %u (delta=%u; all tasks)\n",
+      (unsigned)failuresBefore, (unsigned)failuresAfter,
+      (unsigned)(failuresAfter - failuresBefore));
   debugSerial.printf("[Tactula OTA] Check timing: DNS %lu ms, HTTPS headers %lu ms, body %lu ms, total %lu ms\n",
                      static_cast<unsigned long>(timing.dns), static_cast<unsigned long>(timing.headers),
                      static_cast<unsigned long>(timing.body), static_cast<unsigned long>(elapsed));
@@ -812,6 +822,7 @@ void tick() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (webOtaBusy()) return;
   bool start = false;
+  bool explicitCheck = false;
   bool startDownload = false;
   bool activate = false;
   const esp_partition_t* bootTarget = nullptr;
@@ -820,6 +831,7 @@ void tick() {
   // avoids recreating a TLS connection while the download is waiting to start.
   if (!running && !downloadRunning && !downloadRequested && !remoteInstallRequested &&
       (requested || (status.checksEnabled && (int32_t)(millis() - nextAttempt) >= 0))) {
+    explicitCheck = requested;
     requested = false;
     running = true;
     status.checking = true;
@@ -875,9 +887,11 @@ void tick() {
     // on the same core as Arduino's loop(), stalling LVGL/touch processing.
     // Reserve core 1 for the physical UI; run update discovery on core 0
     // alongside Wi-Fi's higher-priority tasks instead. No behaviour change
-    // to verification, update timing or user-confirmed installation.
+    // to verification or user-confirmed installation.
+    logDmaHeap("OTA before task", explicitCheck ? "requested" : "automatic");
     if (xTaskCreatePinnedToCore(checkTask, "update_check", 8192, nullptr,
                                 tskIDLE_PRIORITY + 1, nullptr, 0) != pdPASS) {
+      logDmaHeap("OTA task creation failed");
       setError("No memory for update check");
       portENTER_CRITICAL(&mux);
       running = false;

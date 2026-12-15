@@ -2123,21 +2123,31 @@
                 </div>
               </div>
                 </div>
-                <div class="card settings-wide">
-                  <h2 class="card-title">Settings storage (NVS)</h2>
-                  <p class="maintenance-copy">Inspect storage used by saved settings. Expand a namespace to view key names, types and payload sizes (not values). Only verified retired namespaces can be cleared. Active settings, touchscreen firmware, WiFi, Home Assistant and layouts are protected.</p>
-                  <p id="nvsSummary" class="field-hint" role="status">Select Refresh to inspect storage.</p>
-                  <div id="nvsNamespaces"></div>
-                  <div class="maintenance-actions"><button type="button" class="btn" id="nvsRefresh">Refresh storage</button></div>
-                  <div class="note" id="nvsPortablePanel">
-                    <span class="note-k">Settings migration</span><div>
-                    <p id="nvsPortableStatus">Refresh storage to check migration status.</p>
-                    <p class="field-hint">Eligible saved settings migrate automatically on boot. Original entries are retained until the verified settings file has been loaded and the device has run normally for a minute with no pending OTA verification. WiFi, Home Assistant, touchscreen firmware and network configuration stay in NVS. Restore to NVS and verify success before downgrading.</p>
-                    <button type="button" class="btn hidden" id="nvsPortablePrepare" disabled>Retry or resume automatic migration</button>
-                    <button type="button" class="btn" id="nvsPortableRestore" disabled>Restore settings to NVS for downgrade</button>
+                <div class="card settings-wide nvs-card">
+                  <div class="nvs-card-head">
+                    <div>
+                      <h2 class="card-title">Settings storage (NVS)</h2>
+                      <p class="field-hint">Inspect saved settings and manage migration. Key values are never displayed.</p>
                     </div>
+                    <button type="button" class="btn" id="nvsRefresh">Refresh storage</button>
                   </div>
-                  <div class="note warn"><span class="note-k">Rollback warning</span><span>Clearing retired settings is permanent. Older firmware may need reconfiguration. Export a configuration backup first; it does not contain passwords or printer access codes.</span></div>
+                  <div id="nvsSummary" class="nvs-summary" role="status" aria-live="polite">Select Refresh to inspect storage.</div>
+                  <div class="nvs-section">
+                    <h3 class="nvs-heading">Namespaces</h3>
+                    <p class="field-hint">Inspect key names, types and payload sizes. Only verified retired settings can be cleared; active settings, touchscreen firmware, WiFi, Home Assistant and layouts are protected.</p>
+                    <div id="nvsNamespaces" class="nvs-namespaces"></div>
+                  </div>
+                  <div class="nvs-migration" id="nvsPortablePanel">
+                    <h3 class="nvs-heading">Settings migration</h3>
+                    <p id="nvsPortableStatus" class="nvs-migration-status" role="status">Refresh storage to check migration status.</p>
+                    <p class="field-hint">Eligible settings migrate automatically on boot. Original entries are kept until the verified file is loaded and the device runs normally for a minute with no pending OTA verification. WiFi, Home Assistant, touchscreen firmware and network configuration remain in NVS.</p>
+                    <div class="nvs-actions">
+                      <button type="button" class="btn hidden" id="nvsPortablePrepare" disabled>Retry or resume migration</button>
+                      <button type="button" class="btn" id="nvsPortableRestore" disabled>Restore settings to NVS for downgrade</button>
+                    </div>
+                    <p class="field-hint">Restore to NVS and verify success before downgrading.</p>
+                  </div>
+                  <div class="note warn nvs-warning"><div><strong>Rollback warning</strong><p>Clearing retired settings is permanent. Older firmware may need reconfiguration. Export a configuration backup first; it does not contain passwords or printer access codes.</p></div></div>
                 </div>
                 <div class="card danger-card settings-wide">
                 <h2 class="card-title">Factory reset</h2>

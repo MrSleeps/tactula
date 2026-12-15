@@ -3,6 +3,8 @@
 
 // Boot-lifetime diagnostics; safe to read from the MQTT worker.
 uint32_t heapAllocationFailureCount();
+// Debug-only snapshots outside the failed-allocation hook; safe on worker tasks.
+void logDmaHeap(const char* phase, const char* detail = nullptr);
 const char* resetReasonName();
 
 #include <stddef.h>

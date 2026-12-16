@@ -322,6 +322,20 @@ void checkForUpdate(CheckTiming& timing) {
   snprintf(expectedPath, sizeof(expectedPath),
            "releases/%s/%s", version, expectedName);
 #endif
+  // New releases publish board-only assets. The mirror still supplies the
+  // exact legacy path for older firmware; only use its canonical_path
+  // when it matches the same board, version and OTA kind exactly.
+  char canonicalPath[200];
+#if defined(BOARD_IS_WAVESHARE_7B)
+  snprintf(canonicalPath, sizeof(canonicalPath),
+           "releases/waveshare_7b/%s/tactula-%s-p4-waveshare_7b-ota.bin", version, version);
+#elif defined(BOARD_IS_JC8012P4A1C)
+  snprintf(canonicalPath, sizeof(canonicalPath),
+           "releases/jc8012p4a1c/%s/tactula-%s-p4-jc8012p4a1c-ota.bin", version, version);
+#else
+  snprintf(canonicalPath, sizeof(canonicalPath),
+           "releases/%s/tactula-%s-s3-jc3248w535-ota.bin", version, version);
+#endif
   char assetDigest[65] = {};
   uint32_t assetSize = 0;
   bool matched = false;
@@ -337,6 +351,8 @@ void checkForUpdate(CheckTiming& timing) {
         !partition || size < 1024 || size > partition->size) break;
     snprintf(assetDigest, sizeof(assetDigest), "%s", digest);
     assetSize = size;
+    if (strcmp(asset["canonical_path"] | "", canonicalPath) == 0)
+      snprintf(expectedPath, sizeof(expectedPath), "%s", canonicalPath);
     matched = true;
     break;
   }

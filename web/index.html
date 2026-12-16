@@ -513,6 +513,15 @@
                   <p class="field-hint" id="scanoutHoldStatus" role="status"></p>
                 </details>
               </div>
+              <div class="card hidden" id="extensionTraceCard">
+                <h2 class="card-title">Extension crash diagnostics (Guition P4)</h2>
+                <p class="field-hint">Inspect the previous crash trace and recent extension activity for troubleshooting.</p>
+                <p id="extensionShaStatus" class="field-hint" role="status">Checking SHA mode...</p>
+                <div class="maintenance-actions">
+                  <button type="button" class="btn" id="extensionTraceRefresh">Previous crash trace</button>
+                </div>
+                <pre id="extensionTraceOutput" class="field-hint" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+              </div>
             </section>
 
             <section class="page" data-page="deck" id="deckSection"></section>
@@ -2089,17 +2098,6 @@
                   <button type="button" class="btn btn-accent" id="p4DmaEnable" disabled>Enable live DMA and restart</button>
                   <button type="button" class="btn hidden" id="waveshareDmaTry" disabled>Use original driver and restart</button>
                 </div>
-              </div>
-              <div class="card hidden" id="extensionTraceCard">
-                <h2 class="card-title">Extension crash diagnostics (Guition P4)</h2>
-                <p class="field-hint">Software SHA-256 bypasses the hardware SHA engine for extension hashes only. Signatures, file hashes, revocation and compatibility checks still apply. Hardware test mode resets to software after reboot.</p>
-                <p id="extensionShaStatus" role="status">Checking SHA mode...</p>
-                <div class="maintenance-actions">
-                  <button type="button" class="btn" id="extensionShaSoftware">Use software SHA</button>
-                  <button type="button" class="btn" id="extensionShaHardware">Test hardware SHA</button>
-                  <button type="button" class="btn" id="extensionTraceRefresh">Previous crash trace</button>
-                </div>
-                <pre id="extensionTraceOutput" class="field-hint" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
               </div>
                   <div class="card">
                 <h2 class="card-title">Configuration backup</h2>

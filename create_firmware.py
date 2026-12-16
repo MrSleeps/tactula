@@ -54,13 +54,11 @@ DEVELOPMENT_ONLY = {"module_experiment": ("jc3248w535", "jc3248w535_tactula"),
                     "dashboard_test": ("waveshare_7b", "waveshare_esp32p4_7b_tactula")}
 S3_RELEASE_TARGETS = (("jc3248w535", "without_bambu"), ("jc3248w535", "with_bambu"))
 RELEASE_TARGETS = (*S3_RELEASE_TARGETS, ("jc8012p4a1c", "with_bambu"))
-# V3 builds three environments; the historical S3 Bambu image is a
-# compatibility alias for installed V2 updaters, not another build.
+# V3 has one firmware per board; legacy edition aliases belong to the mirror.
 V3_RELEASE_BUILDS = (
-    ("jc3248w535", "without_bambu", "jc3248w535_tactula"),
-    ("jc3248w535", "with_bambu", "jc3248w535_tactula"),
-    ("jc8012p4a1c", "with_bambu", "jc8012p4a1c_tactula"),
-    ("waveshare_7b", "without_bambu", "waveshare_esp32p4_7b_tactula"),
+    ("jc3248w535", "unified", "jc3248w535_tactula"),
+    ("jc8012p4a1c", "unified", "jc8012p4a1c_tactula"),
+    ("waveshare_7b", "unified", "waveshare_esp32p4_7b_tactula"),
 )
 V3_RELEASE_TARGETS = tuple((board, edition) for board, edition, _ in V3_RELEASE_BUILDS)
 ARTIFACT_HARDWARE = {"jc3248w535": "s3", "jc8012p4a1c": "p4"}
@@ -76,7 +74,9 @@ FLASHER = ROOT / "docs" / "firmware" / "latest"
 
 def artifact_name(version, board, variant, kind, *, legacy=False):
     suffix = f"{board}-{variant}"
-    if not legacy and (board, variant) == ("waveshare_7b", "without_bambu"):
+    if variant == "unified":
+        suffix = f"{ARTIFACT_HARDWARE.get(board, 'p4')}-{board}"
+    elif not legacy and (board, variant) == ("waveshare_7b", "without_bambu"):
         suffix = "p4-waveshare_7b-standard"
     elif not legacy and board in ARTIFACT_HARDWARE:
         suffix = f"{ARTIFACT_HARDWARE[board]}-{board}-{ARTIFACT_EDITIONS[variant]}"

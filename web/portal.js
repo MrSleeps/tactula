@@ -1671,8 +1671,6 @@
     $("extensionTraceCard").classList.toggle("hidden",!supported);
     if(!supported)return;
     $("extensionShaStatus").textContent="Extension SHA-256: "+(s.extension_sha_software?"software (default)":"hardware (this boot only)");
-    $("extensionShaSoftware").disabled=s.extension_sha_software;
-    $("extensionShaHardware").disabled=!s.extension_sha_software;
   }
   async function refreshExtensionTrace(){
     try{
@@ -1681,15 +1679,6 @@
       $("extensionTraceOutput").textContent=[data.last_crash,data.trace].filter(Boolean).join("\n\n")||"No recorded extension crash trace.";
     }catch(e){showToast(e.message,true);}
   }
-  async function setExtensionSha(mode){
-    if(mode==="hardware"&&!confirm("Hardware SHA may reproduce the crash. Test this boot only?"))return;
-    try{
-      const result=await getJson("/api/deck/extension-trace",{method:"POST",headers:{"X-Tactula-Cleanup":"1"},body:new URLSearchParams({mode})});
-      showToast(result.message);await refreshExtensionTrace();
-    }catch(e){showToast(e.message,true);}
-  }
-  $("extensionShaSoftware").addEventListener("click",()=>setExtensionSha("software"));
-  $("extensionShaHardware").addEventListener("click",()=>setExtensionSha("hardware"));
   $("extensionTraceRefresh").addEventListener("click",refreshExtensionTrace);
   function updateOverviewStatusWarnings(s) {
     updateExtensionTraceStatus(s);

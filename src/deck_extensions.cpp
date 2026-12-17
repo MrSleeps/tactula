@@ -99,9 +99,34 @@ struct ExtensionScanoutHold {
  }
 };
 #endif
-bool readText(const String& path,String& out){
- File f=LittleFS.open(path,"r");if(!f||!f.size()||f.size()>MAX_ENVELOPE)return false;
- size_t n=f.size();out=f.readString();return out.length()==n;
+enum class TextReadError { None, Open, Size, Memory, ShortRead, EmbeddedNul };
+bool readText(const String& path,String& out,TextReadError* error=nullptr){
+ out="";
+ if(error)*error=TextReadError::None;
+ const auto failed=[&](TextReadError reason){
+   out="";
+   if(error)*error=reason;
+   return false;
+ };
+ File f=LittleFS.open(path,"r");
+ if(!f||f.isDirectory())return failed(TextReadError::Open);
+ const size_t n=f.size();
+ if(!n||n>MAX_ENVELOPE)return failed(TextReadError::Size);
+ // Reserve once and read blocks, not Stream::readString()'s timed
+ // byte-at-a-time reads. Never pass an incomplete envelope to verification.
+ if(!out.reserve(n))return failed(TextReadError::Memory);
+ char chunk[513];
+ size_t left=n;
+ while(left){
+   const size_t want=left<sizeof(chunk)-1?left:sizeof(chunk)-1;
+   if(f.read(reinterpret_cast<uint8_t*>(chunk),want)!=want)return failed(TextReadError::ShortRead);
+   if(memchr(chunk,0,want))return failed(TextReadError::EmbeddedNul);
+   chunk[want]=0;
+   if(!out.concat(chunk))return failed(TextReadError::Memory);
+   left-=want;
+ }
+ if(out.length()!=n)return failed(TextReadError::ShortRead);
+ return true;
 }
 bool writeText(const String& path,const String& data){
  String tmp=path+".tmp";File f=LittleFS.open(tmp,"w");if(!f)return false;
@@ -166,7 +191,17 @@ bool accepted(const String& raw,JsonDocument& d,String& e){
 }
 JsonVariantConst entry(const JsonDocument& d,const String& key){for(JsonVariantConst r:d["extensions"].as<JsonArrayConst>())if(key==r["id"].as<const char*>())return r;return JsonVariantConst();}
 bool manifest(const String& path,const String& key,JsonDocument& d,String& raw,String& e){
- if(!readText(path,raw))return fail(e,"Missing or unreadable installed manifest");
+ TextReadError readError=TextReadError::None;
+ if(!readText(path,raw,&readError)){
+   switch(readError){
+     case TextReadError::Open:return fail(e,"Missing or unreadable installed manifest (open failed)");
+     case TextReadError::Size:return fail(e,"Missing or unreadable installed manifest (empty or oversized)");
+     case TextReadError::Memory:return fail(e,"Insufficient memory for installed manifest");
+     case TextReadError::ShortRead:return fail(e,"Missing or unreadable installed manifest (short read)");
+     case TextReadError::EmbeddedNul:return fail(e,"Missing or unreadable installed manifest (embedded NUL)");
+     default:return fail(e,"Missing or unreadable installed manifest");
+   }
+ }
  if(!verifyOfficialExtensionEnvelope(raw,d,e))return false;
  if(!extensionReleasePolicy(d.as<JsonVariantConst>(),FW_VERSION,e))return false;
  if(key!=d["id"].as<const char*>())return fail(e,"Installed manifest ID mismatch");

@@ -23,6 +23,12 @@ struct Entry {
 };
 
 uint8_t* s_names = nullptr;  // the indexed names as Pascal strings
+#if defined(BOARD_IS_WAVESHARE_7B)
+// Keep one immutable copy of the already-indexed font for every MDI size.
+// Do not fall back to file-backed glyph reads in this Waveshare diagnostic.
+uint8_t* s_mdiData = nullptr;
+constexpr size_t MDI_PSRAM_RESERVE = 3 * 1024 * 1024;
+#endif
 size_t s_size = 0;
 uint32_t s_crc32 = 0;
 Entry* s_index = nullptr;
@@ -509,27 +515,58 @@ bool iconsLoad(const char* path, String& err) {
     }
     crc^=0xffffffffu;
   }
-  heap_caps_free(data);
   if (!names) {
+    heap_caps_free(data);
     if (index && !err.length()) err = "out of memory";
     heap_caps_free(index);
     return false;
   }
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Keep room for dashboard/cache allocations. Reject a replacement rather
+  // than silently returning to the suspected filesystem rendering path.
+  // All candidate allocations are discarded; the old font stays valid.
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < MDI_PSRAM_RESERVE) {
+    heap_caps_free(data);
+    heap_caps_free(index);
+    heap_caps_free(names);
+    err = "insufficient PSRAM for memory-backed icon font";
+    debugSerial.println("Deck: icon font PSRAM reserve guard; previous font retained");
+    return false;
+  }
+#else
+  heap_caps_free(data);
+#endif
+  // Font objects reference their source for their entire lifetime.
+  // Preserve the previous source on failed loads; destroy consumers first.
   freeFonts();
   heap_caps_free(s_index);
   heap_caps_free(s_names);
+#if defined(BOARD_IS_WAVESHARE_7B)
+  heap_caps_free(s_mdiData);
+  s_mdiData = data;
+#endif
   s_names = names;
   s_size = size;
   s_crc32 = crc;
   s_index = index;
   s_count = count;
   registerFs();
+#if defined(BOARD_IS_WAVESHARE_7B)
+  debugSerial.printf("Deck: icon font %u bytes, %u icons (PSRAM-backed, free=%u)\n",
+                     (unsigned)size, (unsigned)count,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#else
   debugSerial.printf("Deck: icon font %u bytes, %u icons\n", (unsigned)size, (unsigned)count);
+#endif
   return true;
 }
 
 void iconsUnload() {
   freeFonts();
+#if defined(BOARD_IS_WAVESHARE_7B)
+  heap_caps_free(s_mdiData);
+  s_mdiData = nullptr;
+#endif
   heap_caps_free(s_index);
   heap_caps_free(s_names);
   s_index = nullptr;
@@ -654,12 +691,19 @@ uint32_t iconCodepoint(const String& name) {
   return 0;
 }
 
-static lv_font_t* sizedFont(Sized (&fonts)[MAX_FONTS], const char* path, int px) {
+static lv_font_t* sizedFont(Sized (&fonts)[MAX_FONTS], const char* path, int px,
+                            const uint8_t* data = nullptr, size_t bytes = 0) {
   for (const Sized& s : fonts)
     if (s.font && s.px == px) return s.font;
   for (Sized& s : fonts) {
     if (s.font) continue;
-    s.font = lv_tiny_ttf_create_file_ex(path, px, LV_FONT_KERNING_NONE, 64);
+    if (data && bytes) {
+      s.font = lv_tiny_ttf_create_data_ex(data, bytes, px, LV_FONT_KERNING_NONE, 64);
+    } else if (path) {
+      s.font = lv_tiny_ttf_create_file_ex(path, px, LV_FONT_KERNING_NONE, 64);
+    } else {
+      return nullptr;
+    }
     s.px = px;
     return s.font;
   }
@@ -667,7 +711,14 @@ static lv_font_t* sizedFont(Sized (&fonts)[MAX_FONTS], const char* path, int px)
 }
 
 const lv_font_t* iconFont(int px, uint32_t cp) {
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // No file path is supplied here: once indexed, MDI glyph rendering must
+  // not reopen LittleFS even on a cache miss or font creation failure.
+  lv_font_t* mdi = s_index && s_mdiData
+      ? sizedFont(s_fonts, nullptr, px, s_mdiData, s_size) : nullptr;
+#else
   lv_font_t* mdi = s_index ? sizedFont(s_fonts, "I:/mdi.ttf", px) : nullptr;
+#endif
   if (cp < BRAND_BASE) return mdi;
   // Brand sizes open only where a brand icon is shown: each one holds a file on the card.
   lv_font_t* brand = brandReady() ? sizedFont(s_brandFonts, "B:/touchdeck/icons/cbi.otf", px) : nullptr;

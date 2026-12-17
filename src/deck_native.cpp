@@ -1980,6 +1980,23 @@ bool nativeResumeAutostart(String& error) {
   bootBlocked=false;bootFinished=true;++rev;return true;
 }
 void nativeAutostartTick() {
+  if(bootBlocked||bootFinished)return;
+  // The web loop dispatches/consumes the extension index worker before this
+  // tick. Do not scan settings, write the boot guard or start an ELF while
+  // that worker (or an install/refresh) is accessing the same LittleFS files.
+  // Wait cooperatively, before consuming any queue entries or arming recovery.
+  static bool waitingForExtensionIo=false;
+  if(extensionBusy()){
+    if(!waitingForExtensionIo){
+      waitingForExtensionIo=true;
+      debugSerial.println("Native autostart: waiting for extension I/O");
+    }
+    return;
+  }
+  if(waitingForExtensionIo){
+    waitingForExtensionIo=false;
+    debugSerial.println("Native autostart: extension I/O idle; continuing");
+  }
   if(!bootChecked) {
     if(!deckFsReady()) return;
     // An interrupted replacement leaves the old image as .rollback.

@@ -37,14 +37,25 @@
 #include <soc/soc.h>
 #include "debug_log.h"
 #include <driver/gpio.h>
+#include <driver/usb_serial_jtag.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 // The exact Arduino 3.3.13 IDF DPI source (a45de8cc) allocates one
 // MEM -> DSI channel and restarts its single-descriptor list on completion.
 // Linker wrappers select reload only for that channel during panel creation.
 // No opaque SDK structure casts, channel scanning or live mode switching.
 namespace {
 bool creatingDpi=false, reloadRequested=false, initializingDpi=false, reloadConfigured=false;
+// The upstream DPI allocator guarantees cache-line alignment, which can be
+// 64 bytes on Waveshare. Our reload copy path deliberately requires 128.
+constexpr size_t reloadAlignment=128;
+constexpr uint32_t dpiFrameCaps=MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT | MALLOC_CAP_DMA;
+DRAM_ATTR std::atomic<TaskHandle_t> dpiFrameAllocOwner{nullptr};
+static_assert(std::atomic<TaskHandle_t>::is_always_lock_free);
+unsigned dpiAlignedRequests=0, dpiAlignedSuccesses=0;
+bool reloadConfigureCalled=false;
+esp_err_t reloadConfigResult=ESP_ERR_INVALID_STATE;
 DRAM_ATTR dw_gdma_channel_handle_t reloadChannel=nullptr;
 uint16_t* reloadSource=nullptr;
 int reloadChannelId=-1;
@@ -70,7 +81,11 @@ uint32_t observedUnderruns() {
 }
 
 esp_err_t configureReload(dw_gdma_channel_handle_t chan) {
-  if (!reloadSource || (uintptr_t(reloadSource)&127u)) return ESP_ERR_INVALID_STATE;
+  reloadConfigureCalled=true;
+  if (!reloadSource || (uintptr_t(reloadSource)&(reloadAlignment-1))) {
+    reloadConfigResult=ESP_ERR_INVALID_STATE;
+    return reloadConfigResult;
+  }
   dw_gdma_block_transfer_config_t cfg={};
   cfg.src.addr=uint32_t(uintptr_t(reloadSource));
   cfg.src.burst_mode=DW_GDMA_BURST_MODE_INCREMENT;
@@ -88,17 +103,36 @@ esp_err_t configureReload(dw_gdma_channel_handle_t chan) {
     dw_gdma_block_markers_t markers={};
     err=dw_gdma_channel_set_block_markers(chan,markers);
   }
+  reloadConfigResult=err;
   reloadConfigured=err==ESP_OK;
   return err;
 }
 } // namespace
 
 extern "C" {
+void* __real_heap_caps_calloc(size_t,size_t,uint32_t);
 esp_err_t __real_dw_gdma_new_channel(const dw_gdma_channel_alloc_config_t*,dw_gdma_channel_handle_t*);
 esp_err_t __real_dw_gdma_channel_register_event_callbacks(dw_gdma_channel_handle_t,dw_gdma_event_callbacks_t*,void*);
 esp_err_t __real_dw_gdma_channel_use_link_list(dw_gdma_channel_handle_t,dw_gdma_link_list_handle_t);
 esp_err_t __real_esp_intr_alloc(int,int,intr_handler_t,void*,intr_handle_t*);
 void mipi_dsi_bridge_isr_handler(void*);
+
+// IDF a45de8cc esp_lcd_new_panel_dpi allocates each native framebuffer with
+// heap_caps_calloc(1, fb_size, SPIRAM|8BIT|DMA). Intercept only that exact
+// allocation, during reload creation, on the panel-init task. Normal DMA,
+// other tasks, SDK allocations and all other boards keep the original path.
+void* IRAM_ATTR __wrap_heap_caps_calloc(size_t n,size_t size,uint32_t caps) {
+  if(n==1 && size==deck::FRAME_BYTES && caps==dpiFrameCaps) {
+    const auto owner=dpiFrameAllocOwner.load(std::memory_order_acquire);
+    if(owner && !xPortInIsrContext() && owner==xTaskGetCurrentTaskHandle()) {
+      ++dpiAlignedRequests;
+      void* p=heap_caps_aligned_calloc(reloadAlignment,n,size,caps);
+      if(p)++dpiAlignedSuccesses;
+      return p;
+    }
+  }
+  return __real_heap_caps_calloc(n,size,caps);
+}
 
 esp_err_t __wrap_dw_gdma_new_channel(const dw_gdma_channel_alloc_config_t* config,dw_gdma_channel_handle_t* out) {
   if(!creatingDpi || !reloadRequested || !config || !out ||
@@ -287,8 +321,12 @@ static bool armReloadBoot() {
 // persisted Pending/Active state must be treated as a failed attempt, and
 // no flash writes may be made by a failing display task. The next boot
 // selects the original driver. This also preserves a crash breadcrumb.
-[[noreturn]] static void failReload(const char* reason) {
+[[noreturn]] static void failReload(const char* reason, bool startup=false) {
  debugSerial.printf("Waveshare DMA: %s; recovering through original driver\n",reason);
+ // A setup failure occurs in the boot task with caches enabled. Give the
+ // native console a bounded chance to deliver the validation diagnostics.
+ if(startup && usb_serial_jtag_is_driver_installed())
+   (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
  abort();
 }
 
@@ -308,20 +346,53 @@ static bool reloadPosition(size_t& pos) {
  return pos<deck::FRAME_BYTES;
 }
 
+static bool validReloadChannelId() {
+ return reloadChannelId>=0 && reloadChannelId<DW_GDMA_LL_CHANNELS_PER_GROUP;
+}
+static void logReloadRegisters(const char* phase) {
+ if(!validReloadChannelId())return;
+ const auto& regs=DW_GDMA.ch[reloadChannelId];
+ debugSerial.printf("Waveshare DMA: %s ch=%d chen=0x%08lx src_mode=%u dst_mode=%u sar=0x%08lx source=0x%08lx block_ts=%lu\n",
+   phase,reloadChannelId,(unsigned long)DW_GDMA.chen0.val,
+   (unsigned)regs.cfg0.src_multblk_type,(unsigned)regs.cfg0.dst_multblk_type,
+   (unsigned long)regs.sar0.sar0,(unsigned long)uintptr_t(reloadSource),
+   (unsigned long)regs.block_ts0.block_ts);
+}
 static bool verifyReload() {
- if(!reloadConfigured || !reloadChannel ||
-    dw_gdma_channel_get_id(reloadChannel,&reloadChannelId)!=ESP_OK ||
-    !reloadRunning())return false;
+ // The exact upstream dpi_panel_init ignores the result of use_link_list
+ // and enable_ctrl. ESP_OK from panel_init alone does not prove DMA setup.
+ if(!reloadConfigureCalled || !reloadConfigured || !reloadChannel) {
+   debugSerial.printf("Waveshare DMA: configure failed called=%d channel=%d result=%s (0x%x)\n",
+      reloadConfigureCalled?1:0,reloadChannel?1:0,esp_err_to_name(reloadConfigResult),(unsigned)reloadConfigResult);
+   return false;
+ }
+ const esp_err_t idResult=dw_gdma_channel_get_id(reloadChannel,&reloadChannelId);
+ if(idResult!=ESP_OK || !validReloadChannelId()) {
+   debugSerial.printf("Waveshare DMA: invalid channel id=%d result=%s (0x%x)\n",
+     reloadChannelId,esp_err_to_name(idResult),(unsigned)idResult);
+   return false;
+ }
+ if(!reloadRunning()) {
+   logReloadRegisters("channel not running");
+   return false;
+ }
  size_t first=0;
- bool seen=false;
+ unsigned validSamples=0;
  for(unsigned i=0;i<40;++i) {
    size_t pos=0;
    if(reloadPosition(pos)) {
-     if(seen && pos!=first)return true;
-     first=pos;seen=true;
+     if(validSamples && pos!=first) {
+       debugSerial.printf("Waveshare DMA: reload verified ch=%d first=%u next=%u samples=%u\n",
+         reloadChannelId,(unsigned)first,(unsigned)pos,validSamples+1);
+       return true;
+     }
+     first=pos;++validSamples;
    }
    delay(2);
  }
+ debugSerial.printf("Waveshare DMA: read head did not advance valid_samples=%u first=%u\n",
+    validSamples,(unsigned)first);
+ logReloadRegisters("read head verification failed");
  return false;
 }
 
@@ -329,7 +400,7 @@ static uint32_t refreshSequence(){
  portENTER_CRITICAL(&refreshMux); uint32_t count=refreshCount; portEXIT_CRITICAL(&refreshMux); return count;
 }
 static bool step(const char* name, esp_err_t err){
- Serial.printf("DSI %s: %s (0x%x)\n",name,esp_err_to_name(err),(unsigned)err);
+ debugSerial.printf("DSI %s: %s (0x%x)\n",name,esp_err_to_name(err),(unsigned)err);
  return err==ESP_OK;
 }
 static bool beginNativePanel(){
@@ -356,12 +427,24 @@ static bool beginNativePanel(){
  pc.video_timing.h_size=1024; pc.video_timing.v_size=600;
  pc.video_timing.hsync_pulse_width=10; pc.video_timing.hsync_back_porch=160; pc.video_timing.hsync_front_porch=160;
  pc.video_timing.vsync_pulse_width=1; pc.video_timing.vsync_back_porch=23; pc.video_timing.vsync_front_porch=12;
+ // Scope the allocator override to this one synchronous SDK call.
+ if(reloadRequested) {
+   dpiAlignedRequests=0;dpiAlignedSuccesses=0;
+   dpiFrameAllocOwner.store(xTaskGetCurrentTaskHandle(),std::memory_order_release);
+ }
  creatingDpi=true;
  const esp_err_t created=esp_lcd_new_panel_dpi(bus,&pc,&dpi);
  creatingDpi=false;
+ dpiFrameAllocOwner.store(nullptr,std::memory_order_release);
+ if(reloadRequested)
+   debugSerial.printf("Waveshare DMA: aligned framebuffer allocations %u/%u (128 bytes)\n",
+     dpiAlignedSuccesses,dpiAlignedRequests);
  if(!step("DPI panel",created))return false;
  debugSerial.printf("Waveshare DSI: bridge underrun probe=%d\n",bridgeProbeInstalled?1:0);
- if(reloadRequested && !reloadChannel)return false;
+ if(reloadRequested && !reloadChannel) {
+   debugSerial.println("Waveshare DMA: DSI reload channel was not captured");
+   return false;
+ }
  for(const auto& cmd: panelInitCommands){
   if(!step("panel command",esp_lcd_panel_io_tx_param(io,cmd.cmd,cmd.data,cmd.data_bytes))) return false;
   if(cmd.delay_ms) delay(cmd.delay_ms);
@@ -370,7 +453,19 @@ static bool beginNativePanel(){
  void* fb=nullptr;
  if(!step("framebuffer",esp_lcd_dpi_panel_get_frame_buffer(dpi,2,&fb,&second))) return false;
  pixels=static_cast<uint16_t*>(fb);
- if(reloadRequested)reloadSource=pixels;
+ if(reloadRequested) {
+   reloadSource=pixels;
+   const unsigned a0=unsigned(uintptr_t(pixels)&(reloadAlignment-1));
+   const unsigned a1=unsigned(uintptr_t(second)&(reloadAlignment-1));
+   debugSerial.printf("Waveshare DMA: fb0=%p fb1=%p alignment remainder=%u/%u\n",
+     static_cast<void*>(pixels),second,a0,a1);
+   // Never enter video startup with a buffer that violates our copy path's
+   // alignment contract; the SDK may ignore configuration failure.
+   if(!pixels || !second || a0 || a1) {
+     debugSerial.println("Waveshare DMA: invalid reload framebuffer alignment");
+     return false;
+   }
+ }
  initializingDpi=reloadRequested;
  const esp_err_t video=esp_lcd_panel_init(dpi);
  initializingDpi=false;
@@ -472,14 +567,14 @@ void prepareBacklight(){
 void begin(){
  Wire.begin(7,8,100000);
  for(uint8_t a: {0x5d,0x14}) {address=a;uint8_t id[4]={};if(readReg(0x8140,id,4)&&id[0]=='9'&&id[1]=='1'&&id[2]=='1')break;address=0;}
- Serial.printf("Waveshare GT911 address: 0x%02x\n",address);
+ debugSerial.printf("Waveshare GT911 address: 0x%02x\n",address);
 }
 bool beginPanel(uint8_t, bool allocate){
  pwm=ledcAttach(32,5000,10)&&ledcOutputInvert(32,true);
  setBacklight(0);
  reloadRequested=allocate && armReloadBoot();
  if(!beginNativePanel()){
-   if(reloadRequested)failReload("setup failed");
+   if(reloadRequested)failReload("setup failed",true);
    return false;
  }
  fb[0]=pixels;fb[1]=static_cast<uint16_t*>(second);
@@ -487,7 +582,7 @@ bool beginPanel(uint8_t, bool allocate){
  if(reloadRequested)debugSerial.printf("Waveshare DMA: hardware reload active channel=%d\n",reloadChannelId);
  if(allocate) staging=static_cast<uint16_t*>(heap_caps_aligned_calloc(64,1,deck::FRAME_BYTES,MALLOC_CAP_SPIRAM));
  const bool ready=fb[0]&&fb[1]&&(!allocate||staging);
- if(!ready && reloadRequested)failReload("frame allocation failed");
+ if(!ready && reloadRequested)failReload("frame allocation failed",true);
  return ready;
 }
 void enableRadio(){delay(200);}
@@ -578,10 +673,10 @@ ScanoutTarget idleScanoutTarget(){
 // Copy changed aligned bands behind the DMA read head (not an atomic flip).
 static bool copyReloadFrame(){
  constexpr size_t bytes=deck::FRAME_BYTES, band=32768;
- static_assert(bytes%128==0 && band%128==0);
+ static_assert(bytes%reloadAlignment==0 && band%reloadAlignment==0);
  auto* dst=reinterpret_cast<uint8_t*>(fb[0]);
  const auto* src=reinterpret_cast<const uint8_t*>(fb[1]);
- if(!dst || !src || (uintptr_t(dst)&127u))return false;
+ if(!dst || !src || (uintptr_t(dst)&(reloadAlignment-1)))return false;
  const int64_t deadline=esp_timer_get_time()+250000;
  for(size_t off=0;off<bytes;off+=band){
    if(!reloadRunning() || esp_timer_get_time()>=deadline)return false;

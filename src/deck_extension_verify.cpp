@@ -5,9 +5,15 @@
 #include <mbedtls/sha256.h>
 #include <cstring>
 #include "crash_log.h"
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
 #include "extension_sha256_software.h"
+#endif
+#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
 #include <atomic>
+#endif
+#if defined(BOARD_IS_WAVESHARE_7B)
+#include "debug_log.h"
+#include <cstdio>
 #endif
 namespace deck {
 namespace {
@@ -15,34 +21,50 @@ namespace {
 std::atomic<bool> softwareSha{true};
 #endif
 class ExtensionHasher {
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
+#if defined(BOARD_IS_WAVESHARE_7B)
+  // Avoid the SHA peripheral during Waveshare extension verification.
+  // Keep the Guition diagnostic switch separate; Waveshare always uses software.
+  static constexpr bool software=true;
+#else
   const bool software=softwareSha.load();
+#endif
   extension_crypto::SoftwareSha256 sw;
 #endif
   mbedtls_sha256_context hw;
 public:
-  ExtensionHasher(){mbedtls_sha256_init(&hw);}
-  ~ExtensionHasher(){mbedtls_sha256_free(&hw);}
+  ExtensionHasher(){
+#if defined(BOARD_IS_JC8012P4A1C)
+    if(software)return;
+#endif
+    mbedtls_sha256_init(&hw);
+  }
+  ~ExtensionHasher(){
+#if defined(BOARD_IS_JC8012P4A1C)
+    if(software)return;
+#endif
+    mbedtls_sha256_free(&hw);
+  }
   const char* mode() const {
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
     if(software)return "software";
 #endif
     return "hardware";
   }
   int start(){
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
     if(software)return extension_crypto::softwareSha256SelfTest()?0:-1;
 #endif
     return mbedtls_sha256_starts(&hw,0);
   }
   int update(const uint8_t* p,size_t n){
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
     if(software){sw.update(p,n);return 0;}
 #endif
     return mbedtls_sha256_update(&hw,p,n);
   }
   int finish(uint8_t out[32]){
-#if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
+#if defined(BOARD_IS_JC8012P4A1C)
     if(software){sw.finish(out);return 0;}
 #endif
     return mbedtls_sha256_finish(&hw,out);
@@ -126,16 +148,54 @@ bool verifyExtensionFile(const char* path,size_t expectedSize,const char* expect
  const bool software=strcmp(ctx.mode(),"software")==0;
  extensionCrashTrace(software?"ELF SW hash begin":"ELF HW hash begin",fileId,expectedSize);
  int rc=ctx.start();size_t total=0;
+#if defined(BOARD_IS_WAVESHARE_7B)
+ const char* failure=rc?"hash start":nullptr;
+#endif
  while(!rc&&total<expectedSize){
    size_t want=expectedSize-total;if(want>sizeof(buf))want=sizeof(buf);
-   size_t n=f.read(buf,want);if(n!=want){rc=-1;break;}
+   size_t n=f.read(buf,want);if(n!=want){
+#if defined(BOARD_IS_WAVESHARE_7B)
+     failure="file read";
+#endif
+     rc=-1;break;
+   }
    extensionCrashTrace(software?"ELF SW hash update":"ELF HW hash update",fileId,total);
    rc=ctx.update(buf,n);total+=n;
+#if defined(BOARD_IS_WAVESHARE_7B)
+   if(rc)failure="hash update";
+#endif
  }
- if(!rc){extensionCrashTrace(software?"ELF SW hash finish":"ELF HW hash finish",fileId,total);rc=ctx.finish(actual);}
+ if(!rc){
+   extensionCrashTrace(software?"ELF SW hash finish":"ELF HW hash finish",fileId,total);rc=ctx.finish(actual);
+#if defined(BOARD_IS_WAVESHARE_7B)
+   if(rc)failure="hash finish";
+#endif
+ }
  f.close();
  extensionCrashTrace(rc?"ELF hash failed":"ELF hash calculated",fileId,total);
- if(rc||total!=expectedSize||memcmp(expected,actual,32)){error="Extension SHA-256 verification failed";return false;}
+ const bool matches=!rc&&total==expectedSize&&memcmp(expected,actual,32)==0;
+#if defined(BOARD_IS_WAVESHARE_7B)
+ // Fixed stack buffer avoids allocating heap for verbose boot diagnostics.
+ char line[200];
+ if(matches){
+   snprintf(line,sizeof(line),"Extension SHA-256: %s (%s) OK, %u bytes",fileId,ctx.mode(),(unsigned)total);
+   debugSerial.println(line);
+ }else{
+   if(!failure)failure=total!=expectedSize?"byte count":"digest mismatch";
+   snprintf(line,sizeof(line),"Extension SHA-256: %s (%s) FAILED: %s, rc=%d, %u/%u bytes",
+            fileId,ctx.mode(),failure,rc,(unsigned)total,(unsigned)expectedSize);
+   debugSerial.println(line);
+   if(!rc&&total==expectedSize){
+     constexpr char digits[]="0123456789abcdef";
+     char hex[65];
+     for(size_t i=0;i<32;++i){hex[2*i]=digits[actual[i]>>4];hex[2*i+1]=digits[actual[i]&15];}
+     hex[64]='\0';
+     snprintf(line,sizeof(line),"Extension SHA-256: expected=%s actual=%s",expectedSha256,hex);
+     debugSerial.println(line);
+   }
+ }
+#endif
+ if(!matches){error="Extension SHA-256 verification failed";return false;}
  return true;
 }
 }

@@ -13,7 +13,8 @@
 
 namespace {
 
-constexpr uint32_t CRASH_MAGIC = 0x43524153;
+constexpr uint32_t LEGACY_CRASH_MAGIC = 0x43524153;
+constexpr uint32_t CRASH_MAGIC = 0x43524154;  // includes the crashing image's full ELF identity
 constexpr unsigned CRASH_DEPTH = 16;
 
 struct CrashRecord {
@@ -24,8 +25,12 @@ struct CrashRecord {
   bool corrupt, more;
   uint8_t depth;
   uint32_t backtrace[CRASH_DEPTH];
+  char elf[65]; // appended: the legacy record prefix remains readable
 };
 RTC_NOINIT_ATTR CrashRecord s_rec;
+// Prepared during normal boot, before registering the panic handler.
+// Never query the flash/app descriptor or allocate inside the panic hook.
+DRAM_ATTR char s_runningElf[65];
 String s_last;
 bool s_newCrash = false;
 constexpr const char* CRASH_PATH = "/tactula-crash.log";
@@ -88,6 +93,8 @@ void storeTrace(bool fresh){
 
 // Panic context: plain copies only. Needs -Wl,--wrap=esp_panic_handler.
 void onPanic(arduino_panic_info_t* info, void*) {
+  s_rec.magic = 0;
+  for (unsigned i = 0; i < sizeof(s_rec.elf); ++i) s_rec.elf[i] = s_runningElf[i];
   s_rec.core = info->core;
   s_rec.pc = (uint32_t)info->pc;
   const char* reason = info->reason ? info->reason : "";
@@ -127,13 +134,20 @@ const String& lastExtensionCrashTrace(){return s_traceLast;}
 void crashLogBegin() {
   Preferences prefs;
   // RTC memory holds garbage after power-on.
-  if (s_rec.magic == CRASH_MAGIC && esp_reset_reason() != ESP_RST_POWERON) {
-    char sha[9];
-    esp_app_get_elf_sha256(sha, sizeof(sha));
+  if ((s_rec.magic == CRASH_MAGIC || s_rec.magic == LEGACY_CRASH_MAGIC) &&
+      esp_reset_reason() != ESP_RST_POWERON) {
+    // Old records did not store their own identity. Never substitute the
+    // recovering firmware's hash: OTA rollback can change the running image.
+    bool validElf = s_rec.magic == CRASH_MAGIC && s_rec.elf[64] == 0;
+    for (unsigned i = 0; validElf && i < 64; ++i) {
+      const char ch = s_rec.elf[i];
+      validElf = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+    }
+    const char* sha = validElf ? s_rec.elf : "unknown";
 #if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
-    if(trace.magic==TRACE_MAGIC){memcpy(sha,trace.sha,sizeof(sha));sha[8]=0;collectTrace();}
+    if(trace.magic==TRACE_MAGIC)collectTrace();
 #endif
-    char line[300];
+    char line[400];
     int len = snprintf(line, sizeof(line), "elf %s core %d %s pc 0x%08lx bt", sha, s_rec.core,
                        s_rec.reason, (unsigned long)s_rec.pc);
     for (unsigned i = 0; i < s_rec.depth && i < CRASH_DEPTH && len < (int)sizeof(line) - 12; i++)
@@ -152,6 +166,15 @@ void crashLogBegin() {
 #if defined(BOARD_IS_JC8012P4A1C) && !defined(BOARD_IS_WAVESHARE_7B)
   beginTrace();
 #endif
+  const auto* app = esp_app_get_description();
+  if (app) {
+    constexpr char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 32; ++i) {
+      s_runningElf[i * 2] = hex[app->app_elf_sha256[i] >> 4];
+      s_runningElf[i * 2 + 1] = hex[app->app_elf_sha256[i] & 15];
+    }
+    s_runningElf[64] = 0;
+  }
   set_arduino_panic_handler(onPanic, nullptr);
 }
 

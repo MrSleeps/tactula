@@ -1,5 +1,6 @@
 // Guition deck: MDI on LittleFS and optional Custom Brand Icons on microSD.
-// TinyTTF reads glyphs on demand; name -> codepoint indexes live in PSRAM.
+// TinyTTF renders glyphs on demand; name -> codepoint indexes live in PSRAM.
+// Waveshare retains one shared PSRAM font payload; other boards read MDI from LittleFS.
 #ifndef DECK_ICONS_H
 #define DECK_ICONS_H
 
@@ -13,11 +14,12 @@ void iconsRegisterSdFs();
 
 // Where the font lives on LittleFS.
 const char* iconsPath();
-// Index the font at path; iconFont() then reads iconsPath(). The current
-// index stays when the new font fails. Fonts from iconFont() die here: free
+// Index the font at path; iconFont() then uses the retained bytes (Waveshare)
+// or reads iconsPath() (other boards). The current index stays when the new
+// font fails. Fonts from iconFont() die here: free
 // their labels first.
 bool iconsLoad(const char* path, String& err);
-// Close the fonts (they hold iconsPath() open) and drop the index.
+// Destroy fonts before dropping their backing storage and the index.
 void iconsUnload();
 bool iconsReady();
 size_t iconsCount();

@@ -31,6 +31,9 @@
 #include "p4_board.h"
 #include <driver/usb_serial_jtag.h>
 #include <driver/usb_serial_jtag_vfs.h>
+#if defined(BOARD_IS_WAVESHARE_7B) && (!defined(ARDUINO_USB_CDC_ON_BOOT) || ARDUINO_USB_CDC_ON_BOOT != 0)
+#error "Waveshare USB Serial/JTAG console requires Arduino USB CDC on boot disabled"
+#endif
 #endif
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
 #include "deck_office_bambu.h"
@@ -192,17 +195,25 @@ void setup() {
   #endif
   Serial.begin(115200);
 #if defined(BOARD_IS_JC8012P4A1C)
-#if !defined(BOARD_IS_WAVESHARE_7B)
-  usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-  usb.tx_buffer_size = 2048;
-  if (usb_serial_jtag_driver_install(&usb) == ESP_OK) usb_serial_jtag_vfs_use_driver();
-#endif
+  // Both P4 targets own the native USB Serial/JTAG console via IDF.
+  // Arduino's CDC-on-boot is disabled by the board configuration.
+  if (!usb_serial_jtag_is_driver_installed()) {
+    usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    usb.tx_buffer_size = 2048;
+    (void)usb_serial_jtag_driver_install(&usb);
+  }
+  if (usb_serial_jtag_is_driver_installed()) usb_serial_jtag_vfs_use_driver();
   p4Board::begin();
 #endif
   debugLogBegin();
   delay(200);
   debugSerial.println();
   debugSerial.println(PRODUCT_NAME " " FW_VERSION " boot");
+#if defined(BOARD_IS_JC8012P4A1C)
+  debugSerial.println(usb_serial_jtag_is_driver_installed()
+      ? "USB console: native Serial/JTAG driver active"
+      : "USB console: driver unavailable, using Arduino Serial");
+#endif
 #if defined(BOARD_IS_WAVESHARE_7B)
   debugSerial.println("Waveshare wallpaper: paced background preparation with headroom guard");
 #elif defined(BOARD_IS_JC8012P4A1C)
@@ -422,7 +433,12 @@ void loop() {
 #endif
       if (p4Board::rearmDmaRecovery()) {
         debugSerial.println("Deck: restarting once to restore live DMA automatically");
-        Serial.flush();
+        // Preserve the reason for a deliberate reset on the USB console.
+        if (usb_serial_jtag_is_driver_installed()) {
+          (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
+        } else {
+          Serial.flush();
+        }
         ESP.restart();
       }
     }

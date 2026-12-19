@@ -3757,7 +3757,7 @@
   function renderNativeModules(data) {
     syncNativeMenus(data);
     nativeUploadLimit=Number(data.max_elf_bytes)||512*1024;
-    $("nativeLimit").textContent="Maximum "+fmtBytes(nativeUploadLimit);
+    $("nativeLimit").textContent="Maximum "+fmtBytes(nativeUploadLimit)+(data.installed_count>=data.capacity?" · Slots full; existing modules can still be replaced":"");
     $("nativeSummary").textContent=data.running_count+" running · "+data.installed_count+" of "+data.capacity+" slots used";
     $("extensionDiagnostics").textContent="ABI "+data.abi+" · "+fmtBytes(data.internal_free)+" internal RAM free · "+fmtBytes(data.psram_free)+" PSRAM free";
     updateOverviewNativeWarnings(data);
@@ -3895,7 +3895,11 @@
         if(manual&&!confirm("Replace the manual "+name+" binary with the signed repository release? Existing settings and dashboard placements will be preserved."))return;
         extensionOperation(manual?"migrate":"install",r.id);
       });
-      button.disabled=!!data.busy||!data.fresh||!r.compatible||!!(m?.managed&&!update);controls.append(button);
+      const slotsFull=Number.isFinite(data.capacity)&&Number.isFinite(data.installed_count)&&data.installed_count>=data.capacity;
+      const needsSlot=!(Number(m?.bytes)>0);
+      button.disabled=!!data.busy||!data.fresh||!r.compatible||!!(m?.managed&&!update)||(slotsFull&&needsSlot);
+      if(slotsFull&&needsSlot)button.title="Installed module limit reached; uninstall a module to free a slot";
+      controls.append(button);
       row.append(controls);list.append(row);
     }
     if(!list.children.length){const p=document.createElement("p");p.className="field-hint";p.textContent=query||category?"No matching extensions.":"Check the catalogue to discover available extensions.";list.append(p);}
@@ -3907,7 +3911,8 @@
     extensionInventory=new Map((data.installed||[]).map(m=>[m.id,m]));
     extensionReleases=new Map((data.extensions||[]).map(r=>[r.id,r]));
     const updates=(data.installed||[]).filter(m=>m.managed&&Number(extensionReleases.get(m.id)?.sequence)>Number(m.sequence)).length;
-    $("extensionInstalledTab").textContent="Installed ("+extensionInventory.size+")"+(updates?" · "+updates+" update"+(updates===1?"":"s"):"");
+    const slotCount=Number.isFinite(data.installed_count)&&Number.isFinite(data.capacity)?data.installed_count+"/"+data.capacity:String(extensionInventory.size);
+    $("extensionInstalledTab").textContent="Installed ("+slotCount+")"+(updates?" · "+updates+" update"+(updates===1?"":"s"):"");
     $("extensionStatus").textContent=data.inventory_ready===false&&data.busy?"Loading local inventory…":data.fresh?"Catalogue signature verified":data.verified?"Catalogue unavailable — check for updates":"No verified catalogue";
     $("extensionOperationStatus").textContent=[data.busy?"Working…":data.message,data.error].filter(Boolean).join(" · ");
     $("extensionRefresh").disabled=!!data.busy;

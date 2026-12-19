@@ -1,5 +1,6 @@
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 #include "deck_native_ha.h"
+#include "deck_native_capacity.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <esp_heap_caps.h>
@@ -9,7 +10,7 @@
 #include <cstring>
 namespace deck {
 namespace {
-constexpr size_t MAX_CONTEXTS=8,MAX_RAW=128,MAX_EVENTS=96,MAX_BYTES=96*1024,MAX_EVENT=8192,MAX_REG=256;
+constexpr size_t MAX_RAW=128,MAX_EVENTS=96,MAX_BYTES=96*1024,MAX_EVENT=8192,MAX_REG=256;
 struct RawEvent { String id,json; bool full; };
 }
 struct NativeHaContext {
@@ -26,7 +27,7 @@ struct NativeHaContext {
   char error[128]{};
 };
 namespace {
-NativeHaContext* contexts[MAX_CONTEXTS]{};
+NativeHaContext* contexts[NATIVE_MODULE_CAPACITY]{};
 NativeHaContext* current=nullptr;
 SemaphoreHandle_t mutex=nullptr;
 uint32_t nextToken=0;

@@ -2736,12 +2736,13 @@ bool haRefreshSdEntityList(String& err) {
 }
 #endif
 
-static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length, bool allowPng = false) {
+static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length, bool allowPng = false, size_t limit = 512 * 1024, bool musicDiagnostic = false) {
   http.setConnectTimeout(3000);
   http.setTimeout(5000);
-  constexpr size_t limit = 512 * 1024;
-  if (http.GET() != 200) { http.end(); return false; }
+  const int code = http.GET();
   const int declared = http.getSize();
+  if(musicDiagnostic) debugSerial.printf("Music art HTTP: status=%d content_length=%d\n",code,declared);
+  if (code != 200) { if(musicDiagnostic && declared>0 && declared<=256){String body=http.getString(); debugSerial.printf("Music art HTTP: error=%s\n",body.c_str());} http.end(); return false; }
   if (declared == 0 || declared > (int)limit) { http.end(); return false; }
   const size_t cap = declared > 0 ? (size_t)declared : limit;
   bytes = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
@@ -2762,6 +2763,7 @@ static bool readMediaJpeg(HTTPClient& http, uint8_t*& bytes, size_t& length, boo
   static const uint8_t pngSignature[] = {137,80,78,71,13,10,26,10};
   const bool png = allowPng && length >= 24 && !memcmp(bytes,pngSignature,sizeof(pngSignature));
   const bool ok = (declared < 0 || length == (size_t)declared) && (jpeg || png);
+  if(musicDiagnostic) debugSerial.printf("Music art HTTP: received=%u jpeg=%d png=%d valid=%d\n",static_cast<unsigned>(length),jpeg,png,ok);
   if (!ok) { free(bytes); bytes = nullptr; length = 0; }
   return ok;
 }
@@ -2790,6 +2792,161 @@ bool haMediaArtwork(const String& url, uint8_t*& bytes, size_t& length) {
     if (!http.begin(url)) return false;
   } else return false;
   return readMediaJpeg(http, bytes, length, true);
+}
+
+// A URL from a Music Assistant HA response, not an extension-supplied URL.
+static bool musicImageUrl(const char* url) {
+  if(!url||!url[0]||strnlen(url,257)>256)return false;
+  for(const unsigned char* p=reinterpret_cast<const unsigned char*>(url);*p;++p)
+    if(*p<=32||*p==127||*p=='#'||*p=='\\')return false;
+  if(!strncmp(url,"/api/",5))return !strstr(url,"..")&&!strstr(url,"%");
+  const char* host=!strncmp(url,"http://",7)?url+7:!strncmp(url,"https://",8)?url+8:nullptr;
+  if(!host||!*host)return false;
+  const char* path=strchr(host,'/');
+  if(!path||path==host)return false;
+  for(const char* c=host;c<path;++c)if(*c=='@'||*c=='?'||*c=='%')return false;
+  return true;
+}
+bool haMusicThumbnail(const String& url, uint8_t*& bytes, size_t& length) {
+  bytes=nullptr;length=0;
+  if(!musicImageUrl(url.c_str()))return false;
+  // Keep the image body unchunked for the capped stream reader.
+  HTTPClient http;String token,err,path=url;
+  // MA's own proxy supports a size parameter. Leave other URLs untouched.
+  if(path.indexOf("/imageproxy/")>=0&&path.endsWith("?size=0"))
+    path=path.substring(0,path.length()-1)+"80";
+  if(path.startsWith("/api/")){
+    if(!openHa(http,path.c_str(),token,err))return false;
+  }else if(!http.begin(path)){debugSerial.println("Music art HTTP: begin failed");return false;}
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  // P4 has substantially more PSRAM; keep the S3 download budget unchanged.
+#if CONFIG_IDF_TARGET_ESP32P4
+  constexpr size_t maxBytes=512*1024;
+  constexpr uint32_t maxDimension=1024;
+#else
+  constexpr size_t maxBytes=96*1024;
+  constexpr uint32_t maxDimension=512;
+#endif
+  constexpr uint32_t caps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+  // Reserve space for the response plus other firmware activity.
+  if(heap_caps_get_free_size(caps)<maxBytes+128*1024||
+     heap_caps_get_largest_free_block(caps)<maxBytes)return false;
+  if(!readMediaJpeg(http,bytes,length,true,maxBytes,true))return false;
+  uint32_t w=0,h=0;
+  static const uint8_t png[]={137,80,78,71,13,10,26,10};
+  if(length>=24&&!memcmp(bytes,png,sizeof(png))){
+    const auto be32=[](const uint8_t* p){return (uint32_t(p[0])<<24)|(uint32_t(p[1])<<16)|(uint32_t(p[2])<<8)|p[3];};
+    w=be32(bytes+16);h=be32(bytes+20);
+  }else{
+    // Read JPEG SOF dimensions before passing untrusted data to the decoder.
+    size_t p=2;
+    while(p<length&&bytes[p++]==0xff){
+      while(p<length&&bytes[p]==0xff)++p;
+      if(p>=length)break;
+      const uint8_t marker=bytes[p++];
+      if(marker==0xda||marker==0xd9||p+2>length)break;
+      if(marker==0x01||(marker>=0xd0&&marker<=0xd7))continue;
+      const size_t n=(size_t(bytes[p])<<8)|bytes[p+1];
+      if(n<2||n>length-p)break;
+      if(marker>=0xc0&&marker<=0xcf&&marker!=0xc4&&marker!=0xc8&&marker!=0xcc){
+        if(n>=8){h=(uint32_t(bytes[p+3])<<8)|bytes[p+4];w=(uint32_t(bytes[p+5])<<8)|bytes[p+6];}
+        break;
+      }
+      p+=n;
+    }
+  }
+  // Conservative allowance for a full RGBA decode plus scratch/headroom.
+  const size_t decodeBudget=(w&&h&&w<=maxDimension&&h<=maxDimension)?size_t(w)*h*4:0;
+  if(!decodeBudget||heap_caps_get_free_size(caps)<decodeBudget+128*1024||
+     heap_caps_get_largest_free_block(caps)<decodeBudget){
+    debugSerial.printf("Music art HTTP: source dimensions/headroom refused %lu x %lu\n",static_cast<unsigned long>(w),static_cast<unsigned long>(h));
+    heap_caps_free(bytes);bytes=nullptr;length=0;return false;
+  }
+  return true;
+}
+static void copyMusicImage(HaMusicRow& row,const char* url) {
+  if(musicImageUrl(url))strlcpy(row.image,url,sizeof(row.image));
+}
+static bool musicCollectionUri(const String& uri,bool album) {
+  const char* prefix=album?"library://album/":"library://artist/";
+  size_t n=strlen(prefix);
+  if(!uri.startsWith(prefix)||uri.length()<=n||uri.length()>128)return false;
+  for(size_t i=n;i<uri.length();++i)if(uri[i]<'0'||uri[i]>'9')return false;
+  return true;
+}
+static void copyMusicText(char* dest,size_t capacity,const char* src) {
+  size_t len=std::min(strlen(src),capacity-1);
+  if(src[len])while(len&&((static_cast<unsigned char>(src[len])&0xc0)==0x80))--len;
+  memcpy(dest,src,len);dest[len]=0;
+}
+// HA only implements browse_media over WebSocket. Use a single request on
+// a worker-local client, no subscriptions and no replay. The existing socket
+// library rejects frames above its 15 KiB limit before allocating them.
+static bool musicBrowse(const String& entity,const String& uri,bool album,HaMusicPage& page) {
+  if(!musicCollectionUri(uri,album))return false;
+  String url,token,host,err;
+  {Lock g;if(s_credGen!=page.credentials||s_link!=HA_CONNECTED||s_linkChangedAt!=page.linkStamp)return false;url=s_url;token=s_token;}
+  uint16_t port=0;
+  if(!token.length()||!parseUrl(url,host,port,err))return false;
+  WebSocketsClient ws;
+  bool done=false,ok=false,connected=false;
+  unsigned phase=0;
+  auto send=[&](JsonDocument& doc){
+    String body;serializeJson(doc,body);
+    return !doc.overflowed()&&body.length()&&ws.sendTXT(body);
+  };
+  ws.begin(host.c_str(),port,"/api/websocket","");
+  ws.setReconnectInterval(1000);
+  ws.onEvent([&](WStype_t type,uint8_t* payload,size_t length){
+    if(done)return;
+    if(type==WStype_CONNECTED){if(connected)done=true;connected=true;ws.setReconnectInterval(60000);return;}
+    if(type==WStype_DISCONNECTED){if(connected)done=true;return;}
+    if(type==WStype_ERROR){done=true;return;}
+    if(type!=WStype_TEXT)return;
+    if(!length||length>15*1024||!haMusicPageCurrent(page)){done=true;return;}
+    JsonDocument filter(psram()),doc(psram());
+    filter["type"]=true;filter["id"]=true;filter["success"]=true;
+    filter["result"]["media_content_id"]=true;
+    auto rowFilter=filter["result"]["children"][size_t(0)].to<JsonObject>();
+    rowFilter["title"]=true;rowFilter["media_class"]=true;rowFilter["media_content_id"]=true;
+    rowFilter["can_play"]=true;rowFilter["can_expand"]=true;rowFilter["thumbnail"]=true;
+    if(filter.overflowed()||deserializeJson(doc,payload,length,DeserializationOption::Filter(filter))){done=true;return;}
+    const char* event=doc["type"]|"";
+    if(phase==0&&!strcmp(event,"auth_required")){
+      JsonDocument auth(psram());auth["type"]="auth";auth["access_token"]=token;
+      phase=1;if(!send(auth))done=true;return;
+    }
+    if(phase==1&&!strcmp(event,"auth_ok")){
+      JsonDocument req(psram());req["id"]=1;req["type"]="media_player/browse_media";
+      req["entity_id"]=entity;req["media_content_type"]="music";req["media_content_id"]=uri;
+      phase=2;if(!send(req))done=true;return;
+    }
+    if(phase!=2||strcmp(event,"result")||doc["id"].as<unsigned>()!=1||!(doc["success"]|false)){done=true;return;}
+    if(uri!=String(doc["result"]["media_content_id"]|"")){done=true;return;}
+    JsonArrayConst children=doc["result"]["children"].as<JsonArrayConst>();
+    if(children.isNull()){done=true;return;}
+    unsigned index=0;
+    for(JsonObjectConst child:children){
+      if(strcmp(child["media_class"]|"",album?"track":"album"))continue;
+      const char* childUri=child["media_content_id"]|"";
+      if(!childUri[0]||strlen(childUri)>=sizeof(page.rows[0].uri))continue;
+      if(index++<page.offset)continue;
+      if(page.count==HA_MUSIC_ROWS)break;
+      auto& row=page.rows[page.count++];
+      if((child["can_play"]|false)||(!album&&(child["can_expand"]|false)))
+        strlcpy(row.uri,childUri,sizeof(row.uri));
+      copyMusicText(row.name,sizeof(row.name),child["title"]|"Unnamed item");
+      copyMusicImage(row,child["thumbnail"]|"");
+      strlcpy(row.artist,album?"Track":"Album",sizeof(row.artist));
+    }
+    ok=true;done=true;
+  });
+  const uint32_t started=millis();
+  while(!done&&millis()-started<10000&&haMusicPageCurrent(page)){
+    ws.loop();vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  done=true;ws.disconnect();
+  return ok&&haMusicPageCurrent(page);
 }
 
 // Audio worker only. Restrict requests to the configured HA origin.
@@ -2833,6 +2990,176 @@ bool haDownloadAudio(const String& path, uint8_t*& bytes, size_t& length, String
     heap_caps_free(bytes); bytes=nullptr; length=0; err="Incomplete audio response"; return false;
   }
   return true;
+}
+
+bool haMusicPage(const String& entity,const String& kind,const String& search,
+                 unsigned offset,bool favorites,bool recent,HaMusicPage& page) {
+  page.count=0;page.offset=offset;page.credentials=page.linkStamp=0;
+  memset(page.rows,0,sizeof(page.rows));
+  const bool browse=kind=="browse_album"||kind=="browse_artist";
+  const bool queue=kind=="queue";
+  const bool filteredSearch=kind=="search_artist"||kind=="search_album"||kind=="search_track"||kind=="search_playlist"||kind=="search_radio";
+  if(!browse&&!queue&&!filteredSearch&&kind!="search"&&kind!="playlist"&&kind!="album"&&kind!="artist"&&kind!="track"&&kind!="radio")return false;
+  if(offset>1000000||search.length()>128||!s_lock)return false;
+  // Validate before interpolating the entity into the fixed HA template.
+  if(!entity.startsWith("media_player.")||entity.length()<=13||entity.length()>71)return false;
+  for(size_t i=13;i<entity.length();++i){
+    const char c=entity[i];
+    if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return false;
+  }
+  {
+    Lock g;
+    if(s_link!=HA_CONNECTED)return false;
+    page.credentials=s_credGen;page.linkStamp=s_linkChangedAt;
+  }
+  // Keep all lookups out of the live HA registry and entity cache. Resolve
+  // the integration only when a user explicitly requests a library page.
+  using Body=std::unique_ptr<uint8_t,decltype(&heap_caps_free)>;
+  auto post=[&](const char* path,const JsonDocument& req,size_t limit,Body& bytes,size_t& got)->bool{
+    if(req.overflowed()||!haMusicPageCurrent(page))return false;
+    HTTPClient http;String token,err;
+    if(!openHa(http,path,token,err)||!haMusicPageCurrent(page))return false;
+    http.setConnectTimeout(2500);http.setTimeout(8000);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    http.addHeader("Content-Type","application/json");
+    String body;serializeJson(req,body);
+    if(!body.length())return false;
+    const int code=http.POST(body),length=http.getSize();
+    if(code!=200||length==0||length>int(limit))return false;
+    bytes.reset(static_cast<uint8_t*>(heap_caps_malloc(limit+1,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)));
+    if(!bytes)return false;
+    auto* stream=http.getStreamPtr();got=0;const uint32_t start=millis();
+    while(stream&&got<=limit&&millis()-start<8000){
+      if(length>=0&&got==size_t(length))break;
+      int avail=stream->available();
+      if(avail>0){
+        const size_t room=limit+1-got;
+        const int n=stream->read(bytes.get()+got,std::min<size_t>(avail,room));
+        if(n<=0)break;
+        got+=n;
+      }else if(!stream->connected())break;
+      else vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if(!got||got>limit||(length>=0&&got!=size_t(length))||(length<0&&stream&&stream->connected()))return false;
+    bytes.get()[got]=0;
+    return true;
+  };
+  String config;
+  {
+    JsonDocument lookup(psram());
+    lookup["template"]=String("{{ config_entry_id('")+entity+"') if '"+entity+"' in integration_entities('music_assistant') else '' }}";
+    Body answer(nullptr,heap_caps_free);size_t got=0;
+    if(!post("/api/template",lookup,128,answer,got))return false;
+    config=reinterpret_cast<const char*>(answer.get());config.trim();
+    if(!config.length()||config.length()>64)return false;
+    for(size_t i=0;i<config.length();++i){
+      const char c=config[i];
+      if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'))return false;
+    }
+    if(!haMusicPageCurrent(page))return false;
+  }
+  if(browse)return !favorites&&!recent&&musicBrowse(entity,search,kind=="browse_album",page);
+  if(kind=="search"||kind.startsWith("search_")){
+    if(!search.length())return false;
+    JsonDocument req(psram());req["config_entry_id"]=config;req["name"]=search;const unsigned searchLimit=std::min(100u,offset+HA_MUSIC_ROWS);req["limit"]=searchLimit;
+    if(kind.startsWith("search_"))req["media_type"].to<JsonArray>().add(kind.substring(7));
+    Body bytes(nullptr,heap_caps_free);size_t got=0;
+    if(!post("/api/services/music_assistant/search?return_response",req,32768,bytes,got))return false;
+    JsonDocument doc(psram()),filter(psram());
+    const char* groups[]={"artists","albums","tracks","playlists","radio"};
+    for(const char* group:groups){auto row=filter["service_response"][group][size_t(0)].to<JsonObject>();row["uri"]=true;row["name"]=true;row["provider"]=true;row["item_id"]=true;row["image"]=true;row["artists"][size_t(0)]["name"]=true;}
+    if(deserializeJson(doc,bytes.get(),got,DeserializationOption::Filter(filter)))return false;
+    unsigned index=0;
+    for(unsigned round=0;round<searchLimit;++round)for(const char* group:groups){
+      JsonObjectConst item=doc["service_response"][group][round].as<JsonObjectConst>();
+      if(item.isNull())continue;
+      const char* uri=item["uri"]|"";
+      if(!uri[0]||strlen(uri)>=sizeof(page.rows[0].uri))continue;
+      if(index++<offset)continue;
+      if(page.count>=HA_MUSIC_ROWS)return haMusicPageCurrent(page);
+      auto& row=page.rows[page.count++];
+      const char* mediaType=!strcmp(group,"artists")?"artist":!strcmp(group,"albums")?"album":!strcmp(group,"tracks")?"track":!strcmp(group,"playlists")?"playlist":"radio";
+      if(!strcmp(item["provider"]|"","library")){
+        String itemId=item["item_id"].as<String>();
+        bool valid=itemId.length()>0;
+        for(size_t i=0;i<itemId.length();++i)if(itemId[i]<'0'||itemId[i]>'9')valid=false;
+        if(valid){
+          String canonical=String("library://")+mediaType+"/"+itemId;
+          if(canonical.length()<sizeof(row.uri))strlcpy(row.uri,canonical.c_str(),sizeof(row.uri));
+        }
+      }
+      if(!row.uri[0])strlcpy(row.uri,uri,sizeof(row.uri));
+      copyMusicText(row.name,sizeof(row.name),item["name"]|"Unnamed item");
+      copyMusicImage(row,item["image"]|"");
+      const char* artist=item["artists"][size_t(0)]["name"]|"";
+      if(artist[0])snprintf(row.artist,sizeof(row.artist),"%s | %s",group,artist);else strlcpy(row.artist,group,sizeof(row.artist));
+    }
+    return haMusicPageCurrent(page);
+  }
+  JsonDocument req(psram());
+  req["limit"]=HA_MUSIC_ROWS;req["offset"]=offset;
+  if(queue)req["entity_id"]=entity;
+  else {
+    req["config_entry_id"]=config;req["media_type"]=kind;
+    if(search.length())req["search"]=search;
+    if(favorites)req["favorite"]=true;
+    if(recent)req["order_by"]="last_played_desc";
+  }
+  Body bytes(nullptr,heap_caps_free);size_t got=0;
+  if(!post(queue?"/api/services/music_assistant/get_queue?return_response":"/api/services/music_assistant/get_library?return_response",req,32768,bytes,got))return false;
+  JsonDocument doc(psram()),filter(psram());
+  JsonObject response=filter["service_response"].to<JsonObject>();
+  if(queue){
+    response[entity]["current_item"]["queue_item_id"]=true;
+    JsonObject row=response[entity]["queue_items"][size_t(0)].to<JsonObject>();
+    row["queue_item_id"]=true;
+    row["name"]=true;row["media_item"]["uri"]=true;row["media_item"]["image"]=true;
+    row["media_item"]["artists"][size_t(0)]["name"]=true;
+  }else{
+    JsonObject row=response["items"][size_t(0)].to<JsonObject>();
+    row["uri"]=true;row["name"]=true;row["item_id"]=true;row["provider"]=true;row["image"]=true;row["artists"][size_t(0)]["name"]=true;
+  }
+  if(filter.overflowed()||deserializeJson(doc,bytes.get(),got,DeserializationOption::Filter(filter)))return false;
+  JsonArrayConst rows=queue?doc["service_response"][entity]["queue_items"].as<JsonArrayConst>():doc["service_response"]["items"].as<JsonArrayConst>();
+  if(rows.isNull())return false;
+  auto copy=[](char* dest,size_t capacity,const char* src){
+    size_t len=std::min(strlen(src),capacity-1);
+    if(src[len])while(len&&((static_cast<unsigned char>(src[len])&0xc0)==0x80))--len;
+    memcpy(dest,src,len);dest[len]=0;
+  };
+  for(JsonObjectConst row:rows){
+    if(page.count==HA_MUSIC_ROWS)break;
+    auto& out=page.rows[page.count++];
+    const char* uri=queue?(row["media_item"]["uri"]|""):(row["uri"]|"");
+    if(!queue && !strcmp(row["provider"]|"","library")){
+      String itemId=row["item_id"].as<String>();
+      bool valid=itemId.length()>0;
+      for(size_t i=0;i<itemId.length();++i)if(itemId[i]<'0'||itemId[i]>'9')valid=false;
+      if(valid){
+        String canonical=String("library://")+kind+"/"+itemId;
+        if(canonical.length()<sizeof(out.uri))strlcpy(out.uri,canonical.c_str(),sizeof(out.uri));
+      }
+    }
+    if(!out.uri[0]&&strlen(uri)<sizeof(out.uri))strlcpy(out.uri,uri,sizeof(out.uri));
+    const char* name=row["name"]|"";
+    copy(out.name,sizeof(out.name),name[0]?name:"Unnamed item");
+    copyMusicImage(out,queue?(row["media_item"]["image"]|""):(row["image"]|""));
+    const char* artist=queue?(row["media_item"]["artists"][size_t(0)]["name"]|""):(row["artists"][size_t(0)]["name"]|"");
+    const char* current=queue?(doc["service_response"][entity]["current_item"]["queue_item_id"]|""):"";
+    const char* item=queue?(row["queue_item_id"]|""):"";
+    if(current[0]&&item[0]&&!strcmp(current,item)){
+      char detail[sizeof(out.artist)];
+      snprintf(detail,sizeof(detail),"Now playing%s%s",artist[0]?" | ":"",artist);
+      copy(out.artist,sizeof(out.artist),detail);
+    }else copy(out.artist,sizeof(out.artist),artist);
+  }
+  return haMusicPageCurrent(page);
+}
+
+bool haMusicPageCurrent(const HaMusicPage& page) {
+  if(!s_lock)return false;
+  Lock g;
+  return s_link==HA_CONNECTED&&s_credGen==page.credentials&&s_linkChangedAt==page.linkStamp;
 }
 
 bool haRenderTemplate(const String& tmpl, String& out, String& err) {
@@ -2890,5 +3217,105 @@ bool haFetchEntityList(String& outJson, bool refresh, String& err) {
                 (unsigned)outJson.length(), (unsigned)(millis() - t0));
   return true;
 }
+
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+namespace {
+// Date-only boundaries are local midnights; DST days can be 23/25 hours.
+bool calendarMidnight(uint32_t date,time_t& stamp) {
+  const int y=date/10000,m=date/100%100,d=date%100;
+  if(y<1970||y>2099||m<1||m>12||d<1||d>31)return false;
+  tm parts{};parts.tm_year=y-1900;parts.tm_mon=m-1;parts.tm_mday=d;parts.tm_isdst=-1;
+  stamp=mktime(&parts);
+  return stamp!=(time_t)-1&&parts.tm_year==y-1900&&parts.tm_mon==m-1&&parts.tm_mday==d;
+}
+bool calendarRange(uint32_t from,uint32_t to,time_t& start,time_t& end) {
+  return from<to&&calendarMidnight(from,start)&&calendarMidnight(to,end)&&end>start&&
+    end-start<=42*86400+2*3600; // 42 civil days plus DST
+}
+bool calendarDateText(const char* date,char (&out)[20]) {
+  if(!date||strlen(date)!=10||date[4]!='-'||date[7]!='-')return false;
+  for(unsigned i=0;i<10;++i)if(i!=4&&i!=7&&(date[i]<'0'||date[i]>'9'))return false;
+  const uint32_t key=(date[0]-'0')*10000000u+(date[1]-'0')*1000000u+
+    (date[2]-'0')*100000u+(date[3]-'0')*10000u+(date[5]-'0')*1000u+
+    (date[6]-'0')*100u+(date[8]-'0')*10u+(date[9]-'0');
+  time_t stamp;if(!calendarMidnight(key,stamp))return false;
+  strlcpy(out,date,sizeof(out));return true;
+}
+bool calendarTimestamp(JsonVariantConst field,char (&out)[20],bool& allDay) {
+  const char* date=field["date"].as<const char*>();
+  if(date){allDay=true;return calendarDateText(date,out);}
+  const char* dt=field["dateTime"].as<const char*>();
+  time_t stamp;tm local{};allDay=false;
+  return dt&&historyEpoch(dt,stamp)&&localtime_r(&stamp,&local)&&
+    strftime(out,sizeof(out),"%Y-%m-%dT%H:%M:%S",&local)==19;
+}
+void calendarText(char* dst,size_t cap,const char* src) {
+  // Copy bounded text without splitting a UTF-8 code point.
+  size_t n=std::min(strlen(src),cap-1);
+  while(n&&(static_cast<unsigned char>(src[n])&0xc0)==0x80)--n;
+  memcpy(dst,src,n);dst[n]=0;
+  for(size_t i=0;i<n;++i)if(static_cast<unsigned char>(dst[i])<32)dst[i]=' ';
+}
+}
+uint32_t haCalendarGeneration(){if(!s_lock)return 0;Lock g;return s_credGen;}
+bool haCalendarRangeValid(uint32_t from,uint32_t to){time_t start,end;return calendarRange(from,to,start,end);}
+bool haCalendarFetch(const String& entity,uint32_t from,uint32_t to,HaCalendarData& out) {
+  out.count=0;out.incomplete=false;
+  if(!entity.startsWith("calendar.")||entity.length()<=9||entity.length()>=64)return false;
+  for(unsigned i=9;i<entity.length();++i){
+    char c=entity[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return false;
+  }
+  time_t start,end;if(!calendarRange(from,to,start,end))return false;
+  // Send UTC boundaries (Z avoids query-string + escaping), preserving local days.
+  const String path="/api/calendars/"+entity+"?start="+historyIso(start)+"&end="+historyIso(end);
+  HTTPClient http;String token,error;
+  if(!openHa(http,path.c_str(),token,error))return false;
+  http.setConnectTimeout(2500);http.setTimeout(5000);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+  const int code=http.GET(),declared=http.getSize();
+  constexpr size_t limit=64*1024;
+  // HTTP/1.0, known length only: never feed a partial or unbounded response to JSON.
+  if(code!=200||declared<=0||declared>(int)limit){http.end();return false;}
+  std::unique_ptr<uint8_t,decltype(&heap_caps_free)> body(
+    static_cast<uint8_t*>(heap_caps_malloc(declared,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)),heap_caps_free);
+  if(!body){http.end();return false;}
+  auto* stream=http.getStreamPtr();size_t got=0;
+  const uint32_t began=millis();uint32_t last=began;
+  while(stream&&got<(size_t)declared&&millis()-began<12000&&millis()-last<5000){
+    int available=stream->available();
+    if(available>0){
+      int n=stream->read(body.get()+got,std::min((size_t)available,(size_t)declared-got));
+      if(n>0){got+=n;last=millis();}
+    } else if(!stream->connected())break;
+    else vTaskDelay(1);
+  }
+  http.end();if(got!=(size_t)declared)return false;
+  JsonDocument filter(psram()),doc(psram());
+  filter[0]["start"]["date"]=true;filter[0]["start"]["dateTime"]=true;
+  filter[0]["end"]["date"]=true;filter[0]["end"]["dateTime"]=true;
+  filter[0]["summary"]=true;filter[0]["location"]=true;
+  if(filter.overflowed()||deserializeJson(doc,static_cast<const uint8_t*>(body.get()),got,
+       DeserializationOption::Filter(filter),DeserializationOption::NestingLimit(8))||
+       doc.overflowed()||!doc.is<JsonArray>())return false;
+  for(JsonObjectConst row:doc.as<JsonArrayConst>()){
+    HaCalendarEvent event{};bool allDay=false,endAllDay=false;
+    if(!calendarTimestamp(row["start"],event.start,allDay)||
+       !calendarTimestamp(row["end"],event.end,endAllDay)||allDay!=endAllDay){
+      out.incomplete=true;continue;
+    }
+    // Timed events during an autumn DST fold can have decreasing local clock
+    // values. Preserve the actual date/time instead of discarding them.
+    calendarText(event.summary,sizeof(event.summary),row["summary"]|"Untitled event");
+    calendarText(event.location,sizeof(event.location),row["location"]|"");
+    // Keep earliest 48 events even if the integration returns unsorted data.
+    unsigned pos=0;while(pos<out.count&&strcmp(out.rows[pos].start,event.start)<=0)++pos;
+    if(out.count==HA_CALENDAR_ROWS){out.incomplete=true;if(pos==out.count)continue;}
+    else ++out.count;
+    for(unsigned i=out.count-1;i>pos;--i)out.rows[i]=out.rows[i-1];
+    out.rows[pos]=event;
+  }
+  return true;
+}
+#endif
 
 }  // namespace deck

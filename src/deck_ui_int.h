@@ -393,6 +393,7 @@ void closeModal();
 void refreshModal();
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 void nativeDetailTick();
+bool openNativeWidgetDetail(int tileIdx,const String& widget);
 #endif
 void openModal(int tileIdx);
 void openTimerCard();

@@ -56,14 +56,49 @@ namespace deck {
 namespace {
 constexpr const char* LEGACY_PATH="/native-module.elf";
 constexpr const char* DIR="/native-modules";
-constexpr size_t MAX_MODULES=8, MAX_WIDGETS=16, MAX_ENTITIES=16;
+constexpr size_t MAX_WIDGETS=16, MAX_ENTITIES=16;
+// Calendar work is capped globally, including workers from unloaded modules.
+std::atomic<unsigned> calendarWorkers{0};
 struct NativeOption {String widget,key,label,values,initial;};
 struct NativeWidget { String key,title,icon,value,secondaryTitle,secondary; int progress=-1; bool hasProgress=false, customRender=false, persistentRender=false; uint8_t width=2,height=1; uint16_t frameMs=0; bool detail=false; String detailOptions; };
 struct SelectedWidget { String selection,key,value,secondaryTitle,secondary; int progress=-1; };
 // Worker owns a shared reference, never a pointer into module executable/data.
 // A stopped module drops its reference; the host worker may finish independently.
+// Music browsing has its own single on-demand job. No changes to NativeIo,
+// Instance, the registry cache or other modules' worker paths.
+struct NativeIo;
+struct MusicJob {
+  String entity,kind,search;
+  unsigned offset=0;
+  int32_t token=0;
+  std::shared_ptr<NativeIo> thumbnails[HA_MUSIC_ROWS];
+  bool favorites=false,recent=false;
+  HaMusicPage* page=nullptr;
+  std::atomic<int> state{0};
+  ~MusicJob(){heap_caps_free(page);}
+};
+std::shared_ptr<MusicJob> musicJob;
+int32_t musicPageToken=0;
+std::atomic<bool> musicWorkerActive{false};
+void musicWorker(void* arg){
+  {
+    std::unique_ptr<std::shared_ptr<MusicJob>> holder(static_cast<std::shared_ptr<MusicJob>*>(arg));
+    auto job=*holder;
+    void* storage=heap_caps_malloc(sizeof(HaMusicPage),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(storage)job->page=new(storage) HaMusicPage{};
+    const uint32_t started=millis();
+    const bool ok=job->page&&haMusicPage(job->entity,job->kind,job->search,job->offset,job->favorites,job->recent,*job->page);
+    debugSerial.printf("Native music: %s rows=%u duration=%lu ms stack_free=%u\n",
+                       ok?"ready":"failed",ok?job->page->count:0,
+                       static_cast<unsigned long>(millis()-started),
+                       static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    job->state.store(ok?1:-1,std::memory_order_release);
+  }
+  musicWorkerActive.store(false,std::memory_order_release);
+  vTaskDelete(nullptr);
+}
 struct NativeIo {
-  enum Kind { Camera, Http, Tls, Jpeg, Artwork } kind;
+  enum Kind { Camera, Http, Tls, Jpeg, Artwork, MusicArtwork, Calendar } kind;
   String input;
   uint32_t width=0,height=0;
   uint16_t port=0;
@@ -78,6 +113,9 @@ struct NativeIo {
   size_t jpegLength=0;
   ~NativeIo(){heap_caps_free(data);heap_caps_free(jpegInput);}
 };
+// The in-flight thumbnail retains only host-owned data, even across page changes/unload.
+std::shared_ptr<NativeIo> musicThumbnailJob;
+uint32_t musicThumbnailStarted=0;
 void nativeIoWorker(void* arg) {
   {
     std::unique_ptr<std::shared_ptr<NativeIo>> holder(static_cast<std::shared_ptr<NativeIo>*>(arg));
@@ -87,14 +125,23 @@ void nativeIoWorker(void* arg) {
       job->length=static_cast<size_t>(job->width)*job->height*2;
       job->data=static_cast<uint8_t*>(heap_caps_malloc(job->length,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
       ok=job->data&&wallDecodeCamera(job->jpegInput,job->jpegLength,job->width,job->height,reinterpret_cast<uint16_t*>(job->data));
-    } else if(job->kind==NativeIo::Camera||job->kind==NativeIo::Artwork) {
+    } else if(job->kind==NativeIo::Camera||job->kind==NativeIo::Artwork||job->kind==NativeIo::MusicArtwork) {
       uint8_t* jpeg=nullptr;size_t length=0;
-      if(job->kind==NativeIo::Artwork?haMediaArtwork(job->input,jpeg,length):haCameraSnapshot(job->input,jpeg,length)) {
+      if(job->kind==NativeIo::MusicArtwork?haMusicThumbnail(job->input,jpeg,length):
+         job->kind==NativeIo::Artwork?haMediaArtwork(job->input,jpeg,length):haCameraSnapshot(job->input,jpeg,length)) {
         job->length=static_cast<size_t>(job->width)*job->height*2;
         job->data=static_cast<uint8_t*>(heap_caps_malloc(job->length,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
-        ok=job->data&&(job->kind==NativeIo::Artwork?wallDecodeArtwork(jpeg,length,job->width,job->height,reinterpret_cast<uint16_t*>(job->data)):wallDecodeCamera(jpeg,length,job->width,job->height,reinterpret_cast<uint16_t*>(job->data)));
+        ok=job->data&&(job->kind!=NativeIo::Camera?wallDecodeArtwork(jpeg,length,job->width,job->height,reinterpret_cast<uint16_t*>(job->data)):wallDecodeCamera(jpeg,length,job->width,job->height,reinterpret_cast<uint16_t*>(job->data)));
       }
+      if(job->kind==NativeIo::MusicArtwork)
+        debugSerial.printf("Music art: download=%u bytes allocation=%s decode=%s\n",static_cast<unsigned>(length),job->data?"ok":"none",ok?"ok":"failed");
       heap_caps_free(jpeg);
+    } else if(job->kind==NativeIo::Calendar) {
+      job->length=sizeof(HaCalendarData);
+      job->data=static_cast<uint8_t*>(heap_caps_calloc(1,job->length,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+      ok=job->data&&haCalendarFetch(job->input,job->width,job->height,
+        *reinterpret_cast<HaCalendarData*>(job->data));
+      calendarWorkers.fetch_sub(1);
     } else if(job->kind==NativeIo::Tls) {
       NetworkClientSecure tls;
       tls.setConnectionTimeout(2500);
@@ -267,6 +314,13 @@ struct NativeImage {
   ~NativeImage(){if(data){lv_image_cache_drop(&descriptor);heap_caps_free(data);}}
 };
 struct NativeCard {String key,title,help;};
+struct CalendarSlot {
+  String entity;
+  uint32_t from=0,to=0,used=0,attempt=0,updated=0;
+  bool tried=false,failed=false;
+  std::shared_ptr<NativeIo> pending,ready;
+};
+struct CalendarCache { CalendarSlot slots[8]; uint32_t generation=0; };
 struct NativeAttribute {String attribute,member;bool array=false;uint16_t textLimit=128;};
 struct NativeField {String key,label,kind,initial,options,card;uint32_t minimum=0,maximum=0;bool perDevice=false;};
 struct Instance {
@@ -316,23 +370,26 @@ struct Instance {
   int publishText(const char*);
   int exchangeCall(uint32_t);
   bool renderDone=false;
+  uint8_t detailRequest=0; // one widget index + 1, consumed after ACTION
   lv_obj_t* activeRoot=nullptr;
   uint32_t activePhase=0;
   std::shared_ptr<NativeIo> cameraJob,httpJob,tlsJob;
+  std::unique_ptr<CalendarCache> calendar; // allocated only by a calendar consumer
+  int calendarRead(const String& entity,tactula_native_exchange&);
   std::shared_ptr<NativeMqtt> mqttSessions[MQTT_MAX_SESSIONS];
   std::shared_ptr<NativeStream> stream;
   std::vector<std::unique_ptr<NativeImage>> images;
-  struct Surface { lv_obj_t* tile; lv_obj_t* root; String key,selection; int width=0,height=0; uint32_t lastFrame=0; uint32_t pendingAction=0; String options; lv_obj_t* dragArc=nullptr; bool dragging=false,dragChanged=false,detail=false; uint32_t haVersion=0; bool haKnown=false; bool inheritsMediaDefault=false; lv_obj_t* secondDrag=nullptr; lv_obj_t* activeDrag=nullptr; String mediaOrigin; std::vector<String> mediaOutputs; };
+  struct Surface { lv_obj_t* tile; lv_obj_t* root; String key,selection; int width=0,height=0; uint32_t lastFrame=0; uint32_t pendingAction=0; String options; lv_obj_t* dragArc=nullptr; bool dragging=false,dragChanged=false,detail=false; uint32_t haVersion=0; bool haKnown=false; bool inheritsMediaDefault=false; lv_obj_t* secondDrag=nullptr; lv_obj_t* activeDrag=nullptr; String mediaOrigin; std::vector<String> mediaOutputs; bool explicitDetail=false; };
   std::vector<Surface> surfaces;
   int invoke(uint32_t, const char* widget=nullptr, const char* selection=nullptr, lv_obj_t* root=nullptr, int width=0, int height=0, uint32_t phase=TACTULA_RENDER_REPAINT,uint32_t action=0,const String& options=String());
-  bool render(const String&,const String&,bool,lv_obj_t*,int,int,const String&,bool detail=false);
+  bool render(const String&,const String&,bool,lv_obj_t*,int,int,const String&,bool detail=false,bool explicitDetail=false);
   void clearSurfaces();
   void resetView();
   bool view(const String&,ModuleWidgetView&,const String&,bool);
   void appendWidgets(JsonArray);
   void status(JsonObject);
 };
-Instance* slots[MAX_MODULES]{};
+Instance* slots[NATIVE_MODULE_CAPACITY]{};
 Instance* current=nullptr;
 constexpr const char* BOOT_GUARD="/native-autostart.pending";
 bool bootChecked=false, bootBlocked=false, bootArmed=false, bootFinished=false;
@@ -381,6 +438,15 @@ String moduleDefault(const Instance& m){
 bool inheritsDefault(const Instance& m){return m.id=="media-player"||m.defaultEntityField.length()>0;}
 String moduleSelection(const Instance& m,const String& selection,bool selected){
   return (!selected||(inheritsDefault(m)&&!selection.length()))?moduleDefault(m):selection;
+}
+// Explicit detail requests are bound to the source surface's effective
+// selection, never to an entity or module supplied by the ELF.
+bool explicitDetailSource(const Instance& m,const Instance::Surface& s) {
+  if(!m.running||!m.settingIsEntity||s.detail||s.selection.length()>=64||
+     !validEntity(s.selection.c_str())||!s.selection.startsWith(m.settingIntegration+"."))return false;
+  const String fallback=moduleDefault(m);
+  return (!s.inheritsMediaDefault||s.selection==fallback)&&
+    (s.selection==fallback||std::find(m.selections.begin(),m.selections.end(),s.selection)!=m.selections.end());
 }
 // Entity selectors use HA entity IDs, unlike integration device selectors.
 bool validFieldScope(const Instance& m,const String& scope) {
@@ -443,7 +509,7 @@ void setStartError(const String& id,const String& message) {
   for(auto it=startErrors.begin();it!=startErrors.end();++it) if(it->id==id) {
     if(message.length()) it->message=message;else startErrors.erase(it);return;
   }
-  if(message.length() && startErrors.size()<MAX_MODULES) startErrors.push_back({id,message});
+  if(message.length() && startErrors.size()<NATIVE_MODULE_CAPACITY) startErrors.push_back({id,message});
 }
 Instance* find(const String& id) {
   for (auto* m:slots) if(m && m->installedId==id) return m;
@@ -767,18 +833,25 @@ int bindNativeClick(void* child,uint32_t action) {
   for(auto* p=obj;p;p=lv_obj_get_parent(p))if(p==current->activeRoot){owned=true;break;}
   if(!owned)return -1;
   lv_obj_add_flag(obj,LV_OBJ_FLAG_CLICKABLE);
-  if(lv_obj_check_type(obj,&lv_dropdown_class))lv_obj_add_event_cb(obj,nativeDropdownEvent,LV_EVENT_VALUE_CHANGED,reinterpret_cast<void*>(static_cast<uintptr_t>(action)));
+  if(lv_obj_check_type(obj,&lv_keyboard_class)||lv_obj_check_type(obj,&lv_textarea_class))
+    lv_obj_add_event_cb(obj,nativeClick,LV_EVENT_READY,reinterpret_cast<void*>(static_cast<uintptr_t>(action)));
+  else if(lv_obj_check_type(obj,&lv_dropdown_class))lv_obj_add_event_cb(obj,nativeDropdownEvent,LV_EVENT_VALUE_CHANGED,reinterpret_cast<void*>(static_cast<uintptr_t>(action)));
   else lv_obj_add_event_cb(obj,nativeClick,LV_EVENT_SHORT_CLICKED,reinterpret_cast<void*>(static_cast<uintptr_t>(action)));
   return 0;
 }
 int startNativeIo(std::shared_ptr<NativeIo>& slot,NativeIo::Kind kind,const char* input,uint32_t w=0,uint32_t h=0) {
-  if(slot)return -1;
+  if(slot||(kind==NativeIo::Calendar&&calendarWorkers.load()))return -1;
   auto job=std::shared_ptr<NativeIo>(new(std::nothrow) NativeIo);
   if(!job)return -1;
   job->kind=kind;job->input=input;job->width=w;job->height=h;
   auto* holder=new(std::nothrow) std::shared_ptr<NativeIo>(job);
   if(!holder)return -1;
-  if(xTaskCreatePinnedToCore(nativeIoWorker,"native_io",6144,holder,1,nullptr,0)!=pdPASS){delete holder;return -1;}
+  const bool calendar=kind==NativeIo::Calendar;
+  if(calendar)calendarWorkers.fetch_add(1);
+  if(xTaskCreatePinnedToCore(nativeIoWorker,"native_io",calendar?8192:6144,holder,1,nullptr,0)!=pdPASS){
+    if(calendar)calendarWorkers.fetch_sub(1);
+    delete holder;return -1;
+  }
   slot=job;return 0;
 }
 int pollNativeIo(std::shared_ptr<NativeIo>& slot,void* bytes,size_t capacity,size_t* length) {
@@ -893,7 +966,14 @@ int nativeImageSet(void* image,const uint16_t* pixels,uint32_t width,uint32_t he
   NativeImage* entry=nullptr;
   for(auto& item:current->images)if(item->object==obj){entry=item.get();break;}
   if(!pixels) {
-    if(entry){lv_image_set_src(obj,nullptr);lv_image_cache_drop(&entry->descriptor);heap_caps_free(entry->data);entry->data=nullptr;entry->descriptor={};}
+    if(entry){
+      lv_image_set_src(obj,nullptr);
+      if(current->id=="music-assistant"&&current->activeWidget=="library"){
+        lv_obj_remove_event_cb(obj,nativeImageDeleted);
+        auto& images=current->images;
+        for(auto it=images.begin();it!=images.end();++it)if(it->get()==entry){images.erase(it);break;}
+      }else{lv_image_cache_drop(&entry->descriptor);heap_caps_free(entry->data);entry->data=nullptr;entry->descriptor={};}
+    }
     return 0;
   }
   if(!width||!height||width>480||height>480||width*height>480u*320u)return -1;
@@ -1060,12 +1140,202 @@ int vectorExchange(lv_obj_t* root,tactula_native_exchange& x,uint32_t op){
   }
   data->shown.swap(data->pending);return 0;
 }
+int Instance::calendarRead(const String& entity,tactula_native_exchange& x) {
+  const uint32_t generation=haCalendarGeneration();
+  if(!calendar)calendar.reset(new(std::nothrow) CalendarCache);
+  if(!calendar)return -1;
+  if(calendar->generation!=generation){
+    for(auto& slot:calendar->slots)slot=CalendarSlot{};
+    calendar->generation=generation;
+  }
+  const uint32_t now=millis(),from=x.width,to=x.height;
+  if(x.selection_index>=HA_CALENDAR_ROWS)return -1;
+  CalendarSlot* slot=nullptr;
+  // Consume finished workers, including ranges that are no longer visible.
+  for(auto& item:calendar->slots){
+    if(item.pending&&x.selection_index==0){
+      const int state=item.pending->state.load(std::memory_order_acquire);
+      if(state){
+        if(state==1){item.ready=item.pending;item.updated=now;item.failed=false;}
+        else item.failed=true;
+        item.pending.reset();
+      }
+    }
+    if(item.entity==entity&&item.from==from&&item.to==to)slot=&item;
+  }
+  if(haLink()!=HA_CONNECTED)return -1;
+  if(!slot){
+    if(!haCalendarRangeValid(from,to))return -1;
+    for(auto& item:calendar->slots)if(!item.entity.length()){slot=&item;break;}
+    if(!slot)for(auto& item:calendar->slots)if(!item.pending&&(!slot||now-item.used>now-slot->used))slot=&item;
+    if(!slot)return 0;
+    *slot=CalendarSlot{};slot->entity=entity;slot->from=from;slot->to=to;
+  }
+  slot->used=now;
+  const bool refresh=!slot->ready||now-slot->updated>=300000;
+  const bool retry=!slot->tried||now-slot->attempt>=60000;
+  if(refresh&&retry&&!slot->pending&&!calendarWorkers.load()){
+    slot->attempt=now;slot->tried=true;
+    if(startNativeIo(slot->pending,NativeIo::Calendar,entity.c_str(),from,to))slot->failed=true;
+  }
+  if(!slot->ready)return slot->failed&&!slot->pending?-1:0;
+  const auto* data=reinterpret_cast<const HaCalendarData*>(slot->ready->data);
+  x.width=data->count;
+  x.height=(slot->failed?TACTULA_CALENDAR_STALE:0u)|(data->incomplete?TACTULA_CALENDAR_INCOMPLETE:0u);
+  if(x.selection_index>=data->count)return -2;
+  const auto& row=data->rows[x.selection_index];
+  strlcpy(x.title,row.start,sizeof(x.title));strlcpy(x.secondary_title,row.end,sizeof(x.secondary_title));
+  strlcpy(x.value,row.summary,sizeof(x.value));strlcpy(x.secondary,row.location,sizeof(x.secondary));
+  return 1;
+}
 int Instance::exchangeCall(uint32_t op) {
   if (!inCall || !exchange) return -1;
   auto& x=*exchange;
   if (!terminated(x.module)||!terminated(x.widget)||!terminated(x.title)||
       !terminated(x.icon)||!terminated(x.entity)||!terminated(x.value)||
       !terminated(x.secondary_title)||!terminated(x.secondary)||!terminated(x.unit)) return -1;
+  if(op==TACTULA_X_DETAIL_OPEN){
+    if((activeEvent!=TACTULA_NATIVE_RENDER&&activeEvent!=TACTULA_NATIVE_ACTION)||!activeRoot||detailRequest)return -1;
+    const Surface* source=nullptr;
+    for(const auto& s:surfaces)if(s.root==activeRoot){source=&s;break;}
+    if(!source||!explicitDetailSource(*this,*source))return -1;
+    for(size_t i=0;i<widgetCount;++i)if(widgets[i].key==x.widget&&widgets[i].persistentRender){
+      if(activeEvent==TACTULA_NATIVE_ACTION)detailRequest=uint8_t(i+1);
+      return 0;
+    }
+    return -1;
+  }
+  if(op==TACTULA_X_HA_MUSIC_REQUEST||op==TACTULA_X_HA_MUSIC_ROW||op==TACTULA_X_HA_MUSIC_PLAYER||
+     op==TACTULA_X_HA_MUSIC_BROWSE||op==TACTULA_X_HA_MUSIC_THUMBNAIL){
+    if(id!="music-assistant"||activeWidget!="library"||!settingIsEntity||settingIntegration!="media_player"||!activeRoot)return -4;
+    const Surface* active=nullptr;
+    for(const auto& surface:surfaces)if(surface.root==activeRoot){active=&surface;break;}
+    if(!active)return -4;
+    const String chosen=active->selection.length()?active->selection:moduleDefault(*this);
+    const auto allowedPlayer=[&](const String& target){
+      return target.length()&&target.length()<64&&target.startsWith("media_player.")&&validEntity(target.c_str())&&
+        (!active->detail||target==active->selection)&&
+        ((target==chosen&&target==moduleDefault(*this))||std::find(selections.begin(),selections.end(),target)!=selections.end());
+    };
+    if(op==TACTULA_X_HA_MUSIC_PLAYER){
+      if(activeEvent!=TACTULA_NATIVE_RENDER&&activeEvent!=TACTULA_NATIVE_ACTION)return -1;
+      String target=x.entity;
+      if(!target.length()){
+        if(x.selection_index>=16)return -1;
+        unsigned index=x.selection_index;
+        if(allowedPlayer(chosen)){
+          if(!index)target=chosen;else --index;
+        }
+        if(!target.length())for(const auto& candidate:selections){
+          if(candidate==chosen||!allowedPlayer(candidate))continue;
+          if(!index){target=candidate;break;}--index;
+        }
+      }
+      if(!allowedPlayer(target))return -1;
+      strlcpy(x.entity,target.c_str(),sizeof(x.entity));
+      HaEntity st;
+      const bool known=haLink()==HA_CONNECTED&&haGetEntity(target,st)&&st.known;
+      strlcpy(x.title,known&&st.name.length()?st.name.c_str():target.c_str(),sizeof(x.title));
+      strlcpy(x.value,known&&st.state.length()?st.state.c_str():"unavailable",sizeof(x.value));
+      return 0;
+    }
+    // A library surface may use any of this module's bounded configured
+    // selections, but never an arbitrary unconfigured HA entity.
+    if(!allowedPlayer(String(x.entity)))return -5;
+    if(op==TACTULA_X_HA_MUSIC_BROWSE&&activeEvent==TACTULA_NATIVE_RENDER)return 0;
+    if(op==TACTULA_X_HA_MUSIC_THUMBNAIL&&activeEvent==TACTULA_NATIVE_RENDER&&x.selection_index==UINT32_MAX)return 0;
+    if(op==TACTULA_X_HA_MUSIC_REQUEST||op==TACTULA_X_HA_MUSIC_BROWSE){
+      if(activeEvent!=TACTULA_NATIVE_ACTION||x.width>1000000||x.has_progress>1||x.progress<0||x.progress>1)return -1;
+      if(musicWorkerActive.load(std::memory_order_acquire))return -2;
+      if(haLink()!=HA_CONNECTED)return -6;
+      if(op==TACTULA_X_HA_MUSIC_BROWSE){
+        const char* prefix=!strcmp(x.widget,"browse_album")?"library://album/":!strcmp(x.widget,"browse_artist")?"library://artist/":nullptr;
+        if(!prefix||x.has_progress||x.progress||strncmp(x.value,prefix,strlen(prefix))||!x.value[strlen(prefix)])return -1;
+        for(const char* p=x.value+strlen(prefix);*p;++p)if(*p<'0'||*p>'9')return -1;
+      }else if(strcmp(x.widget,"playlist")&&strcmp(x.widget,"album")&&strcmp(x.widget,"artist")&&
+         strcmp(x.widget,"track")&&strcmp(x.widget,"radio")&&strcmp(x.widget,"queue")&&strcmp(x.widget,"search")&&strcmp(x.widget,"search_artist")&&strcmp(x.widget,"search_album")&&strcmp(x.widget,"search_track")&&strcmp(x.widget,"search_playlist")&&strcmp(x.widget,"search_radio"))return -1;
+      // The PSRAM response is capped at 32 KiB. Leave room for the worker
+      // stack, Wi-Fi, the live HA connection and other extensions.
+      constexpr uint32_t internalCaps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+      constexpr uint32_t externalCaps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+      if(heap_caps_get_free_size(internalCaps)<64*1024||
+         heap_caps_get_largest_free_block(internalCaps)<16*1024||
+         heap_caps_get_free_size(externalCaps)<96*1024||
+         heap_caps_get_largest_free_block(externalCaps)<32769){
+        debugSerial.println("Native music: request refused (memory headroom)");
+        return -3;
+      }
+      auto job=std::shared_ptr<MusicJob>(new(std::nothrow) MusicJob);
+      if(!job)return -1;
+      job->entity=x.entity;job->kind=x.widget;job->search=x.value;
+      musicPageToken=musicPageToken==INT32_MAX?1:musicPageToken+1;job->token=musicPageToken;
+      job->offset=x.width;job->favorites=x.has_progress==1;job->recent=x.progress==1;
+      if(job->entity!=x.entity||job->kind!=x.widget||job->search!=x.value)return -1;
+      auto* holder=new(std::nothrow) std::shared_ptr<MusicJob>(job);
+      if(!holder)return -1;
+      if(musicWorkerActive.exchange(true)){delete holder;return -2;}
+      if(xTaskCreatePinnedToCore(musicWorker,"native_music",8192,holder,1,nullptr,0)!=pdPASS){
+        musicWorkerActive.store(false);delete holder;return -1;
+      }
+      musicJob=job;return 0;
+    }
+    if(activeEvent!=TACTULA_NATIVE_RENDER||haLink()!=HA_CONNECTED||!musicJob||musicJob->entity!=x.entity)return -1;
+    const int state=musicJob->state.load(std::memory_order_acquire);
+    if(state<=0)return state;
+    if(!musicJob->page||!haMusicPageCurrent(*musicJob->page))return -1;
+    const auto& page=*musicJob->page;
+    if(op==TACTULA_X_HA_MUSIC_THUMBNAIL){
+      static int32_t loggedToken=0;
+      static uint32_t loggedRows=0, attachedRows=0;
+      if(loggedToken!=musicJob->token){loggedToken=musicJob->token;loggedRows=attachedRows=0;}
+      const uint32_t bit=x.selection_index<12?1u<<x.selection_index:0;
+      const bool first=bit&&!(loggedRows&bit);
+      if(first){loggedRows|=bit;debugSerial.printf("Music art: row=%u token=%ld expected=%ld offset=%u expected_offset=%u\n",static_cast<unsigned>(x.selection_index),static_cast<long>(x.progress),static_cast<long>(musicJob->token),static_cast<unsigned>(x.width),page.offset);}
+      if(x.progress!=musicJob->token||x.width!=page.offset||x.selection_index>=page.count)return -1;
+      const auto& row=page.rows[x.selection_index];
+      if(strcmp(x.value,row.uri)||!row.uri[0]||!row.image[0]){
+        if(first)debugSerial.printf("Music art: row rejected uri_match=%d image_present=%d\n",strcmp(x.value,row.uri)==0,row.image[0]!=0);
+        return -1;
+      }
+      // Fixed music-library row layout; verify every host-owned object.
+      auto* list=lv_obj_get_child(activeRoot,3);
+      auto* button=list?lv_obj_get_child(list,x.selection_index):nullptr;
+      auto* image=button?lv_obj_get_child(button,4):nullptr;
+      if(!image||!lv_obj_check_type(image,&lv_image_class)){
+        if(first)debugSerial.println("Music art: image object missing or wrong type");
+        return -1;
+      }
+      if(!lv_obj_is_visible(button))return 0;
+      auto& thumb=musicJob->thumbnails[x.selection_index];
+      if(thumb){
+        int ready=thumb->state.load(std::memory_order_acquire);
+        if(ready<=0)return ready;
+        const bool attached=thumb->data&&nativeImageSet(image,reinterpret_cast<const uint16_t*>(thumb->data),40,40)==0;
+        if(bit&&!(attachedRows&bit)){attachedRows|=bit;debugSerial.printf("Music art: row=%u attach=%s\n",static_cast<unsigned>(x.selection_index),attached?"ok":"failed");}
+        return attached?1:-1;
+      }
+      if(musicThumbnailJob){
+        if(!musicThumbnailJob->state.load(std::memory_order_acquire))return 0;
+        musicThumbnailJob.reset();
+      }
+      if(musicWorkerActive.load(std::memory_order_acquire)||
+         (cameraJob&&!cameraJob->state.load(std::memory_order_acquire))||
+         (musicThumbnailStarted&&millis()-musicThumbnailStarted<350))return 0;
+      constexpr uint32_t internalCaps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+      constexpr uint32_t externalCaps=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+      if(heap_caps_get_free_size(internalCaps)<64*1024||heap_caps_get_largest_free_block(internalCaps)<16*1024||
+         heap_caps_get_free_size(externalCaps)<192*1024||heap_caps_get_largest_free_block(externalCaps)<96*1024)return -1;
+      if(startNativeIo(musicThumbnailJob,NativeIo::MusicArtwork,row.image,40,40))return -1;
+      thumb=musicThumbnailJob;musicThumbnailStarted=millis();
+      debugSerial.printf("Music art: row=%u worker started\n",static_cast<unsigned>(x.selection_index));
+      return 0;
+    }
+    x.height=page.count;x.width=page.offset;x.progress=musicJob->token;
+    if(x.selection_index>=page.count)return -2;
+    const auto& row=page.rows[x.selection_index];
+    strlcpy(x.value,row.uri,sizeof(x.value));strlcpy(x.secondary,row.name,sizeof(x.secondary));strlcpy(x.secondary_title,row.artist,sizeof(x.secondary_title));
+    return 1;
+  }
   if(op==TACTULA_X_WEATHER_ARTWORK){
     if(activeEvent!=TACTULA_NATIVE_RENDER||!activeRoot||settingIntegration!="weather"||
        x.selection_index>=lv_obj_get_child_count(activeRoot)||x.width>64)return -1;
@@ -1134,7 +1404,7 @@ int Instance::exchangeCall(uint32_t op) {
       x.width=TACTULA_CAP_HA|TACTULA_CAP_CAMERA|TACTULA_CAP_HTTP|
         TACTULA_CAP_MQTT|TACTULA_CAP_TLS|TACTULA_CAP_JPEG|
         TACTULA_CAP_WEB_PAGE|TACTULA_CAP_NOTIFICATION|TACTULA_CAP_TOGGLE|
-        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR;
+        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR;
       if(heap_caps_get_total_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT))x.width|=TACTULA_CAP_PSRAM;
       return 0;
     }
@@ -1304,6 +1574,15 @@ int Instance::exchangeCall(uint32_t op) {
     strlcpy(x.secondary,point.summary,sizeof(x.secondary));
     strlcpy(x.secondary_title,point.published,sizeof(x.secondary_title));
     return rc;
+  }
+  if(op==TACTULA_X_HA_CALENDAR_EVENTS){
+    if(!settingIsEntity||settingIntegration!="calendar"||activeEvent!=TACTULA_NATIVE_RENDER||!activeRoot)return -1;
+    for(const auto& surface:surfaces)if(surface.root==activeRoot){
+      if(!surface.selection.startsWith("calendar.")||!validEntity(surface.selection.c_str())||
+         std::find(selections.begin(),selections.end(),surface.selection)==selections.end())return -1;
+      return calendarRead(surface.selection,x);
+    }
+    return -1;
   }
   if(op==TACTULA_X_HA_WEATHER_FORECAST){
     // Forecast access is scoped to the actual host-owned surface, including detail
@@ -1491,8 +1770,24 @@ int Instance::exchangeCall(uint32_t op) {
     if(activeEvent!=TACTULA_NATIVE_ACTION&&activeEvent!=TACTULA_NATIVE_WEB_ACTION)return -1;
     // Domain/service/target/data copied by host queue; no module callback.
     if(!slug(x.module)||!slug(x.widget)||!validEntity(x.entity))return -1;
-    if(activeRoot)for(const auto& surface:surfaces)if(surface.root==activeRoot&&surface.detail)
-      if(surface.selection!=x.entity||settingIntegration!=x.module)return -1;
+    if(activeRoot)for(const auto& surface:surfaces)if(surface.root==activeRoot&&surface.detail){
+      // Music Assistant's library calls a different HA domain from its entity.
+      // Permit only its immediate play_media service, on the inherited player.
+      const bool music=surface.explicitDetail&&id=="music-assistant"&&activeWidget=="library"&&
+        settingIntegration=="media_player"&&op==TACTULA_X_HA_SERVICE&&
+        !strcmp(x.module,"music_assistant")&&!strcmp(x.widget,"play_media");
+      if(surface.selection!=x.entity||(!music&&settingIntegration!=x.module))return -1;
+      if(surface.explicitDetail&&x.value[0]){
+        JsonDocument data;
+        if(deserializeJson(data,x.value)||!data.is<JsonObject>())return -1;
+        for(JsonPair p:data.as<JsonObject>()){
+          const char* k=p.key().c_str();
+          if(!strcmp(k,"entity_id")||!strcmp(k,"device_id")||!strcmp(k,"area_id")||!strcmp(k,"target"))return -1;
+        }
+        if(music&&(data.size()!=3||!data["media_id"].is<const char*>()||
+                   !data["media_type"].is<const char*>()||!data["enqueue"].is<const char*>()))return -1;
+      }else if(music)return -1;
+    }
     const bool refresh=op==TACTULA_X_HA_SERVICE_REFRESH;
     const bool deferred=op==TACTULA_X_HA_SERVICE_DEFERRED||(refresh&&x.width);
     if(deferred&&(activeEvent!=TACTULA_NATIVE_ACTION||!x.width||x.width>1000))return -1;
@@ -1552,6 +1847,7 @@ int Instance::invoke(uint32_t event,const char* widget,const char* selection,lv_
   strlcpy(x.config,config.c_str(),sizeof(x.config)); x.progress=-1;
   if(widget)strlcpy(x.widget,widget,sizeof(x.widget));
   if(selection)strlcpy(x.selection,selection,sizeof(x.selection));
+  detailRequest=0;
   exchange=&x; activeEvent=event;activeOptions=options;activeWidget=widget?widget:"";
   tactula_native_api api={TACTULA_NATIVE_ABI,sizeof(tactula_native_api),event,registerCallback,readCallback,publishCallback,&x,exchangeCallback,root,static_cast<uint32_t>(width),static_cast<uint32_t>(height),phase,action,bindNativeClick,cameraRequest,cameraPoll,nativeHttpGet,nativeHttpPoll,nativeMqttOpen,nativeMqttStatus,nativeMqttSubscribe,nativeMqttPublish,nativeMqttPoll,nativeMqttClose,nativeTlsExchange,nativeTlsPoll,nativeImageSet,nativeJpegDecode,nativeStreamOpen,nativeStreamStatus,nativeStreamWrite,nativeStreamRead,nativeStreamClose,deckui::nativeThemeGet,deckui::nativeThemeColour,deckui::nativeThemeFont,deckui::nativeThemeIcon,nativeWakeModelRead,nativeWakeListen,nativeWakeFrame,nativeWakeDetected,nativeWakePreference,nativeWakeSetEnabled,nativeWakeValidationResult,nativeWakeWorkerRegister,nativeSessionRegister,nativeVoiceSettingsRegister};
   char* args[]={reinterpret_cast<char*>(&api),nullptr};
@@ -1570,7 +1866,11 @@ int Instance::invoke(uint32_t event,const char* widget,const char* selection,lv_
         if(provider&&*provider&&strlen(provider)<64&&validEntity(provider)&&String(provider).startsWith("weather.")&&std::find(next.begin(),next.end(),String(provider))==next.end())next.insert(next.begin(),String(provider));
       }
       if(next.size()>selectionLimit)next.resize(selectionLimit);
-      if(next!=selections){selections.swap(next);selectedValues.clear();++rev;if(settingIsEntity)++entityRevision;}
+      if(next!=selections){
+        selections.swap(next);selectedValues.clear();++rev;if(settingIsEntity)++entityRevision;
+        if(calendar)for(auto& item:calendar->slots)
+          if(std::find(selections.begin(),selections.end(),item.entity)==selections.end())item=CalendarSlot{};
+      }
     }
     nativeHaPump(ha);
   }
@@ -1597,7 +1897,7 @@ void Instance::clearSurfaces() {
     lv_obj_delete(root);
   }
 }
-bool Instance::render(const String& key,const String& selection,bool selected,lv_obj_t* tile,int width,int height,const String& options,bool detail) {
+bool Instance::render(const String& key,const String& selection,bool selected,lv_obj_t* tile,int width,int height,const String& options,bool detail,bool explicitDetail) {
   if(!running||inCall||!tile||width<=0||height<=0)return false;
   for(size_t i=0;i<widgetCount;++i) {
     const auto& w=widgets[i];
@@ -1626,7 +1926,7 @@ bool Instance::render(const String& key,const String& selection,bool selected,lv
     if(phase==TACTULA_RENDER_REPAINT||phase==TACTULA_RENDER_CREATE){existing->pendingAction=0;existing->dragArc=nullptr;existing->secondDrag=nullptr;existing->activeDrag=nullptr;existing->dragging=existing->dragChanged=false;deckui::invalidateSwipeZones();lv_obj_clean(root);}
     if((detail||existing->detail)&&(detail!=existing->detail||existing->selection!=chosen))++entityRevision;
     existing->inheritsMediaDefault=!detail&&inheritsDefault(*this)&&(!selected||!selection.length());
-    existing->detail=detail;existing->key=key;existing->selection=chosen;existing->options=options;existing->width=width;existing->height=height;existing->lastFrame=millis();
+    existing->detail=detail;existing->explicitDetail=explicitDetail;existing->key=key;existing->selection=chosen;existing->options=options;existing->width=width;existing->height=height;existing->lastFrame=millis();
     existing->haVersion=0;existing->haKnown=false;
     if(settingIsEntity&&chosen.length())existing->haKnown=haEntityRevision(chosen,existing->haVersion);
     lv_obj_set_size(root,width,height);
@@ -1635,7 +1935,7 @@ bool Instance::render(const String& key,const String& selection,bool selected,lv
     if(invoke(TACTULA_NATIVE_RENDER,w.key.c_str(),chosen.c_str(),root,width,height,phase,0,options)||!renderDone) {
       lv_obj_delete(root);return false;
     }
-    if(existing->dragArc)deckui::invalidateSwipeZones();
+    deckui::invalidateSwipeZones();
     return true;
   }
   return false;
@@ -1731,6 +2031,7 @@ void unload(Instance* m) {
   nativeHeapCheckpoint("after stop callback",m->installedId);
   for(auto& session:m->mqttSessions)if(session){session->stop.store(true);session.reset();}
   m->tlsJob.reset();
+  if(m->id=="music-assistant"){musicJob.reset();if(musicThumbnailJob&&musicThumbnailJob->state.load(std::memory_order_acquire))musicThumbnailJob.reset();}
   if(m->stream){m->stream->stop.store(true);m->stream.reset();}
   m->images.clear();
   // Keep image resident until both C++ destructors and ELF finalizers return.
@@ -1776,6 +2077,19 @@ static bool uploadIdentity(String& id,const String& requested,String& error) {
   if(!validId(id)||id=="legacy"){error="Invalid module ID";return false;}
   return true;
 }
+bool nativeCanInstall(const String& id,String& error) {
+  if(!deckFsReady()){error="Storage unavailable";return false;}
+  if(!validId(id)){error="Invalid module ID";return false;}
+  if(LittleFS.exists(pathFor(id)))return true;
+  if(LittleFS.exists(DIR)){
+    File dir=LittleFS.open(DIR,"r");if(!dir||!dir.isDirectory()){error="Cannot read installed modules";return false;}
+    dir.close();
+  }
+  if(!nativeInstallSlotAvailable(false,installedIds().size())){
+    error=String("Installed module limit reached (")+String(NATIVE_MODULE_CAPACITY)+")";return false;
+  }
+  return true;
+}
 bool nativeInstall(const String& requested,String& error,String* message) {
   if(!deckFsReady()){error="Storage unavailable";return false;}
   String id;
@@ -1784,10 +2098,10 @@ bool nativeInstall(const String& requested,String& error,String* message) {
   if(id=="voice-assist"){error="Voice Assist requires Waveshare 7B";return false;}
 #endif
   if(extensionManaged(id)&&!extensionTransitioning()){error="Use Extensions Manager for signed releases";return false;}
+  if(!nativeCanInstall(id,error))return false;
   ++storageRevision; // Include partial/failed replacement transactions.
   const String path=pathFor(id),backup=path+".rollback";
   bool exists=LittleFS.exists(path);
-  if(!exists&&installedIds().size()>=MAX_MODULES){error=String("Installed module limit reached (")+String(MAX_MODULES)+")";return false;}
   if(!LittleFS.exists(DIR)&&!LittleFS.mkdir(DIR)){error="Cannot create module directory";return false;}
   if(LittleFS.exists(backup)){error="Previous replacement is pending recovery; restart device first";return false;}
   auto* old=find(id);
@@ -1834,8 +2148,15 @@ bool nativeStart(String& error,const String& prefix,const String& requested) {
   extensionCrashTrace("module permitted",key.c_str());
   if(find(key)) {error="Native module already running";return false;}
   if(!validModuleConfig(key,prefix)) {error="Invalid entity prefix";return false;}
-  size_t index=0; while(index<MAX_MODULES && slots[index]) ++index;
-  if(index==MAX_MODULES) {error="Running module limit reached";return false;}
+  size_t index=0; while(index<NATIVE_MODULE_CAPACITY && slots[index]) ++index;
+  if(index==NATIVE_MODULE_CAPACITY) {error="Running module limit reached";return false;}
+  size_t runningCount=0;for(const auto* instance:slots)if(instance)++runningCount;
+  const auto extraHeadroom=[&](){
+    constexpr uint32_t internalCaps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+    return nativeExtraStartHeadroom(runningCount,heap_caps_get_free_size(internalCaps),
+      heap_caps_get_largest_free_block(internalCaps));
+  };
+  if(!extraHeadroom()){error="Insufficient internal RAM headroom for an additional module";return false;}
   if(!deckFsReady()) {error="Storage unavailable";return false;}
   File f=LittleFS.open(pathFor(key),"r");
   if(!f || f.size()<52 || f.size()>NATIVE_MAX_ELF_BYTES) {error="Missing or invalid ELF size";return false;}
@@ -1867,6 +2188,7 @@ bool nativeStart(String& error,const String& prefix,const String& requested) {
   heap_caps_free(buf);
   nativeRuntimeSelect(nullptr);
   if(ret) {error=String("ELF relocation failed: ")+ret+" "+m->runtime.missing;unload(m);return false;}
+  if(!extraHeadroom()){error="Insufficient internal RAM after ELF relocation";unload(m);return false;}
   extensionCrashTrace("module callback begin",key.c_str());
   ret=m->invoke(TACTULA_NATIVE_START);
   extensionCrashTrace(ret?"module callback failed":"module callback OK",key.c_str());
@@ -1882,6 +2204,7 @@ bool nativeStart(String& error,const String& prefix,const String& requested) {
     if(!ret) m->running=true;
     unload(m);return false;
   }
+  if(!extraHeadroom()){error="Insufficient internal RAM after module start";m->running=true;unload(m);return false;}
   if(key=="voice-assist"&&(!agentModuleSessionRegister(m,nativeSessionThunk)||!agentModuleSettingsRegister(m,nativeVoiceSettingsThunk))){error="Cannot register native voice provider or load settings";m->running=true;unload(m);return false;}
   m->running=true;m->lastTick=millis()-1000;slots[index]=m;if(key=="voice-assist"){m->voiceRegistered=true;agentModulePresent(true);}++rev;++entityRevision;++menuRevision;setStartError(key,"");return true;
 }
@@ -2148,9 +2471,20 @@ bool nativeView(const String& key,ModuleWidgetView& view,const String& selection
   for(auto* m:slots) if(m && m->view(key,view,selection,selected)) return true;
   return false;
 }
+static lv_obj_t* nativeScrollControl(lv_obj_t* obj) {
+  if(!obj||lv_obj_has_flag(obj,LV_OBJ_FLAG_HIDDEN))return nullptr;
+  if(lv_obj_has_flag(obj,LV_OBJ_FLAG_SCROLLABLE)&&lv_obj_has_flag(obj,LV_OBJ_FLAG_CLICKABLE)&&
+     lv_obj_get_width(obj)>1&&lv_obj_get_height(obj)>1&&
+     (lv_obj_get_scroll_bottom(obj)>0||lv_obj_get_scroll_top(obj)>0))return obj;
+  for(uint32_t i=0;i<lv_obj_get_child_count(obj);++i)
+    if(auto* child=nativeScrollControl(lv_obj_get_child(obj,i)))return child;
+  return nullptr;
+}
 lv_obj_t* nativeDragControl(lv_obj_t* tile) {
-  for(auto* m:slots)if(m&&m->running)for(auto& s:m->surfaces)
-    if(s.tile==tile&&s.dragArc&&!lv_obj_has_flag(s.dragArc,LV_OBJ_FLAG_HIDDEN)&&lv_obj_has_flag(s.dragArc,LV_OBJ_FLAG_CLICKABLE))return s.dragArc;
+  for(auto* m:slots)if(m&&m->running)for(auto& s:m->surfaces)if(s.tile==tile){
+    if(s.dragArc&&!lv_obj_has_flag(s.dragArc,LV_OBJ_FLAG_HIDDEN)&&lv_obj_has_flag(s.dragArc,LV_OBJ_FLAG_CLICKABLE))return s.dragArc;
+    if(auto* scroll=nativeScrollControl(s.root))return scroll;
+  }
   return nullptr;
 }
 bool nativeActionPending(lv_obj_t* tile) {
@@ -2158,7 +2492,8 @@ bool nativeActionPending(lv_obj_t* tile) {
     if(s.tile==tile&&s.pendingAction)return true;
   return false;
 }
-bool nativeDispatchAction(lv_obj_t* tile,bool allowed) {
+bool nativeDispatchAction(lv_obj_t* tile,bool allowed,String* detailWidget) {
+  if(detailWidget)*detailWidget="";
   if(current)return false;
   for(auto* m:slots)if(m&&m->running&&!m->inCall)for(auto& s:m->surfaces) {
     if(s.tile!=tile||!s.pendingAction)continue;
@@ -2172,7 +2507,12 @@ bool nativeDispatchAction(lv_obj_t* tile,bool allowed) {
     for(size_t i=0;i<m->widgetCount;++i) {
       const auto& w=m->widgets[i];
       if(s.key!=String("module:")+m->id+":"+w.key)continue;
-      m->invoke(TACTULA_NATIVE_ACTION,w.key.c_str(),s.selection.c_str(),s.root,s.width,s.height,0,action,s.options);
+      const int result=m->invoke(TACTULA_NATIVE_ACTION,w.key.c_str(),s.selection.c_str(),s.root,s.width,s.height,0,action,s.options);
+      // No rendering/modal work while the ELF is executing or while this
+      // surface reference is live. Return the bounded same-module target.
+      if(!result&&detailWidget&&m->detailRequest&&m->detailRequest<=m->widgetCount)
+        *detailWidget=m->widgets[m->detailRequest-1].key;
+      m->detailRequest=0;
       // Reflect accepted local actions on the next UI pass as well.
       s.lastFrame=millis()-1000;
       ++rev;return true;
@@ -2273,8 +2613,26 @@ bool nativeRenderDetail(const String& entity,lv_obj_t* tile,int width,int height
     }
   return false;
 }
-bool nativeDetailAlive(lv_obj_t* tile) {
-  for(auto* m:slots)if(m&&m->running)for(const auto& s:m->surfaces)if(s.tile==tile&&s.detail)return true;
+bool nativeRenderWidgetDetail(lv_obj_t* source,const String& widget,lv_obj_t* tile,int width,int height) {
+  if(!source||!tile||current||!widget.length())return false;
+  for(auto* m:slots)if(m&&m->running)for(const auto& s:m->surfaces)if(s.tile==source&&explicitDetailSource(*m,s)){
+    for(size_t i=0;i<m->widgetCount;++i){
+      const auto& w=m->widgets[i];
+      if(w.key!=widget||!w.persistentRender)continue;
+      // Copy before render, which can grow/reallocate the surfaces vector.
+      const String key=String("module:")+m->id+":"+w.key,entity=s.selection;
+      return m->render(key,entity,true,tile,width,height,w.detailOptions,true,true);
+    }
+    return false;
+  }
+  return false;
+}
+bool nativeDetailAlive(lv_obj_t* tile,lv_obj_t* source) {
+  for(auto* m:slots)if(m&&m->running)for(const auto& s:m->surfaces)if(s.tile==tile&&s.detail){
+    if(!s.explicitDetail)return true;
+    for(const auto& origin:m->surfaces)if(origin.tile==source&&origin.selection==s.selection&&explicitDetailSource(*m,origin))return true;
+    return false;
+  }
   return false;
 }
 bool nativeRender(const String& key,const String& selection,bool selected,lv_obj_t* tile,int width,int height,const String& options) {
@@ -2368,7 +2726,7 @@ void nativeCacheInstalledInventory(JsonArrayConst inventory,uint32_t revision){
   }
 }
 String nativeStatus() {
-  JsonDocument d(&statusAllocator);d["abi"]=TACTULA_NATIVE_ABI;d["capacity"]=MAX_MODULES;d["menu_revision"]=menuRevision;
+  JsonDocument d(&statusAllocator);d["abi"]=TACTULA_NATIVE_ABI;d["capacity"]=NATIVE_MODULE_CAPACITY;d["menu_revision"]=menuRevision;
   d["autostart_recovery"]=bootBlocked; d["autostart_pending"]=bootChecked&&!bootBlocked&&!bootFinished;
   JsonArray list=d["modules"].to<JsonArray>();
   if(!deckFsReady()){cachedStorageRevision=0;cachedInstalled.clear();}

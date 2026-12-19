@@ -468,6 +468,9 @@ bool extensionRequest(const String& op,const String& key,String& e){
    detail="Extension uninstalled";return true;
  }
  if(op!="refresh"&&op!="install"&&op!="migrate")return fail(e,"Unknown extension operation");
+ // Refuse a new extension before download or manifest/journal writes.
+ // nativeInstall rechecks the same capacity at commit.
+ if(op!="refresh"&&!nativeCanInstall(key,e))return false;
 #if defined(BOARD_IS_WAVESHARE_7B)
  scanoutTrace="No scanout hold requested";
 #endif
@@ -678,6 +681,11 @@ String extensionStatus(){
  else out["message"]=detail;
  out["verified"]=valid;out["fresh"]=fresh&&ready;out["error"]=e;out["operation"]=action;out["operation_id"]=id;out["operation_success"]=lastSuccess;
  out["inventory_ready"]=ready;out["inventory_revision"]=indexedRevision;
+ out["capacity"]=NATIVE_MODULE_CAPACITY;
+ // Recovery-only metadata records have no binary and occupy no native slot.
+ size_t installedCount=0;
+ for(JsonObjectConst m:indexedInstalled.as<JsonArrayConst>())if(m["bytes"].is<size_t>())++installedCount;
+ if(ready)out["installed_count"]=installedCount;
  auto list=out["extensions"].to<JsonArray>();
  if(valid)for(JsonVariantConst r:statusCatalogue["extensions"].as<JsonArrayConst>()){
     if(!extensionBoardCompatible(r))continue;

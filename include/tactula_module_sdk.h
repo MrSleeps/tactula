@@ -8,7 +8,7 @@ extern "C" {
 enum { TACTULA_NATIVE_START=1, TACTULA_NATIVE_TICK=2, TACTULA_NATIVE_STOP=3, TACTULA_NATIVE_RENDER=4, TACTULA_NATIVE_ACTION=5, TACTULA_NATIVE_WEB_STATUS=6, TACTULA_NATIVE_WEB_ACTION=7, TACTULA_NATIVE_AUDIO=8, TACTULA_NATIVE_MODEL_VALIDATE=9 };
 // ABI 1 append-only extension. Exchange is host-owned and valid only during
 // app_main. No module literal/data pointers cross this interface.
-enum { TACTULA_X_REGISTER=1, TACTULA_X_SUBSCRIBE=2, TACTULA_X_READ=3, TACTULA_X_PUBLISH=4, TACTULA_X_SETTING=5, TACTULA_X_SELECTION=6, TACTULA_X_PUBLISH_SELECTED=7, TACTULA_X_RENDER_REGISTER=10, TACTULA_X_RENDER_DONE=11, TACTULA_X_RENDER_PERSISTENT=12, TACTULA_X_RENDER_INTERVAL=13, TACTULA_X_HA_SERVICE=14, TACTULA_X_MENU=15, TACTULA_X_FIELD=16, TACTULA_X_FIELD_READ=17, TACTULA_X_CARD=18, TACTULA_X_LIVE=19, TACTULA_X_WEB_ACTION=20, TACTULA_X_CONNECTION=21, TACTULA_X_WIDGET_OPTION=22, TACTULA_X_WIDGET_OPTION_READ=23, TACTULA_X_NOTIFICATION=24, TACTULA_X_TOGGLE_RENDER=25, TACTULA_X_DEVICE_INFO=26, TACTULA_X_TIME=27, TACTULA_X_DRAW_BEGIN=28, TACTULA_X_DRAW_ADD=29, TACTULA_X_DRAW_END=30, TACTULA_X_SETTING_ENTITY=31, TACTULA_X_HA_STATE=32, TACTULA_X_BIND_ARC=33, TACTULA_X_ARC_DRAG=34, TACTULA_X_DETAIL_REGISTER=35, TACTULA_X_DETAIL_CONTEXT=36, TACTULA_X_HA_SERVICE_DEFERRED=37, TACTULA_X_HA_SERVICE_SUPERSEDE=38, TACTULA_X_HA_SERVICE_REFRESH=39, TACTULA_X_HA_MEDIA_ATTRIBUTE=40, TACTULA_X_HA_MEDIA_ARTWORK=41, TACTULA_X_HA_WEATHER_ATTRIBUTE=42, TACTULA_X_HA_WEATHER_FORECAST=43, TACTULA_X_WEATHER_ARTWORK=44, TACTULA_X_MEDIA_OUTPUT_AT=45, TACTULA_X_MEDIA_OUTPUT_SELECT=46, TACTULA_X_HA_NEWS_ENTRY=47, TACTULA_X_ENTITY_POLICY=48, TACTULA_X_HA_ATTRIBUTE_REGISTER=49, TACTULA_X_HA_ATTRIBUTE_READ=50, TACTULA_X_HA_ATTRIBUTE_READ_CHUNK=51 };
+enum { TACTULA_X_REGISTER=1, TACTULA_X_SUBSCRIBE=2, TACTULA_X_READ=3, TACTULA_X_PUBLISH=4, TACTULA_X_SETTING=5, TACTULA_X_SELECTION=6, TACTULA_X_PUBLISH_SELECTED=7, TACTULA_X_RENDER_REGISTER=10, TACTULA_X_RENDER_DONE=11, TACTULA_X_RENDER_PERSISTENT=12, TACTULA_X_RENDER_INTERVAL=13, TACTULA_X_HA_SERVICE=14, TACTULA_X_MENU=15, TACTULA_X_FIELD=16, TACTULA_X_FIELD_READ=17, TACTULA_X_CARD=18, TACTULA_X_LIVE=19, TACTULA_X_WEB_ACTION=20, TACTULA_X_CONNECTION=21, TACTULA_X_WIDGET_OPTION=22, TACTULA_X_WIDGET_OPTION_READ=23, TACTULA_X_NOTIFICATION=24, TACTULA_X_TOGGLE_RENDER=25, TACTULA_X_DEVICE_INFO=26, TACTULA_X_TIME=27, TACTULA_X_DRAW_BEGIN=28, TACTULA_X_DRAW_ADD=29, TACTULA_X_DRAW_END=30, TACTULA_X_SETTING_ENTITY=31, TACTULA_X_HA_STATE=32, TACTULA_X_BIND_ARC=33, TACTULA_X_ARC_DRAG=34, TACTULA_X_DETAIL_REGISTER=35, TACTULA_X_DETAIL_CONTEXT=36, TACTULA_X_HA_SERVICE_DEFERRED=37, TACTULA_X_HA_SERVICE_SUPERSEDE=38, TACTULA_X_HA_SERVICE_REFRESH=39, TACTULA_X_HA_MEDIA_ATTRIBUTE=40, TACTULA_X_HA_MEDIA_ARTWORK=41, TACTULA_X_HA_WEATHER_ATTRIBUTE=42, TACTULA_X_HA_WEATHER_FORECAST=43, TACTULA_X_WEATHER_ARTWORK=44, TACTULA_X_MEDIA_OUTPUT_AT=45, TACTULA_X_MEDIA_OUTPUT_SELECT=46, TACTULA_X_HA_NEWS_ENTRY=47, TACTULA_X_ENTITY_POLICY=48, TACTULA_X_HA_ATTRIBUTE_REGISTER=49, TACTULA_X_HA_ATTRIBUTE_READ=50, TACTULA_X_HA_ATTRIBUTE_READ_CHUNK=51, TACTULA_X_HA_MUSIC_REQUEST=52, TACTULA_X_HA_MUSIC_ROW=53, TACTULA_X_HA_MUSIC_PLAYER=54, TACTULA_X_DETAIL_OPEN=55, TACTULA_X_HA_MUSIC_BROWSE=56, TACTULA_X_HA_MUSIC_THUMBNAIL=57 };
 enum { TACTULA_RENDER_REPAINT=0, TACTULA_RENDER_CREATE=1, TACTULA_RENDER_UPDATE=2, TACTULA_RENDER_RESIZE=3, TACTULA_RENDER_FRAME=4 };
 typedef struct {
   char config[64];                 // user-supplied entity prefix (read-only)
@@ -40,7 +40,7 @@ enum {
  TACTULA_CAP_TLS=1u<<4, TACTULA_CAP_JPEG=1u<<5,
  TACTULA_CAP_WEB_PAGE=1u<<6, TACTULA_CAP_NOTIFICATION=1u<<7,
  TACTULA_CAP_TOGGLE=1u<<8, TACTULA_CAP_PSRAM=1u<<9,
- TACTULA_CAP_THEME=1u<<10, TACTULA_CAP_WIDGET_OPTIONS=1u<<11, TACTULA_CAP_TIME=1u<<12, TACTULA_CAP_VECTOR=1u<<13
+ TACTULA_CAP_THEME=1u<<10, TACTULA_CAP_WIDGET_OPTIONS=1u<<11, TACTULA_CAP_TIME=1u<<12, TACTULA_CAP_VECTOR=1u<<13, TACTULA_CAP_CALENDAR=1u<<20
 };
 // SETTING_ENTITY (START): entity=HA domain, title=picker label, width=1..16
 // selected entities. The host discovers and subscribes to saved selections.
@@ -59,6 +59,32 @@ enum {
 // HA_ATTRIBUTE_READ_CHUNK: same request plus progress=byte offset; returns
 // progress=total UTF-8 bytes and value=next complete UTF-8 chunk, height=row count.
 // Global cache limited to 32 projections, allocated in PSRAM only on request.
+// HA_MUSIC_REQUEST (ACTION): entity=selected Music Assistant player,
+// widget=playlist|album|artist|track|radio|queue|search|search_artist|
+// search_album|search_track|search_playlist|search_radio, value=optional library search,
+// width=offset, has_progress=1 favourites only, progress=1 recently played.
+// Returns 0 accepted, -1 unavailable/invalid, -2 busy, -3 low memory,
+// -4 context refused, -5 player refused, -6 disconnected. One host-owned page.
+// HA_MUSIC_ROW (RENDER): entity=same player, selection_index=0..11.
+// 0 pending, 1 row, -2 end, -1 failed. value=exact URI (empty if too long),
+// secondary=name, secondary_title=artist, height=number of rows, width=offset.
+// Queue is read-only. Network work is host-owned and off the UI task.
+// HA_MUSIC_PLAYER (library RENDER/ACTION): empty entity enumerates configured
+// players (selection_index 0..15, widget selection first); nonempty entity
+// validates that target against the same set. 0=allowed, -1=end/not allowed.
+// Returns entity=id, title=friendly name, value=cached state or unavailable.
+// Selection is library-local; no saved configuration or other widget changes.
+// Explicit detail surfaces allow only the inherited player.
+// HA_MUSIC_BROWSE (library RENDER): probe with configured entity, 0=supported.
+// ACTION: widget=browse_album|browse_artist, value=exact library URI,
+// width=offset, has_progress=progress=0. Same statuses/rows as HA_MUSIC_REQUEST.
+// HA_MUSIC_ROW additionally returns a positive page token in progress.
+// HA_MUSIC_THUMBNAIL (library RENDER): entity=player, value=exact row URI,
+// selection_index=row index, width=row offset, progress=page token.
+// Probe with selection_index=UINT32_MAX. Otherwise attaches a 40x40 RGB565
+// thumbnail to the image at root child 3 / row child index / child 4.
+// 1=attached, 0=pending/not visible, -1=unavailable. Never accepts a URL.
+// One worker, one bounded page cache, no module pointers in workers.
 // HA_STATE (RENDER/ACTION): entity=selected entity ID. Cached state only.
 // Returns 0=ready, 1=waiting for initial data, -1=unavailable/invalid.
 // Returns value=state, title=friendly name, unit=unit, width=state revision.
@@ -94,6 +120,17 @@ enum {
 // Point: title=ISO datetime, icon=condition, value=temperature, secondary=low,
 // secondary_title=rain probability, unit=temperature unit. Numbers rounded to whole units.
 // Host queues asynchronous, bounded, rate-limited requests on the existing HA socket.
+enum { TACTULA_X_HA_CALENDAR_EVENTS=64 };
+// HA_CALENDAR_EVENTS (RENDER, selected calendar entity only):
+// width=start YYYYMMDD, height=exclusive end YYYYMMDD (device local dates,
+// max 42 days), selection_index=0..47. The host queues a bounded asynchronous
+// authenticated read and caches its result. Returns 1=row, 0=loading,
+// -1=unavailable/invalid, -2=end (including a successfully empty range).
+// On 1/-2: width=row count, height=flags (bit 0 stale, bit 1 incomplete).
+// On 1: title=start, secondary_title=exclusive end (local ISO timestamp, or
+// YYYY-MM-DD for all-day events); value=summary; secondary=location.
+// No token, raw JSON, description, or network pointer crosses the ABI.
+enum { TACTULA_CALENDAR_STALE=1u, TACTULA_CALENDAR_INCOMPLETE=2u, TACTULA_CALENDAR_MAX_EVENTS=48u };
 // WEATHER_ARTWORK (RENDER): selection_index=direct icon label child, icon=HA condition,
 // width=16..64 pixels, has_progress=1 to animate or 0 to hide; height=RGB+1,
 // zero preserves legacy white. Host reuses existing
@@ -111,6 +148,15 @@ enum {
 // slot is required. One provider per entity domain; no guessed sensor mapping.
 // DETAIL_CONTEXT (RENDER/ACTION): returns 0 for a detail surface, -1 otherwise.
 // Detail renderers reserve the top right 44px (64px large) for the host close button.
+// DETAIL_OPEN (RENDER/ACTION): widget=own registered persistent renderer key.
+// On RENDER, probes availability (0 if eligible); does not open anything.
+// On ACTION, requests the host detail modal after the ELF call returns.
+// No DETAIL_REGISTER/domain provider registration is needed. The source must
+// be an entity-backed non-detail widget and the host inherits its selection;
+// exchange.entity/selection/options are NOT used to choose the target.
+// The source tile's PIN/visibility and modal lifecycle remain host-controlled.
+// Only one request per action is accepted; no nested detail modals.
+// Older hosts return -1. The API struct and ABI version are unchanged.
 // HA_SERVICE_DEFERRED (ACTION): same fields as HA_SERVICE, width=delay ms
 // (1..1000). Coalesce unsent calls for the same domain/service/entity; host
 // retains the accepted action across popup close. No replay on disconnect.

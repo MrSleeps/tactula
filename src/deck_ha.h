@@ -129,10 +129,20 @@ bool haRegistryLookup(const String& tmpl, uint32_t tag, HaRegDone done);
 
 // Renders a template through /api/template. Blocking, loop task only.
 bool haMediaArtwork(const String& url, uint8_t*& bytes, size_t& length);
+// Library thumbnails have a smaller compressed-response budget.
+bool haMusicThumbnail(const String& url, uint8_t*& bytes, size_t& length);
 bool haCameraSnapshot(const String& entity, uint8_t*& bytes, size_t& length);
 bool haRenderTemplate(const String& tmpl, String& out, String& err);
 // Copy of one entity. False when the id is not in the subscribed set.
 bool haGetEntity(const String& id, HaEntity& out);
+constexpr unsigned HA_MUSIC_ROWS=12;
+struct HaMusicRow { char uri[129], name[129], artist[49], image[257]; };
+struct HaMusicPage { unsigned count=0,offset=0; uint32_t credentials=0,linkStamp=0; HaMusicRow rows[HA_MUSIC_ROWS]{}; };
+// Worker-only bounded HA REST or single-item browse request; never shares the live WebSocket.
+bool haMusicPage(const String& entity,const String& kind,const String& search,
+                 unsigned offset,bool favorites,bool recent,HaMusicPage& page);
+// Reject a completed page after credentials or the HA connection have changed.
+bool haMusicPageCurrent(const HaMusicPage& page);
 // A bounded wait for the initial HA state, not an unavailable entity.
 bool haNativeStatePending(const String& id);
 // Exact comma-separated state matches, without copying entity attributes.
@@ -154,6 +164,19 @@ int haReadAttribute(const HaAttributeRequest&,unsigned index,char* out,size_t ca
 struct HaNewsPoint { char title[129], summary[129], published[49]; };
 // Cached feed entries, scoped to a subscribed sensor. 1=entry, -1=unavailable, -2=end.
 int haNewsEntry(const String& entity,unsigned index,HaNewsPoint& out,unsigned& count);
+// Calendar REST queries run on a host-owned background worker.
+constexpr unsigned HA_CALENDAR_ROWS=48;
+struct HaCalendarEvent {
+  char start[20], end[20], summary[129], location[129];
+};
+struct HaCalendarData {
+  unsigned count;
+  bool incomplete;
+  HaCalendarEvent rows[HA_CALENDAR_ROWS];
+};
+uint32_t haCalendarGeneration();
+bool haCalendarRangeValid(uint32_t from,uint32_t to);
+bool haCalendarFetch(const String& entity,uint32_t from,uint32_t to,HaCalendarData& out);
 struct HaForecastPoint {
   char datetime[40], condition[32], temperature[20], low[20], rain[12];
 };

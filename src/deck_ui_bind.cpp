@@ -757,8 +757,12 @@ void haSync() {
   // Frame updates run only for tiles on the active page, on the UI loop.
   // Bound the sweep to 20 Hz and let each module select a slower interval.
   for(auto& r:s_tiles)if(r.def->type==TILE_TEXT&&r.def->sub=="__module_widget"&&deck::nativeActionPending(r.obj)) {
-    bool allowed=!r.off&&r.page==sh.active&&!dashboardIsLocked()&&tilePinAccess(r);
-    if(deck::nativeDispatchAction(r.obj,allowed))markPageStale(r.page);
+    bool allowed=!modalShown()&&!r.off&&r.page==sh.active&&!dashboardIsLocked()&&tilePinAccess(r);
+    String detailWidget;
+    if(deck::nativeDispatchAction(r.obj,allowed,&detailWidget)){
+      markPageStale(r.page);
+      if(detailWidget.length())openNativeWidgetDetail(int(&r-s_tiles.data()),detailWidget);
+    }
   }
   nativeDetailTick();
   static uint32_t moduleFrameAt=0;

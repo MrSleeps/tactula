@@ -1954,11 +1954,12 @@ static void styleDetailSurface(lv_obj_t* c,bool sheet,bool compact,bool fullScre
   }
 }
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
-static bool openNativeDetail(int tileIdx) {
+static bool openNativeDetail(int tileIdx,const String& widget=String()) {
+  const bool explicitWidget=widget.length()!=0;
   const auto& d=*s_tiles[tileIdx].def;
   const bool mediaSwitch=d.sub=="__module_widget"&&d.text=="module:media-player:player";
   const String entity=mediaSwitch?deck::nativeMediaPlayerSelection(d.moduleSelection):(d.sub=="__module_widget"?d.moduleSelection:d.entity);
-  if(d.http.enabled||!deck::nativeDetailAvailable(entity))return false;
+  if(d.http.enabled||(!explicitWidget&&!deck::nativeDetailAvailable(entity)))return false;
   const int w=logicalW(),h=logicalH();
   const bool sheet=themeUsesModernLayout(s_theme);
   const bool large=std::min(w,h)>=800;
@@ -1994,7 +1995,10 @@ static bool openNativeDetail(int tileIdx) {
   const int bw=cw-2*pad,bh=ch-2*pad;
   lv_obj_set_pos(body,pad,pad);lv_obj_set_size(body,bw,bh);
   lv_obj_move_foreground(close);
-  if(!deck::nativeRenderDetail(entity,body,bw,bh,mediaSwitch)){closeModal();return false;}
+  const bool rendered=explicitWidget?
+    deck::nativeRenderWidgetDetail(s_tiles[tileIdx].obj,widget,body,bw,bh):
+    deck::nativeRenderDetail(entity,body,bw,bh,mediaSwitch);
+  if(!rendered){closeModal();return false;}
   s_nativeDetailBody=body;s_modalTile=tileIdx;setModalOpen(true);
   if(sheet){
     lv_anim_t anim;lv_anim_init(&anim);lv_anim_set_var(&anim,c);
@@ -2004,11 +2008,19 @@ static bool openNativeDetail(int tileIdx) {
   }else fxCardOpen(c,tileIdx);
   return true;
 }
+bool openNativeWidgetDetail(int tileIdx,const String& widget){
+  if(!widget.length()||modalShown()||s_ed.root||s_qp.open||frameActive()||
+     getScreenState()!=SCREEN_DECK||tileIdx<0||size_t(tileIdx)>=s_tiles.size())return false;
+  const auto& r=s_tiles[tileIdx];
+  if(r.off||r.page!=sh.active||!lv_obj_is_visible(r.obj)||dashboardIsLocked()||!tilePinAccess(r,false))return false;
+  cleanPage();
+  return openNativeDetail(tileIdx,widget);
+}
 void nativeDetailTick(){
   if(!s_nativeDetailBody)return;
   if(!modalTileOk()||s_tiles[s_modalTile].off||s_tiles[s_modalTile].page!=sh.active||
      dashboardIsLocked()||!tilePinAccess(s_tiles[s_modalTile],false)||
-     !deck::nativeDetailAlive(s_nativeDetailBody)){
+     !deck::nativeDetailAlive(s_nativeDetailBody,s_tiles[s_modalTile].obj)){
     closeModal();return;
   }
   const bool action=deck::nativeActionPending(s_nativeDetailBody);

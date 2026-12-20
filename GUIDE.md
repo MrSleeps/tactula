@@ -1,4 +1,6 @@
-# tactula guide
+# Tactula user guide
+
+> **V3:** Start with the [v3 setup and upgrade guide](docs/V3_GUIDE.md), [extensions](docs/EXTENSIONS.md) and [firmware variants](FIRMWARE_VARIANTS.md). This detailed reference includes older menu names and screenshots; specialist widgets (including Bambu, climate, media and forecasts) now require compatible extensions. For the exact v2 edition instructions, use the [v2 reference](https://github.com/MrSleeps/tactula/blob/v2.0.0/GUIDE.md).
 
 > **Upstream credit:** tactula is based on [TouchDeck](https://github.com/Keralots/TouchDeck), created by [Rafał Stolarek (Keralots)](https://github.com/Keralots). Original software, documentation and underlying display work belong to the upstream project; see [LICENSE](LICENSE) for the retained MIT copyright notice.
 
@@ -39,11 +41,9 @@ In **Pages & tiles**, open the tile's **More options (⋯)** and tick **Hide nam
 On a tile using a custom **PNG image**, hiding the name removes the reserved caption area and centres and enlarges the image to fit the tile's inner rectangle while retaining its aspect ratio (upscaling small files at most 2×). When using an **MDI/brand icon** instead, the icon is centred and made larger too. The tile still performs its original tap/long-press action. Nav tiles already use an icon-only layout. Sensor and other specialised tiles retain their existing layout and name handling.
 
 
-On a **new installation** with no saved `/deck.json`, tactula starts with one **Home** page containing a large standalone clock. The firmware no longer ships the original personalised bedroom, TV or fish-tank sample layout. This also applies to a fresh `with_bambu` build; Bambu connection settings are under **Configuration → Bambu printer** in the portal, visible only in `with_bambu` builds. Existing valid `/deck.json` layouts are loaded without being replaced. An ordinary firmware update **will not reset** your existing layout.
+On a new installation, complete onboarding or create your own dashboard. Existing valid `/deck.json` layouts are retained across normal OTA updates.
 
-When discovering a printer through Home Assistant, switch it on and confirm it is available in Home Assistant first.
-
-With `with_bambu`, enabling and saving a valid printer under **Configuration → Bambu printer** installs the original-inspired **P1S Printer** and **P1S AMS** page templates into the same internal `/deck.json` as your other pages (once, not on every reboot). The **P1S Printer** starter now follows Keralots' original three-row layout: a full-width job/progress header, four temperature cards (left/right nozzle, bed, chamber), then a two-column filament card, layer and light controls. On the single-nozzle P1S, the unavailable second nozzle is labelled accordingly; dual-nozzle hardware shows both. The additional AMS page remains stacked below. They appear in **Pages & tiles** and can be renamed, reordered, deleted, dragged/resized and mixed with other tiles; the Bambu widgets have a selector for print status, temperatures, filament, layer, chamber light, AMS status and slot colours. Saving edits persists them like any other page. Switching the printer off hides those saved pages on the touchscreen without deleting their layouts; switching it back on restores them. A deleted default page will **not** be recreated automatically, and printer credentials remain separately in NVS (never in `deck.json`).
+In v3, use **Extensions** to install and start Bambu, Climate, Media Player, Weather Plus and other compatible modules. Add their widgets from the editor's Widget library and configure them in Properties. The extension's own settings page handles connection details. See [extension setup](docs/EXTENSIONS.md).
 
 ### Internal flash storage
 
@@ -78,7 +78,7 @@ On a new device with no saved dashboard, Overview displays **Welcome to Tactula*
 
 - **Overview:** live picture of the screen, Home Assistant link and device diagnostics.
 - **Home Assistant:** connection address and token, connection status, plus optional MQTT discovery and broker settings.
-- **Pages & tiles:** pages (Duplicate copies one as a plain page), tiles, entity and icon pickers (None leaves a tile without an icon; a name of just a space leaves it without a name, `"label": ""`), columns, and a grid editor: drag tiles to move them (dropped onto another tile, that tile jumps to the dragged one's old place if it fits there), resize from the corner (half-cell steps), separately for landscape and portrait.
+- **Pages & tiles:** select a page thumbnail, search the Widget library, select a widget to edit Properties, and use **Save to device**. Pages (Duplicate copies one as a plain page), tiles, entity and icon pickers (None leaves a tile without an icon; a name of just a space leaves it without a name, `"label": ""`), columns, and a grid editor: drag tiles to move them (dropped onto another tile, that tile jumps to the dragged one's old place if it fits there), resize from the corner (half-cell steps), separately for landscape and portrait.
 - **Display:** rotation, the Tactula palette (Ocean, Ember, Amethyst, Forest or Graphite), optional Glass mode and animations. In **Glass look**, **Wallpaper black overlay** (0–80%, 25% default on new installations) darkens both the sharp wallpaper and blurred glass beneath the tiles, leaving text/icons untouched. Its existing saved dimming setting is preserved during upgrades, so adjust the slider to taste. The overlay is pre-applied only when a wallpaper loads or its setting changes—no per-frame overlay or extra framebuffer.
 - **Icons:** install, update or remove the MDI and Brand Icons packs, and manage custom PNG icons on microSD. See [Tiles & Cards](docs/TILES_AND_CARDS.md).
 - **Wallpapers:** use your own uploads, daily Windows Spotlight downloads, both together, or a Tactula feed. See [Wallpapers and microSD](#wallpapers-and-microsd).
@@ -180,6 +180,7 @@ Under **Home Assistant → Optional MQTT integration**, enable **Connect to an M
 - **Touch (occupancy):** on for 60 seconds after the last touch.
 - **Message ([MQTT notify](https://www.home-assistant.io/integrations/notify.mqtt/)):** wake and show a wrapped toast for 6 seconds, up to 200 bytes; punctuation is cleaned for the fonts.
 - **LED (light):** control the day level; available only when the LED is enabled with a valid pin. Night and follow-display rules still apply.
+- **Volume (number):** local speaker volume, 0–100%. Discovered on Waveshare 7B and on S3 when its optional speaker is enabled in Sounds. Not advertised on the Guition 10.1-inch P4 without supported local audio. Changes persist and use the same volume setting as the Sounds page. Voice Assist uses the current setting during local playback; normal local sounds use it for subsequent playback. External media players and explicit per-playback volume overrides are unaffected. Topic: `tactula/<id>/volume/set`; current value is retained at `tactula/<id>/volume/state`.
 - **RSSI (sensor):** WiFi signal strength in dBm, every 60 seconds.
 - **IP (sensor):** the current IP address, updated on change.
 - **Restart (button):** restart the deck after about half a second.
@@ -302,57 +303,19 @@ Turn it on under **Hardware > Vibration motor**, pick the GPIO, set the strength
 
 ## Installing Tactula firmware
 
-**Download Tactula firmware from [MrSleeps/tactula Releases](https://github.com/MrSleeps/tactula/releases)** (or see the [firmware website](https://firmware.mrsleeps.uk/tactula/)). Do not use the original [TouchDeck releases](https://github.com/Keralots/TouchDeck/releases): those are for the upstream project, not this fork.
-
-Choose the file that matches your device and whether you want Bambu printer support:
-
-| Edition | Full installation via USB | Update an existing Tactula device |
-| --- | --- | --- |
-| S3 JC3248W535 Standard | `tactula-v<version>-s3-jc3248w535-standard-full.bin` | `tactula-v<version>-s3-jc3248w535-standard-ota.bin` |
-| S3 JC3248W535 Bambu | `tactula-v<version>-s3-jc3248w535-bambu-full.bin` | `tactula-v<version>-s3-jc3248w535-bambu-ota.bin` |
-| P4 JC8012P4A1C Bambu | `tactula-v<version>-p4-jc8012p4a1c-bambu-full.bin` | `tactula-v<version>-p4-jc8012p4a1c-bambu-ota.bin` |
-
-Replace `<version>` with the published version. Earlier releases use their original filenames.
-
-- **First installation or erased flash:** flash the matching `*-full.bin` at address `0x0` over USB using esptool or the [ESP Web Flasher](https://espressif.github.io/esptool-js/) in a supported desktop browser. Example for the S3 Standard edition:
-
-  ```sh
-  esptool.py --chip esp32s3 --port COM3 --baud 460800 write_flash 0x0 tactula-v2.0.0-s3-jc3248w535-standard-full.bin
-  ```
-
-  Change `COM3` to your device's serial port (for example, `/dev/ttyACM0` on Linux). The *full* image can overwrite existing settings and flash data; back up your configuration before reinstalling.
-- **Existing compatible Tactula installation:** use **Maintenance → Firmware update** with the matching `*-ota.bin` (or the firmware's automatic update feature described below). **Never upload a full image into the OTA upload page.**
-- If the serial connection repeatedly disappears, try holding **BOOT** while plugging in USB, or hold **BOOT**, press **RESET**, and then release both.
-
-Releases also include `MANIFEST.json` and `SHA256SUMS.txt`, which record the packaged assets and integrity checksums. The release binaries are published separately from Git commits; downloading the repository source ZIP is not the same as downloading a flashable firmware image.
+See [firmware variants and board-specific installation](FIRMWARE_VARIANTS.md) and the [v3 setup and upgrade guide](docs/V3_GUIDE.md#2-install-or-upgrade). Back up configuration and SD contents; do not format storage for a missing extension. The dedicated migration screen appears only when needed and verifies the migrated SD layout before continuing. [Storage migration details](docs/SD_STORAGE_MIGRATION.md).
 
 ## Building from source
 
-Source code and official firmware releases are available from **[MrSleeps/tactula](https://github.com/MrSleeps/tactula)**, a fork of [Keralots/TouchDeck](https://github.com/Keralots/TouchDeck).
-
-For local builds, install [PlatformIO](https://platformio.org/) and run the environment for your hardware and edition:
-
-```sh
-pio run -e without_bambu
-pio run -e with_bambu
-pio run -e jc8012p4a1c_bambu
-```
-
-The resulting app-only OTA image is `.pio/build/<environment>/firmware.bin`. To produce a complete installation image, use the firmware packaging scripts described in the repository rather than assuming `firmware.bin` is flashable at `0x0`. The versioned release packaging process also produces full and OTA images for each edition with checksums.
-
-The product/splash-screen name is **Tactula**. New devices default to `tactula-XXXXXX.local` hostnames and `tactula-XXXXXX` setup hotspots, derived from the last three bytes of their stable factory MAC identity. Bare product names and four- or six-digit hexadecimal generated names are reserved for this automatic naming; old generated names are migrated, including on backup restore. Descriptive custom hostnames are preserved. Legacy `touchdeck` and `bedroomdeck` settings, NVS storage namespaces, microSD paths and MQTT identifiers are retained where required for compatibility with existing installations; these are **not** directions to install upstream TouchDeck firmware. The Wi-Fi hostname can be changed under **Network**.
+Use the appropriate supported board environment described in [firmware variants](FIRMWARE_VARIANTS.md). Full USB and OTA application images have distinct purposes; preserve Guition P4 factory touch firmware.
 
 ## Firmware builds and release process
 
-Tactula uses two PlatformIO editions, **Standard** (`without_bambu`) and **With Bambu** (`with_bambu`). Published [Tactula Releases](https://github.com/MrSleeps/tactula/releases) provide a full-install image and an OTA image for each edition, along with `MANIFEST.json` and `SHA256SUMS.txt`.
-
-Release firmware is tested, then published as versioned GitHub Release assets. The [firmware download service](https://firmware.mrsleeps.uk/tactula/) verifies published binaries by their sizes and SHA-256 digests and exposes them through the HTTPS OTA manifest. Installation still requires confirmation on the physical touchscreen.
-
-Developers may build either firmware edition locally using PlatformIO, as described above.
+V3 publishes one board-specific firmware with full/OTA images, MANIFEST.json and SHA256SUMS.txt. Use compatible [extensions](docs/EXTENSIONS.md) rather than separate editions; historical compatibility aliases remain in the verified OTA mirror. Download from [GitHub Releases](https://github.com/MrSleeps/tactula/releases).
 
 ## Automatic firmware updates
 
-Tactula 2.0 exposes a native Home Assistant update entity through MQTT discovery. Remote installation from Home Assistant requires explicitly enabling the independent installation permission under Maintenance; it is disabled by default. The firmware PIN applies to touchscreen confirmation, not authorised Home Assistant installations. See the [security guide](docs/SECURITY.md).
+Tactula exposes a native Home Assistant update entity through MQTT discovery. Remote installation from Home Assistant requires explicitly enabling the independent installation permission under Maintenance; it is disabled by default. The firmware PIN applies to touchscreen confirmation, not authorised Home Assistant installations. See the [security guide](docs/SECURITY.md).
 
 Tactula supports **automatic update checks and optional automatic downloads**, with **physical touchscreen approval by default for staged updates**.
 
@@ -360,22 +323,22 @@ In the device's web portal, open **Maintenance → Automatic firmware update che
 
 - **Allow beta releases:** disabled by default. Enable this under Maintenance to opt into prerelease testing. The device then checks the separate `https://firmware.mrsleeps.uk/tactula/releases/beta.json` manifest, which provides the latest eligible beta **or newer stable version**. Leaving this off checks stable releases only; switching channels invalidates any pending update offered under the old channel.
 - **Check for updates:** enabled by default. The first check runs about **45 seconds after boot**, then **every six hours** after a successful check. Failed checks retry after **30 minutes**. **Check now** requests an immediate check when the updater is idle.
-- **Automatically download verified firmware:** disabled by default. When enabled, discovering a newer version downloads it promptly into the *inactive OTA flash partition*. It verifies the expected board/edition, image byte count, SHA-256 checksum and ESP application image before marking it ready.
+- **Automatically download verified firmware:** disabled by default. When enabled, discovering a newer version downloads it promptly into the *inactive OTA flash partition*. It verifies the expected board, image byte count, SHA-256 checksum and ESP application image before marking it ready.
 - **Show an update icon:** controls the normal top-bar update notification. A successfully staged **automatic** download is quiet and shows an icon (when the top bar is enabled), **not a popup**. Tap the icon to open the confirmation.
 - **Download OTA** (manual): downloads and verifies the selected update and **automatically displays** the installation confirmation on the touchscreen once staging finishes, whether or not the optional update icon is enabled. Choosing **Not now** closes it without repeated interruptions.
 - **Install and restart** for staged touchscreen updates must be confirmed on the physical touchscreen by default. Home Assistant installation is a separate opt-in permission, disabled by default. When a verified image is staged, Maintenance replaces **Download verified OTA** with **Install firmware**. Clicking that button requests the existing touchscreen confirmation; it does not install remotely or reboot without a touch. The **Firmware downloads** button opens the public firmware website in a new browser tab. Neither checking nor downloading installs firmware, changes the boot partition, or reboots on its own. No web-based remote install endpoint is provided.
 
 ### Where updates come from
 
-By default the device reads the small stable-only HTTPS manifest at `https://firmware.mrsleeps.uk/tactula/releases/current.json`; devices opted into prereleases use `https://firmware.mrsleeps.uk/tactula/releases/beta.json` instead. Neither queries the large GitHub Releases API. The website's release mirror obtains published assets from [MrSleeps/tactula GitHub Releases](https://github.com/MrSleeps/tactula/releases), verifies their sizes and SHA-256 digests, then atomically exposes the versioned firmware and manifest. Firmware also verifies HTTPS, the exact model and edition, the canonical OTA path, expected size, and the image hash. A temporary check error does not erase a previously verified update.
+By default the device reads the small stable-only HTTPS manifest at `https://firmware.mrsleeps.uk/tactula/releases/current.json`; devices opted into prereleases use `https://firmware.mrsleeps.uk/tactula/releases/beta.json` instead. Neither queries the large GitHub Releases API. The website's release mirror obtains published assets from [MrSleeps/tactula GitHub Releases](https://github.com/MrSleeps/tactula/releases), verifies their sizes and SHA-256 digests, then atomically exposes the versioned firmware and manifest. Firmware also verifies HTTPS, the exact model and compatible image, the canonical OTA path, expected size, and the image hash. A temporary check error does not erase a previously verified update.
 
 The download is **not a separate file on the SD card**. It occupies the ESP32's inactive OTA partition. If a newer version is discovered while an earlier one is waiting for installation, the old image is marked unavailable and the newer verified image **overwrites that same partition** when downloaded (if automatic downloading is enabled). No history of older images accumulates. The installed/running partition is not overwritten by this process.
 
 ### Manual OTA and troubleshooting
 
-Use **Maintenance → Firmware update** and upload the matching `firmware.bin` (or the release's `*-ota.bin`) for your edition. **Never upload `firmware.factory.bin` or `*-full.bin` into the OTA page**; those are for initial/full USB flashing. Manual OTA is also how to recover from an update-checker bug without publishing a broken release.
+Use **Maintenance → Firmware update** and upload the matching `firmware.bin` (or the release's `*-ota.bin`) for your board. **Never upload `firmware.factory.bin` or `*-full.bin` into the OTA page**; those are for initial/full USB flashing. Manual OTA is also how to recover from an update-checker bug without publishing a broken release.
 
-If the device cannot see a published update, confirm that `current.json` and the corresponding `/tactula/releases/vX.Y.Z/*-ota.bin` return HTTP 200 on the firmware website, that the **new** version is higher than the firmware currently installed, and that the firmware edition matches. If download links fail despite being present on disk, check the nginx file permissions and rerun the website mirror. Certificate validation remains mandatory; do not use insecure HTTPS workarounds. Background automatic downloads never install themselves.
+If the device cannot see a published update, confirm that `current.json` and the corresponding `/tactula/releases/vX.Y.Z/*-ota.bin` return HTTP 200 on the firmware website, that the **new** version is higher than the firmware currently installed, and that the board matches. If download links fail despite being present on disk, check the nginx file permissions and rerun the website mirror. Certificate validation remains mandatory; do not use insecure HTTPS workarounds. Background automatic downloads never install themselves.
 
 
 ### Overview connection statuses
@@ -384,7 +347,7 @@ The **Overview → All connections** card displays separate live status rows for
 
 - **Home Assistant** — the direct Home Assistant connection (including connecting, authenticating, disconnected and token-rejected states).
 - **MQTT broker** — connection status from the MQTT worker, including Disabled, Connecting, Connected and errors, with broker information or the current error where available. MQTT is optional even if the direct Home Assistant connection is active.
-- **Bambu LAN** — shown only on a Bambu-capable firmware build when its configured printer is enabled in **LAN** source mode. Shows the configured printer name, live connection state and errors. The row is hidden in Home Assistant-backed printer mode and on Standard firmware.
+- **Bambu LAN** — shown only with a compatible running Bambu extension when its configured printer is enabled in **LAN** source mode. Shows the configured printer name, live connection state and errors. The row depends on a compatible running Bambu extension and its settings.
 
 The Home Assistant and MQTT readings use the existing device-status endpoint. Bambu status is refreshed separately every 15 seconds **only while Overview is open**, to avoid repeatedly fetching the larger printer status payload during normal background polling. An unavailable API response is not treated as proof that the printer itself disconnected.
 

@@ -296,9 +296,6 @@ void displayTick() {
 }
 
 static void showMigration(const bootmigration::Event& event) {
-#if !defined(BOARD_IS_JC8012P4A1C)
-  if (getScreenState() != SCREEN_MIGRATION) pinMode(BACKLIGHT_PIN, OUTPUT);
-#endif
   deckShowMigrationProgress(event);
   // Allow a result/error to be seen before the normal splash resumes.
   if (event.state == bootmigration::State::Complete) delay(500);
@@ -327,16 +324,24 @@ void initDisplay() {
   while (!p4Board::hasPresentedFrame() && millis() - started < 250) delay(1);
   updateBacklightControl();
   deck::wallStorageBegin();
+#else
+  // Configure the S3 backlight GPIO before migration can attach PWM. Calling
+  // pinMode again after analogWrite would detach the LEDC peripheral.
+  pinMode(BACKLIGHT_PIN, OUTPUT);
 #endif
   bootmigration::runBeforeDashboard(showMigration);
   if (getScreenState() == SCREEN_MIGRATION) {
     setScreenState(SCREEN_SPLASH);
     deck::sysScreenSync(SCREEN_SPLASH);
+#if !defined(BOARD_IS_JC8012P4A1C)
+    // The migration override used the normal brightness, which may equal
+    // the saved target. Force a hardware write when restoring normal policy.
+    g_target = -1;
+#endif
   }
   deckLoadDashboard();
   displayTick();
 #if !defined(BOARD_IS_JC8012P4A1C)
-  pinMode(BACKLIGHT_PIN, OUTPUT);
   refreshBacklightControl();
   updateBacklightControl();
 #endif

@@ -1,7 +1,7 @@
 # Tactula firmware downloads
 
-Official firmware is available from [Tactula GitHub Releases](https://github.com/MrSleeps/tactula/releases).
+Official firmware is available from [GitHub Releases](https://github.com/MrSleeps/tactula/releases) and the [firmware installer](https://firmware.mrsleeps.uk/tactula/).
 
-Choose the image for your [hardware and edition](../../FIRMWARE_VARIANTS.md). The filename starts with the version and then identifies the ESP32 family, board and edition. Use the matching `-full.bin` for USB installation at `0x0` or the matching `-ota.bin` in the Tactula web updater.
+Choose your exact [supported hardware](../../FIRMWARE_VARIANTS.md). V3 publishes one firmware per board, a matching full USB and OTA application image, MANIFEST.json and SHA256SUMS.txt. Use only the OTA image for a web update. Guition P4 factory touch data must be preserved; follow its installation warning.
 
-Every published release includes `SHA256SUMS.txt` and `MANIFEST.json` alongside the firmware. Follow [the installation guide](../../GUIDE.md#installing-tactula-firmware) for details. Legacy `TouchDeck-*.bin` filenames are not Tactula installation images.
+See the [v3 upgrade guide](../V3_GUIDE.md) and [SD storage migration](../SD_STORAGE_MIGRATION.md). Older TouchDeck firmware is not a Tactula installation image.

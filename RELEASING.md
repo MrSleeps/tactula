@@ -1,9 +1,11 @@
 # Tactula firmware releases
 
-Download official firmware from [MrSleeps/tactula Releases](https://github.com/MrSleeps/tactula/releases).
+Download official firmware from [GitHub Releases](https://github.com/MrSleeps/tactula/releases) or the [firmware installer](https://firmware.mrsleeps.uk/tactula/).
 
-Each JC3248W535 release provides a Standard (`without_bambu`) and With Bambu (`with_bambu`) edition. Each edition has a `*-full.bin` image for initial USB flashing and a `*-ota.bin` image for updating an existing compatible Tactula device. Releases also provide `MANIFEST.json` and `SHA256SUMS.txt`.
+V3 provides a single firmware for each supported board, full and OTA images, a MANIFEST.json and SHA256SUMS.txt. Older releases used Standard/Bambu edition suffixes; verified mirror compatibility aliases allow existing devices to update.
 
-See the [installation guide](GUIDE.md#installing-tactula-firmware) and [automatic OTA updates](GUIDE.md#automatic-firmware-updates). Updates use the HTTPS manifest at `https://firmware.mrsleeps.uk/tactula/releases/current.json`; installation requires confirmation on the touchscreen.
+Choose your exact [hardware and installation method](FIRMWARE_VARIANTS.md). Back up configuration and SD data before updating. Never upload a full USB image to the OTA page. See [v3 setup and upgrade](docs/V3_GUIDE.md) for storage migration and extension changes.
 
-Tactula remains a credited fork of [TouchDeck by Rafał Stolarek (Keralots)](https://github.com/Keralots/TouchDeck). See [LICENSE](LICENSE).
+Stable manifests are published only after binary verification; opt-in beta feeds can follow newer stable releases. Installation requires confirmation on the touchscreen.
+
+Tactula remains a credited fork of [TouchDeck by Rafał Stolarek (Keralots)](https://github.com/Keralots/TouchDeck); see [LICENSE](LICENSE).

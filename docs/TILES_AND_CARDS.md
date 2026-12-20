@@ -5,8 +5,7 @@ show information, perform an action, or both. Some tiles open a **detail card**
 (a larger popup) when tapped or held; a detail card is **not** another tile type.
 You create and arrange tiles in **Deck → Pages & tiles** in the device web portal.
 
-This guide covers Tactula 2.0. For page stacking, layout details and
-device setup, see [the full guide](../GUIDE.md).
+This guide describes the core tile concepts, including some older portal labels. In v3, use the searchable widget library and Properties panel in the Dashboard editor. Specialist tiles require a compatible running [extension](EXTENSIONS.md). See [the v3 guide](V3_GUIDE.md) for dashboard setup.
 
 ## Which tile should I use?
 
@@ -27,7 +26,7 @@ device setup, see [the full guide](../GUIDE.md).
 | Collect related tiles in one container | **Group** | Lights, heating and climate information together |
 | Display a reading from a local HTTP API | **HTTP sensor** | A custom device's JSON status |
 | Control a local HTTP endpoint | **HTTP button** | POST to a Node-RED webhook |
-| Show printer information (With Bambu edition) | **Bambu widget** | Job progress, temperatures, AMS slots |
+| Show printer information (Bambu extension) | **Bambu widget** | Job progress, temperatures, AMS slots |
 
 ## Getting started
 
@@ -106,7 +105,7 @@ a condition-aware icon and temperature. Its detail card can show available
 humidity, wind, pressure, visibility, UV and other observations. Day/night
 icons follow `sun.sun` when available. This is not a multi-day forecast tile;
 unavailable attributes are omitted. See the
-[Met Office example](../README.md#combined-met-office-weather-for-the-touchscreen).
+[Met Office example](https://github.com/MrSleeps/tactula/blob/v2.0.0/README.md#combined-met-office-weather-for-the-touchscreen).
 
 ### Weather Clock
 
@@ -165,7 +164,7 @@ numbers, charts and up to four labelled rows with bars; use its value
 templates for formatted detail text. A Home Assistant connection is not
 required for this source. See [HTTP sensors](../GUIDE.md#http-sensors).
 
-### Bambu widget (With Bambu edition)
+### Bambu widget (Bambu extension)
 
 Available only in builds with printer support and a configured compatible
 printer. Widgets can show the print job/progress, nozzle/bed/chamber data,

@@ -31,6 +31,8 @@ choose **Meteocons Fill** or **Meteocons Flat**, then click the matching
 **Install / update** button. The browser downloads a bounded set of static SVGs
 from the Meteocons CDN, rasterises them into 64×64 transparent PNGs, and
 uploads them via Tactula's existing validated microSD icon API.
+Managed weather assets are stored in `/tactula/icons/weather/`, separate from custom tile artwork in `/tactula/icons/custom/`. On the first boot after upgrading, existing weather pack files are moved to the new directory without overwriting existing files. If a move fails, Tactula can still read the legacy location.
+
 A microSD card must be mounted, and the browser must be allowed to fetch
 the Meteocons CDN. If an image is missing, the tile falls back to MDI.
 

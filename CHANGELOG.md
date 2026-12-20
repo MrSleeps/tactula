@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.0.0
+
+- Board-specific unified firmware for Guition S3, Guition P4 and Waveshare 7B. Install optional native extensions from the signed catalogue; old edition-specific mirror paths remain compatible.
+- Redesigned Dashboard editor with page thumbnails, searchable widget library, device preview and Properties panel; consistent portal headers and saves, theme-aware feedback and indexed icon/extension lists.
+- Optional Calendar and Music Assistant alongside climate, generic media, Weather Plus, Bambu, Clock Studio, News and supported Voice Assist. Availability depends on the board and catalogue.
+- Portable settings overlay, storage identity migration from `/touchdeck` to `/tactula`, separate custom and weather artwork, and verified boot migration progress with recovery protection. Existing network credentials and dashboard settings are preserved; back up before updating.
+- S3 backlight restored correctly after migration. Native extension recovery remains conservative after an interrupted startup.
+- P4 display and memory improvements, MQTT memory/uptime diagnostics and persistent P4 crash registers with matching ELF fingerprints.
+
+See [v3 upgrade instructions](docs/V3_GUIDE.md) and [SD migration](docs/SD_STORAGE_MIGRATION.md). Some v2 widgets require installing a matching extension. Use only verified releases for the exact board.
+
 ## v2.0.0-beta.8
 
 - Native Home Assistant TTS on S3 and P4, with optional custom voice, language, caching, media player and test speech.

@@ -26,17 +26,6 @@
 .dk-group-item{display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--ink);text-align:center;overflow-wrap:anywhere}
 .dk-group-item.boxed{background:var(--card-2);border-radius:6px;padding:3px}
 .dk-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.dk-widget-toolbar{margin:16px 0 10px}
-.dk-widget-menu{position:relative;min-width:0}
-.dk-widget-menu summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}
-.dk-widget-menu summary::-webkit-details-marker{display:none}
-.dk-widget-chevron{width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin-top:-3px}
-.dk-widget-menu[open] .dk-widget-chevron{transform:rotate(225deg);margin-top:3px}
-.dk-widget-menu-items{position:absolute;top:calc(100% + 5px);left:0;z-index:30;min-width:190px;width:max-content;max-width:min(280px,calc(100vw - 48px));max-height:320px;overflow:auto;padding:5px;background:var(--card);border:1px solid var(--line);border-radius:var(--r-md);box-shadow:0 8px 24px #0003}
-.dk-widget-menu-items button{display:block;width:100%;border:0;background:transparent;color:var(--ink);text-align:left;font:inherit;font-size:13px;cursor:pointer;padding:9px 12px;border-radius:6px}
-.dk-widget-menu-items button:hover,.dk-widget-menu-items button:focus-visible{background:var(--card-2);color:var(--accent-d)}
-@media(max-width:560px){.dk-widget-menu-items{position:static;margin-top:5px;max-width:100%;min-width:0;width:100%}.dk-widget-menu[open]{flex-basis:100%}}
-
 .dk-status{display:flex;align-items:center;gap:8px;font:13px var(--mono);color:var(--mute);margin-top:12px}
 .dk-dot{width:9px;height:9px;border-radius:50%;background:var(--faint)}.dk-dot.ok{background:var(--ok)}.dk-dot.err{background:var(--err)}.dk-dot.busy{background:var(--warn)}
 .dk-tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}
@@ -99,59 +88,81 @@
 .dk-ibtn{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border:1px solid transparent;border-radius:var(--r-md);background:none;color:var(--ink);cursor:pointer;min-width:0}
 .dk-ibtn:hover{background:var(--card-2)}.dk-ibtn.on{border-color:var(--accent);background:var(--accent-soft)}
 .dk-ibtn i{font:28px dkmdi, dkcbi;font-style:normal;line-height:1}.dk-ibtn small{font:10px var(--mono);color:var(--dim);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Two-pane page editor on large desktops; all existing controls remain in the DOM. */
-@media(min-width:1500px){
-  .content-inner:has(> #deckSection.active){max-width:1500px;margin-inline:auto}
-  #dkPage .dk-split{display:grid;grid-template-columns:minmax(0, min(48%, 700px)) minmax(0, 1fr);column-gap:24px;align-items:start}
-  #dkPage .dk-left{position:sticky;top:calc(var(--topbar-h, 56px) + 12px);min-width:0}
-  #dkPage .dk-right{min-width:0}
-  #dkPage .dk-left .dk-grid{max-width:700px;margin-top:0}
-}
-@media(max-width:560px){.dk-tile{grid-template-columns:36px minmax(0,1fr)}.dk-tact{grid-column:1/-1}.dk-save{margin:18px -16px -18px;padding:12px 16px}}
-
-/* Visual editing workspace: selected widget inspector, not a full list of forms. */
-#deckSection .dk-workspace{padding:20px;overflow:visible}
-#dkPage .dk-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(310px, 34%);gap:24px;align-items:start}
-#dkPage .dk-left{min-width:0;position:sticky;top:calc(var(--topbar-h) + 18px)}
-#dkPage .dk-right{min-width:0;background:var(--card-2);border:1px solid var(--line);border-radius:14px;padding:18px}
-#dkPage .dk-right [hidden],#dkPage [data-tile-row][hidden]{display:none!important}
-#dkPage .dk-grid{max-width:100%;margin:12px auto;background:var(--inset);border:5px solid var(--line-2);border-radius:14px;padding:8px}
-#dkPage .dk-grid.pt{max-width:min(100%, 520px)}
-.content-inner:has(> #deckSection.active){max-width:1500px;margin-inline:auto}
-/* Preserve the device aspect ratio while fitting the preview to the viewport.
-   --dk-ratio is supplied by renderPage and covers both S3 and P4. */
-#dkPage .dk-left .dk-grid:not(.pt),#dkPage .dk-left .dk-grid.pt{width:min(100%, calc(var(--dk-canvas-height) * var(--dk-ratio)));max-width:100%;margin-inline:auto}
-#dkPage .dk-left{--dk-canvas-height:clamp(220px, calc(100dvh - 320px), 640px)}
-@media(max-width:1050px){#dkPage .dk-left{--dk-canvas-height:clamp(220px, 54dvh, 580px)}}
-.dk-canvas-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+/* Designer workspace. Keep the existing layout and drag engine independent
+   of the three-panel chrome; this is a browser-only editing surface. */
+.content-inner:has(> #deckSection.active){max-width:none}
+.content:has(#deckSection.active){padding-inline:clamp(12px,2vw,32px)}
+#deckSection .dk-workspace{padding:0;overflow:visible;border-radius:16px}
+#deckSection .dk-designer-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:9px 16px;border-bottom:1px solid var(--line)}
+#deckSection .dk-designer-head .check-row{margin:0;padding:0;border:0}
+#deckSection .dk-designer-head .check-text{font-size:12px}
+#deckSection .dk-save{position:static;margin:0;padding:0;border:0;border-radius:0;background:transparent;gap:10px}
+#deckSection .dk-tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:10px;padding:10px 16px;margin:0;border-bottom:1px solid var(--line);scrollbar-width:thin}
+.dk-page-thumb{flex:0 0 112px;min-width:0;display:grid;gap:5px;text-align:left;padding:7px;border:1px solid var(--line);background:var(--card-2);border-radius:10px;color:var(--ink);font:inherit;cursor:pointer}
+.dk-page-thumb:hover{border-color:var(--accent)}
+.dk-page-thumb.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);background:var(--accent-soft)}
+.dk-page-thumb:focus-visible,.dk-lib-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dk-mini{width:100%;height:48px;display:grid;gap:2px;padding:4px;border-radius:6px;background:var(--inset);overflow:hidden;border:1px solid var(--line)}
+.dk-mini-tile{min-width:0;min-height:0;background:var(--card);border-radius:2px;border:1px solid var(--line-2);overflow:hidden}
+.dk-mini-tile.module{background:color-mix(in srgb,var(--accent) 22%,var(--card))}
+.dk-thumb-name{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-thumb-count{font-size:10px;color:var(--dim)}
+.dk-page-add{display:grid;place-items:center;align-content:center;text-align:center;gap:3px;border-style:dashed;color:var(--dim)}
+.dk-page-add strong{font-size:22px;font-weight:400;line-height:1}
+#dkPage .dk-split{display:grid;grid-template-columns:196px minmax(0,1fr) minmax(270px,29%);align-items:start;min-width:0}
+#dkPage .dk-library,#dkPage .dk-right{min-width:0;padding:16px;background:var(--card)}
+#dkPage .dk-library{border-right:1px solid var(--line);position:sticky;top:calc(var(--topbar-h,56px) + 12px)}
+@media(min-width:1151px){.dk-library-groups{max-height:calc(100dvh - 220px);overflow:auto;scrollbar-width:thin}}
+#dkPage .dk-right{border-left:1px solid var(--line)}
+#dkPage .dk-left{min-width:0;padding:16px;position:sticky;top:calc(var(--topbar-h,56px) + 12px);--dk-canvas-height:clamp(220px,calc(100dvh - 320px),720px)}
+.dk-library-header,.dk-inspector-title{font-weight:650;font-size:14px;margin:0 0 12px}
+.dk-lib-search{width:100%;max-width:none!important;font-size:13px!important;margin:0 0 12px}
+.dk-lib-group{margin:0 0 10px}
+.dk-lib-group h3{font-size:11px;font-weight:650;color:var(--dim);margin:0 0 6px}
+.dk-lib-item{display:flex;align-items:center;gap:8px;width:100%;padding:5px 7px;margin:1px 0;background:transparent;color:var(--ink);border:1px solid transparent;border-radius:8px;text-align:left;font:inherit;font-size:12px;cursor:pointer}
+.dk-lib-item:hover{background:var(--accent-soft);border-color:var(--line)}
+.dk-lib-symbol{flex:none;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:var(--card-2);color:var(--accent);font-size:13px}
+.dk-lib-item .dk-lib-label{flex:1;min-width:0;overflow-wrap:anywhere}
+.dk-lib-item .dk-lib-plus{color:var(--dim);font-size:16px}
+.dk-library [hidden],#dkPage .dk-right [hidden],#dkPage [data-tile-row][hidden]{display:none!important}
+.dk-canvas-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
 .dk-canvas-top .dk-row{margin:0!important}
-.dk-inspector-tabs{display:flex;gap:6px;margin-bottom:20px}
-.dk-inspector-tabs .btn{flex:1}
+.dk-canvas-stage{background:var(--inset);border:1px solid var(--line);border-radius:12px;padding:16px;min-height:240px;display:grid;align-content:center;overflow-x:auto}
+.dk-canvas-device{min-width:0;width:min(100%,calc(var(--dk-canvas-height) * var(--dk-ratio)));margin:auto;background:var(--card-2);border:3px solid var(--line-2);border-radius:12px;padding:5px}
+.dk-canvas-device.pt{max-width:520px}
+.dk-device-header{display:flex;justify-content:space-between;gap:10px;padding:6px 9px;font-weight:600;font-size:11px;color:var(--ink)}
+.dk-device-header span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-device-header span:last-child{flex:none;color:var(--dim)}
+#dkPage .dk-grid{width:100%;max-width:none;margin:0;background:var(--inset);border:0;border-radius:8px;padding:6px}
+#dkPage .dk-grid.pt{max-width:none}
+#dkPage .dk-gt{border-radius:8px;box-shadow:0 2px 5px #0001}
+#dkPage .dk-gt.sel{outline:2px solid var(--accent);outline-offset:-2px}
+#dkPage .dk-rs{opacity:.3}
+#dkPage .dk-gt:hover .dk-rs,#dkPage .dk-gt.sel .dk-rs{opacity:1}
+.dk-inspector-tabs{display:flex;gap:5px;padding:4px;border-radius:9px;background:var(--inset);margin-bottom:14px}
+.dk-inspector-tabs .btn{flex:1;font-size:12px}
 #dkPage .dk-phead,#dkPage .dk-page-properties .grid-2{grid-template-columns:1fr}
 #dkPage .dk-page-properties .field input,#dkPage .dk-page-properties .field select{max-width:100%}
 #dkPage .dk-tile{grid-template-columns:36px minmax(0,1fr);padding:0;border:0;background:transparent}
 #dkPage .dk-tact{grid-column:1/-1;justify-content:flex-start}
-#dkPage .dk-more{grid-template-columns:minmax(0,1fr)}
-#dkPage .dk-more .dk-grp.wide{grid-template-columns:minmax(0,1fr)}
+#dkPage .dk-more,#dkPage .dk-more .dk-grp.wide{grid-template-columns:minmax(0,1fr)}
 #dkPage .dk-group-membership{min-width:0}
-#dkPage .dk-widget-toolbar{margin:14px 0}
-#dkPage .dk-widget-toolbar .field-label{font-size:13px}
-#dkPage .dk-gt.sel{outline:2px solid var(--accent);outline-offset:-2px}
 #dkPage .dk-cap{margin:10px 0}
-@media(max-width:1050px){#dkPage .dk-split{grid-template-columns:1fr}#dkPage .dk-left{position:static}}
-@media(max-width:560px){#deckSection .dk-workspace{padding:12px}#dkPage .dk-right{padding:12px}}
+@media(max-width:1150px){#dkPage .dk-split{grid-template-columns:minmax(0,1fr) minmax(260px,34%)}#dkPage .dk-library{position:static;grid-column:1/-1;border-right:0;border-bottom:1px solid var(--line)}.dk-library-groups{display:flex;gap:14px;overflow:auto;align-items:start;max-height:156px}.dk-lib-group{flex:0 0 155px}.dk-library .dk-lib-search{max-width:320px!important}}
+@media(max-width:850px){#dkPage .dk-split{grid-template-columns:minmax(0,1fr)}#dkPage .dk-left{position:static;--dk-canvas-height:clamp(220px,55dvh,560px)}#dkPage .dk-right{border-left:0;border-top:1px solid var(--line)}}
+@media(max-width:560px){#dkPage .dk-library,#dkPage .dk-left,#dkPage .dk-right{padding:12px}.dk-canvas-stage{padding:8px}#deckSection .dk-tabs{padding:10px 12px}.dk-page-thumb{flex-basis:96px}}
+
 `;
   const st = document.createElement("style");
   st.textContent = CSS;
   document.head.appendChild(st);
   const sec = document.getElementById("deckSection");
   if (!sec) return;
-  sec.innerHTML = `<div class="page-header"><h1 class="page-h1">Dashboard editor</h1><p class="page-lede">Build your pages, arrange widgets and customise their appearance.</p></div>
+  sec.innerHTML = `<div class="page-header"><h1 class="page-h1">Dashboard editor</h1><p class="page-lede">Build your pages, arrange widgets and customise their appearance.</p><div class="dk-save page-actions"><span class="dk-msg" id="dkMsg" role="status">No changes</span><button type="button" class="btn btn-accent" id="dkSave">Save to device</button></div></div>
 <div id="dkBootWarning" class="card" role="alert" hidden style="border-color:var(--warn);margin-bottom:16px"></div>
-<div class="card dk-workspace"><div class="card-head"><h2 class="card-title">Pages</h2></div>
-<label class="check-row standalone" style="margin-bottom:14px"><input type="checkbox" id="dkHeader"><span class="check-box"></span><span class="check-text"><strong>Show the top bar</strong><span class="ct-hint">Page name, WiFi and clock above the tiles. Also switchable in the quick panel on the device.</span></span></label>
-<div class="dk-tabs" id="dkTabs"></div><div id="dkPage"></div>
-<div class="dk-save"><span class="dk-msg" id="dkMsg">No changes</span><button type="button" class="btn btn-accent" id="dkSave">Save to device</button></div></div>`;
+<div class="card dk-workspace"><div class="dk-designer-head"><h2 class="card-title">Pages</h2>
+<label class="check-row standalone"><input type="checkbox" id="dkHeader"><span class="check-box"></span><span class="check-text"><strong>Show the top bar</strong></span></label></div>
+<div class="dk-tabs" id="dkTabs" aria-label="Pages"></div><div id="dkPage"></div></div>`;
   const iconSection = document.getElementById("deckIconsSection");
   if (iconSection) iconSection.innerHTML = `<div class="card"><div class="card-head"><h2 class="card-title">Material Design Icons (MDI)</h2><span class="tag" id="dkIcTag">-</span></div>
 <p class="field-hint">Material Design Icons, the set Home Assistant uses (mdi:...). The font file (about 1.3 MB) is stored on the device; Installation or updates download the target font in your browser and send it to the device. Removing it leaves saved tile selections intact but icons from that pack will no longer render.</p>
@@ -557,6 +568,9 @@
       opt("presets", "Preset colours", t.lightPopup === "presets") +
       "</select></div>";
   }
+  // Match the weather pack installer filenames, including legacy Skycons.
+  const bedroomIconIsWeatherPack = (name) =>
+    /^wc_(?:sky_|outline_anim_|outline_hd_|fill_|flat_).+_off\.png$/.test(name);
   let bedroomIcons = [];
   let bedroomIconsMounted = false;
   let bedroomIconsFromGallery = false;
@@ -595,13 +609,14 @@
       if (useImage) {
         showUploadHint = true;
         const selected = saved || "";
-        const options = bedroomIcons.filter((n) => n.endsWith(suffix));
-        const missing = selected && !options.includes(selected);
-        if (missing) options.unshift(selected);
+        const options = bedroomIcons.filter((n) => n.endsWith(suffix) && !bedroomIconIsWeatherPack(n));
+        const missing = selected && !bedroomIcons.includes(selected) && !bedroomIconIsWeatherPack(selected);
+        // Preserve existing references even when they point to managed artwork.
+        if (selected && !options.includes(selected)) options.unshift(selected);
         h += '<div class="field">' + lbl(state + " image") +
           '<select data-img="' + i + '" data-imgkey="' + field + '">' +
           opt("", nav ? "Choose an image" : "Automatic (" + fallback + ")", !selected) +
-          options.map((n) => opt(n, missing && bedroomIconsMounted && n === selected ? n + " (missing)" : n, n === selected)).join("") +
+          options.map((n) => opt(n, bedroomIconIsWeatherPack(n) ? n + " (weather pack)" : missing && bedroomIconsMounted && n === selected ? n + " (missing)" : n, n === selected)).join("") +
           '</select></div>';
       } else {
         const icon = active ? t.onIcon : t.icon;
@@ -1255,14 +1270,17 @@
     }
   }
   async function api(p, o) {
-    const r = await fetch(p, o);
-    const t = await r.text();
-    let j = null;
+    const done = window.tactulaBeginRequest?.();
     try {
-      j = JSON.parse(t);
-    } catch (e) {}
-    if (!r.ok) throw new Error((j && (j.message || j.error)) || t || "HTTP " + r.status);
-    return j;
+      const r = await fetch(p, o);
+      const t = await r.text();
+      let j = null;
+      try {
+        j = JSON.parse(t);
+      } catch (e) {}
+      if (!r.ok) throw new Error((j && (j.message || j.error)) || t || "HTTP " + r.status);
+      return j;
+    } finally { done?.(); }
   }
   const esc = (s) =>
     String(s == null ? "" : s).replace(
@@ -1290,15 +1308,15 @@
     return null;
   };
   const whenOf = (t) => conditionOf(t.when);
-  const conditionsOf = (t) => [whenOf(t), conditionOf(pages()[cur]?.layers?.find(l => l.id === t.layer)?.when)].filter(Boolean);
-  const hidT = (t) => {
-    const p = pages()[cur], selected = p && layerPreview.get(p);
+  const conditionsOf = (t, p = pages()[cur]) => [whenOf(t), conditionOf(p?.layers?.find(l => l.id === t.layer)?.when)].filter(Boolean);
+  const hidT = (t, p = pages()[cur]) => {
+    const selected = p && layerPreview.get(p);
     if (selected && (p.layers || []).some(l=>l.id===selected)) {
       if (t.layer && t.layer !== selected) return true;
       const own = whenOf(t);
       return !!own && (pv[own.k] !== false) === own.neg;
     }
-    return conditionsOf(t).some(c => (pv[c.k] !== false) === c.neg);
+    return conditionsOf(t,p).some(c => (pv[c.k] !== false) === c.neg);
   };
   function whenBar(p) {
     const ks = [];
@@ -1393,9 +1411,9 @@
   const moduleOptions=new Map(), moduleDiscoveries=new Map();
   async function discoverModuleOptions(id,force=false) {
     if(moduleDiscoveries.has(id))return moduleDiscoveries.get(id);
-    if(!force&&moduleOptions.has(id))return moduleOptions.get(id);
+    if(!window.tactulaModuleOptions&&!force&&moduleOptions.has(id))return moduleOptions.get(id);
     const pending=(async()=>{
-      const result=await api("/api/modules/native/options?id="+encodeURIComponent(id));
+      const result=window.tactulaModuleOptions?await window.tactulaModuleOptions(id,force):await api("/api/modules/native/options?id="+encodeURIComponent(id));
       if(!Array.isArray(result?.options))throw new Error(result?.message||"Discovery failed");
       if(result.options.length)moduleOptions.set(id,result.options);
       else if(force)moduleOptions.delete(id);
@@ -1404,21 +1422,24 @@
     moduleDiscoveries.set(id,pending);
     try{return await pending;}finally{moduleDiscoveries.delete(id);}
   }
-  async function refreshModuleWidgets() {
+  async function refreshModuleWidgets(force=false) {
     try {
-      const r=await api("/api/modules/widgets",{cache:"no-store"});
+      const r=window.tactulaModuleWidgets?await window.tactulaModuleWidgets(force):await api("/api/modules/widgets",{cache:"no-store"});
       moduleRegistryAvailable=Array.isArray(r?.widgets);
       moduleWidgets=moduleRegistryAvailable?r.widgets:[];
       const ids=[...new Set(moduleWidgets.filter(hasModuleSelector).map(w=>w.module_id))];
-      await Promise.allSettled(ids.map(id=>discoverModuleOptions(id)));
+      await Promise.allSettled(ids.map(id=>discoverModuleOptions(id,force)));
     } catch(e) { moduleRegistryAvailable=false; moduleWidgets=[]; }
   }
+  let libraryQuery = "";
   function widgetToolbar(){
-    const entry=(id,label)=>'<button type="button" id="'+id+'">'+esc(label)+'</button>';
-    const menu=(label,items)=>'<details class="dk-widget-menu"><summary class="btn"><span>'+esc(label)+'</span><span aria-hidden="true" class="dk-widget-chevron"></span></summary><div class="dk-widget-menu-items">'+items+'</div></details>';
+    const item=(attrs,label,symbol)=>'<button type="button" class="dk-lib-item" '+attrs+'><span class="dk-lib-symbol" aria-hidden="true">'+symbol+'</span><span class="dk-lib-label">'+esc(label)+'</span><span class="dk-lib-plus" aria-hidden="true">+</span></button>';
+    const symbols={dkAddTile:"⌂",dkAddClimate:"°",dkAddHaMedia:"♫",dkAddTemperature:"°",dkAddClock:"◷",dkAddWeatherClock:"☀",dkAddWeather:"☁",dkAddText:"T",dkAddGroup:"▦",dkAddHttp:"↗",dkAddAction:"⚡",dkAddNav:"→",dkAddHttpSensor:"↗",dkAddBambu:"▣"};
+    const entry=(id,label)=>item('id="'+id+'"',label,symbols[id]||"▦");
+    const menu=(label,items)=>'<section class="dk-lib-group"><h3>'+esc(label)+'</h3>'+items+'</section>';
     const builtin=(label,items)=>menu(label,items.map(([id,name])=>entry(id,name)).join(""));
-    let html='<div class="dk-widget-toolbar"><span class="field-label">Add a widget</span><div class="dk-row">';
-    const moduleEntry=w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>';
+    let html='<aside class="dk-library" aria-label="Widget library"><h2 class="dk-library-header">Widget library</h2><input class="dk-lib-search" type="search" id="dkLibrarySearch" aria-label="Search widgets" placeholder="Search widgets…" value="'+esc(libraryQuery)+'"><div class="dk-library-groups">';
+    const moduleEntry=w=>item('data-add-module-widget="'+esc(w.id)+'"',w.name,"▣");
     const isBambuWidget=w=>w.module_id==="bambu";
     const isMediaWidget=w=>!isBambuWidget(w)&&(w.category==="Media"||w.module_id==="media-player");
     const isHaWidget=w=>!isBambuWidget(w)&&!isMediaWidget(w)&&(w.category==="Home Assistant"||w.setting?.kind==="ha_entity");
@@ -1441,15 +1462,35 @@
     const other=[];
     for(const group of groups.values()){
       if(group.widgets.length===1&&!group.widgets[0].category){other.push(...group.widgets);continue;}
-      html+=menu(group.label,group.widgets.map(w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>').join(""));
+      html+=menu(group.label,group.widgets.map(moduleEntry).join(""));
     }
-    if(other.length)html+=menu("Other modules",other.map(w=>'<button type="button" data-add-module-widget="'+esc(w.id)+'">'+esc(w.name)+'</button>').join(""));
-    return html+'</div></div>';
+    if(other.length)html+=menu("Other modules",other.map(moduleEntry).join(""));
+    return html+'</div><p class="dk-empty" id="dkLibraryEmpty" hidden>No matching widgets.</p></aside>';
   }
-  document.addEventListener("click",e=>{document.querySelectorAll(".dk-widget-menu[open]").forEach(menu=>{if(!menu.contains(e.target))menu.open=false;});});
-  document.addEventListener("keydown",e=>{if(e.key==="Escape"){const menu=document.querySelector(".dk-widget-menu[open]");if(menu){menu.open=false;menu.querySelector("summary").focus();}}});
+  function filterLibrary() {
+    const query=libraryQuery.trim().toLowerCase();
+    let found=false;
+    document.querySelectorAll("#dkPage .dk-lib-group").forEach(group=>{
+      const category=group.querySelector("h3").textContent.toLowerCase();
+      let visible=false;
+      group.querySelectorAll(".dk-lib-item").forEach(item=>{
+        item.hidden=!!query&&!((category+" "+item.querySelector(".dk-lib-label").textContent).toLowerCase().includes(query));
+        if(!item.hidden)visible=true;
+      });
+      group.hidden=!visible; found=found||visible;
+    });
+    $("dkLibraryEmpty").hidden=found;
+  }
   function moduleWidget(t) { return moduleWidgets.find(w=>w.id===t.moduleWidget); }
   function hasModuleSelector(w){return w?.setting?.kind==='ha_device'||w?.setting?.kind==='ha_entity';}
+  function initialiseModuleSelection(t) {
+    if(t.type!=="module"||t.moduleSelection!==undefined)return;
+    const w=moduleWidget(t);
+    if(!hasModuleSelector(w)||w.module_id==="media-player"||w.setting.inherits_default===true)return;
+    const options=moduleOptions.get(w.module_id)||[];
+    const initial=w.setting.default||(options.length===1?options[0].value:"");
+    if(initial){t.moduleSelection=initial;setDirty(true);}
+  }
   function moduleSetting(t,i,w) {
     if(!hasModuleSelector(w))return "";
     const news=w.module_id==="news";
@@ -1457,10 +1498,6 @@
     const options=moduleOptions.get(w.module_id)||[];
     // Do not replace a saved selection just because discovery omitted an offline device.
     const media=w.module_id==="media-player", inherits=media||w.setting.inherits_default===true;
-    if(!inherits&&t.moduleSelection===undefined){
-      const initial=w.setting.default||(options.length===1?options[0].value:"");
-      if(initial){t.moduleSelection=initial;setDirty(true);}
-    }
     const value=inherits?(t.moduleSelection||""):(t.moduleSelection??w.setting.default??"");
     const list=[...options];
     if(inherits){
@@ -1615,7 +1652,7 @@
       at[k] = { x: x, y: y, w: w, h: h };
     };
     p.tiles.forEach((t, k) => {
-      if (hidT(t) || t.parent) return;
+      if (hidT(t,p) || t.parent) return;
       const q = tpos(t),
         [w, h] = tdim(t);
       if (typeof q.x === "number" && typeof q.y === "number") {
@@ -1625,7 +1662,7 @@
       }
     });
     p.tiles.forEach((t, k) => {
-      if (at[k] || hidT(t) || t.parent) return;
+      if (at[k] || hidT(t,p) || t.parent) return;
       const [w, h] = tdim(t);
       for (let y = 0; y < r && !at[k]; y++)
         for (let x = 0; x < c && !at[k]; x++) if (fits(x, y, w, h)) put(k, x, y, w, h);
@@ -2207,20 +2244,15 @@
   function renderTabs() {
     const ps = pages();
     if (cur >= ps.length) cur = Math.max(0, ps.length - 1);
-    $("dkTabs").innerHTML =
-      ps
-        .map(
-          (p, i) =>
-            '<button type="button" class="chip page-tab' +
-            (i === cur ? " on" : "") +
-            '" data-i="' +
-            i +
-            '">' +
-            (stackedAt(ps, i) ? "&#8595; " : "") +
-            esc(p.name || p.id) +
-            "</button>",
-        )
-        .join("") + '<button type="button" class="chip page-tab" id="dkAddPage">+ Page</button>';
+    const strip=$("dkTabs"), scroll=strip.scrollLeft;
+    strip.innerHTML=ps.map((p,i)=>{
+      const [cols,rows]=grid(p);
+      const mini=layout(p).map((a,k)=>a?'<span class="dk-mini-tile'+(p.tiles[k].type==="module"?' module':'')+'" style="grid-area:'+garea(a)+'"></span>':"").join("");
+      return '<button type="button" class="dk-page-thumb'+(i===cur?' on':'')+'" data-i="'+i+'" aria-pressed="'+(i===cur)+'"><span class="dk-mini" aria-hidden="true" style="grid-template-columns:repeat('+cols*2+',minmax(0,1fr));grid-template-rows:repeat('+rows*2+',minmax(0,1fr))">'+mini+'</span><span class="dk-thumb-name">'+(stackedAt(ps,i)?'↓ ':'')+esc(p.name||p.id)+'</span><span class="dk-thumb-count">'+p.tiles.length+' widget'+(p.tiles.length===1?'':'s')+(p.buttonOnly?' · linked':'')+'</span></button>';
+    }).join("")+'<button type="button" class="dk-page-thumb dk-page-add" id="dkAddPage"><strong aria-hidden="true">+</strong><span>Add page</span></button>';
+    strip.scrollLeft=scroll;
+    $("dkAddPage").disabled=ps.length>=MAX_PAGES;
+    $("dkAddPage").title=ps.length>=MAX_PAGES?"Maximum "+MAX_PAGES+" pages":"Add page";
     $("dkTabs")
       .querySelectorAll("[data-i]")
       .forEach(
@@ -2229,10 +2261,13 @@
             cur = +b.dataset.i;
             sel = -1;
             more = -1; inspectorMode = "page";
-            render();
+            // The layout is unchanged; preserve thumbnails and keyboard focus.
+            renderPage(true);
+            ledSync();
           }),
       );
     $("dkAddPage").onclick = () => {
+      if (ps.length>=MAX_PAGES) return;
       deck.pages.push({
         id: "p" + Date.now().toString(36),
         name: "New page",
@@ -2293,18 +2328,25 @@
     ordered.forEach((x, i) => (deck.pages[slots[i]] = x));
     cur = ordered.indexOf(p);
     setDirty(true);
-    renderTabs();
     renderPage();
   }
   let inspectorMode = "page", inspectorAdvanced = false;
-  function renderPage() {
+  function renderPage(reuseThumbnails = false) {
     const ps = pages();
+    if(reuseThumbnails) {
+      $("dkTabs").querySelectorAll("[data-i]").forEach(b=>{
+        const active=Number(b.dataset.i)===cur;
+        b.classList.toggle("on",active);
+        b.setAttribute("aria-pressed",String(active));
+      });
+    } else renderTabs();
     const el = $("dkPage");
     if (!ps.length) {
       el.innerHTML = '<p class="dk-empty">No deck pages. Add one with "+ Page".</p>';
       return;
     }
     const p = ps[cur];
+    p.tiles.forEach(initialiseModuleSelection);
     if (sel < 0 || !p.tiles[sel]) { sel = -1; inspectorMode = "page"; }
     if (groupingPage !== p || groupingOrientation !== ori) {
       resetGrouping();
@@ -2339,7 +2381,7 @@
         .join("") +
       "</div>";
     const orientationToolbar = h;
-    h = '<div class="dk-page-properties">' + whenBar(p) + layerPanel(p);
+    h = '<div class="dk-page-properties">';
     h +=
       '<div class="grid-2 dk-phead"><div class="field"><label class="field-label">Page name</label><input type="text" id="dkPName" value="' +
       esc(p.name || "") +
@@ -2369,9 +2411,8 @@
       '><span class="check-box"></span><span class="check-text"><strong>Below the previous page</strong><span class="ct-hint">Stacked pages form one column: swipe up and down between them, left and right to the next column. Move left/right moves a column head with its column, or swaps a stacked page within its column.</span></span></label>';
     // Large screens keep the page preview alongside the editable tile list.
     // At smaller widths the same sections stack in their original order.
-    const pageProperties = h + '</div>';
-    h = '<div class="dk-split"><div class="dk-left"><div class="dk-canvas-top"><div><h2 class="card-title">'+esc(p.name || p.id)+'</h2><p class="field-hint">Arrange widgets on your touchscreen</p></div>'+orientationToolbar+'</div>';
-    h += widgetToolbar();
+    const pageProperties = h + whenBar(p) + layerPanel(p) + '</div>';
+    h = '<div class="dk-split">'+widgetToolbar()+'<div class="dk-left"><div class="dk-canvas-top"><div><h2 class="card-title">'+esc(p.name || p.id)+'</h2></div>'+orientationToolbar+'</div>';
     h += '<div class="dk-row dk-group-toolbar" style="margin-bottom:8px">' +
       '<button type="button" class="btn' + (groupingMode ? ' btn-accent' : '') + '" id="dkGroupSelect" aria-pressed="' + groupingMode + '">' +
       (groupingMode ? 'Cancel selection' : 'Select tiles') + '</button>' +
@@ -2389,6 +2430,9 @@
           (2 * x + 1) +
           '/span 2/span 2"></div>';
     const hd = $("dkHeader").checked ? 30 : 0;
+    const ratio=(land?landscapeWidth:landscapeHeight)/Math.max(1,(land?landscapeHeight:landscapeWidth)-hd);
+    h += '<div class="dk-canvas-stage"><div class="dk-canvas-device'+(land?'':' pt')+'" style="--dk-ratio:'+ratio+'">'+
+      (hd?'<div class="dk-device-header"><span>'+esc(p.name||p.id)+'</span><span>Top bar</span></div>':'');
     h +=
       '<div class="dk-grid' +
       (land ? "" : " pt") +
@@ -2403,23 +2447,24 @@
       '">' +
       g +
       p.tiles.map((t, k) => (at[k] ? gtile(t, k, at[k]) : "")).join("") +
-      '<div class="dk-ghost" id="dkGhost" hidden></div></div>';
+      '<div class="dk-ghost" id="dkGhost" hidden></div></div></div></div>';
     if (lost.length)
       h +=
         '<p class="dk-cap over">No room on the page for these: drag one to a free place, make it smaller or remove it.</p><div class="dk-tray">' +
         lost.map((k) => gtile(p.tiles[k], k, null)).join("") +
         "</div>";
     h +=
-      '<p class="field-hint">Drag a tile to move it, or onto another tile, which then moves to where the dragged one was; the corner handle resizes. Both go in half-cell steps. Select a widget to edit it in the inspector.</p>';
+      '<p class="field-hint">Drag to move, use the corner to resize, or select a widget to edit its properties.</p>';
     if (sel >= 0 && p.tiles[sel] && ps.length > 1)
       h +=
         '<div class="dk-row"><span class="dk-tsub" style="margin:0">Move the selected tile to</span><select id="dkMvPg" style="width:auto">' +
         ps.map((q, i) => (i === cur ? "" : opt(String(i), q.name || q.id, false))).join("") +
         '</select><button type="button" class="btn" id="dkMv">Move</button></div>';
     h +=
-      '<p class="dk-cap">'+ +cells.toFixed(2)+' of '+c*r+' cells used</p></div><aside class="dk-right"><div class="dk-inspector-tabs"><button type="button" class="btn'+(inspectorMode==="page"?' btn-accent':'')+'" id="dkInspectPage">Page</button><button type="button" class="btn'+(inspectorMode==="widget"?' btn-accent':'')+'" id="dkInspectWidget">Widget</button></div><div id="dkPageProperties"'+(inspectorMode==="page"?'':' hidden')+'>'+pageProperties+'</div><div id="dkWidgetProperties"'+(inspectorMode==="widget"?'':' hidden')+'><label class="field"><span class="field-label">Selected widget</span><select id="dkWidgetSelect">'+opt("", "Choose a widget",sel<0)+p.tiles.map((t,i)=>opt(String(i),t.label||t.text||t.entity||t.moduleWidget||t.type||"Widget",i===sel)).join("")+'</select></label><div class="dk-tiles">' +
+      '<p class="dk-cap">'+ +cells.toFixed(2)+' of '+c*r+' cells used</p></div><aside class="dk-right" aria-label="Properties"><h2 class="dk-inspector-title">Properties</h2><div class="dk-inspector-tabs"><button type="button" class="btn'+(inspectorMode==="page"?' btn-accent':'')+'" id="dkInspectPage">Page</button><button type="button" class="btn'+(inspectorMode==="widget"?' btn-accent':'')+'" id="dkInspectWidget">Widget</button></div><div id="dkPageProperties"'+(inspectorMode==="page"?'':' hidden')+'>'+pageProperties+'</div><div id="dkWidgetProperties"'+(inspectorMode==="widget"?'':' hidden')+'><label class="field"><span class="field-label">Selected widget</span><select id="dkWidgetSelect">'+opt("", "Choose a widget",sel<0)+p.tiles.map((t,i)=>opt(String(i),t.label||t.text||t.entity||t.moduleWidget||t.type||"Widget",i===sel)).join("")+'</select></label><div class="dk-tiles">' +
       p.tiles
         .map((t, i) => {
+          if(i!==sel)return "";
           if (t.type === "module") return moduleRow(t,i);
           if (t.type === "text") return textRow(t, i);
           if (t.type === "group") return groupRow(t, i);
@@ -2499,8 +2544,8 @@
           );
         })
         .map((html, i) => {
+          if(!html)return "";
           html = html.replace('<div class="dk-tile', '<div data-tile-row="' + i + '" class="dk-tile');
-          if(i!==sel)html=html.replace('data-tile-row="'+i+'"','data-tile-row="'+i+'" hidden');
           const end = html.lastIndexOf('</div>');
           const t = p.tiles[i];
           const pin = t.type === "group" || t.type === "text" || t.type === "module" || t.type === "clock" ? "" :
@@ -2512,6 +2557,8 @@
       "</div>";
     h += (sel<0?'<p class="dk-empty">Select a widget on the canvas to edit its settings.</p>':'')+'</div></aside></div>';
     el.innerHTML = h;
+    $("dkLibrarySearch").oninput=e=>{libraryQuery=e.target.value;filterLibrary();};
+    filterLibrary();
     $("dkInspectPage").onclick=()=>{inspectorMode="page";renderPage();};
     $("dkInspectWidget").onclick=()=>{if(sel<0&&p.tiles.length){sel=0;more=0;}inspectorMode="widget";renderPage();};
     $("dkWidgetSelect").onchange=e=>{if(e.target.value!=="")selectTile(Number(e.target.value));};
@@ -2525,7 +2572,7 @@
       renderPage();
     });
     if($("dkMigrateBambu"))$("dkMigrateBambu").onclick=async()=>{
-      await refreshModuleWidgets();
+      await refreshModuleWidgets(true);
       const widgets=moduleWidgets.filter(w=>w.module_id==="bambu");
       const map=new Map(widgets.map(w=>[w.id.split(":").pop(),w]));
       const legacy=deck.pages.flatMap(page=>page.tiles.filter(t=>t.type==="bambu"));
@@ -2596,6 +2643,13 @@
     el.querySelectorAll('#dkGrid [data-g]').forEach(node=>{
       const t=p.tiles[+node.dataset.g];
       if (groupingSelection.has(t)) node.classList.add('dk-multi-selected');
+      if (!groupingMode) {
+        node.setAttribute('role','button');
+        node.setAttribute('tabindex','0');
+        node.setAttribute('aria-label',t.label||t.text||t.entity||t.moduleWidget||t.type||'Widget');
+        node.setAttribute('aria-pressed',String(+node.dataset.g===sel));
+        node.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();selectTile(+node.dataset.g);}};
+      }
       if (groupingMode && !t.parent && t.type !== 'group') {
         node.setAttribute('role','button');
         node.setAttribute('tabindex','0');
@@ -2618,6 +2672,9 @@
       p.name = e.target.value;
       setDirty(true);
       renderTabs();
+      const heading=el.querySelector(".dk-canvas-top .card-title"), header=el.querySelector(".dk-device-header span");
+      if(heading)heading.textContent=p.name||p.id;
+      if(header)header.textContent=p.name||p.id;
     };
     /* Another page: same size, first free place there (its cells are dropped). */
     if ($("dkMv"))
@@ -2684,7 +2741,6 @@
       } else if (run.length > 1) run.forEach((x) => (x.group = p.id));
       else delete p.group;
       setDirty(true);
-      renderTabs();
       renderPage();
     };
     $("dkPLeft").disabled = !canMovePage(ps, cur, -1);
@@ -3094,14 +3150,6 @@
       const layer=layerPreview.get(p);if(layer&&(p.layers||[]).some(l=>l.id===layer))t.layer=layer;
       setSize(t,(w.default_width||2)+"x"+(w.default_height||1));
       p.tiles.push(t);sel=p.tiles.length-1;more=sel;inspectorMode="widget";setDirty(true);renderPage();
-    });
-    el.querySelectorAll(".dk-widget-menu").forEach(menu=>{
-      menu.addEventListener("toggle",()=>{
-        if(menu.open)el.querySelectorAll(".dk-widget-menu[open]").forEach(other=>{if(other!==menu)other.open=false;});
-      });
-      menu.addEventListener("click",e=>{
-        if(e.target.closest(".dk-widget-menu-items button"))menu.open=false;
-      });
     });
     $("dkAddTile").onclick = () => { dom = ""; openPicker(-1); };
     if ($("dkAddClimate")) $("dkAddClimate").onclick = () => { dom = "climate"; openPicker(-2); };
@@ -3604,7 +3652,6 @@
     );
   }
   function render() {
-    renderTabs();
     renderPage();
     ledSync();
   }
@@ -4562,6 +4609,7 @@
   let deckToastTimer = 0;
   let loadedReturnPage = "";
   function deckToast(message, error = false) {
+    if (typeof window.tactulaToast === "function") { window.tactulaToast(message, error); return; }
     const toast = document.getElementById("toast");
     if (!toast) return;
     toast.textContent = message;
@@ -4573,13 +4621,26 @@
   }
   $("dkSave").onclick = async () => {
     const button = $("dkSave");
+    if (button.disabled || !deck) return;
     button.disabled = true;
+    button.textContent = "Saving…";
+    const done = window.tactulaBeginRequest?.();
     try {
-      // Capture the currently displayed module selectors before serialising.
+      // Capture the selected widget's input. The remaining widgets no longer
+      // have hidden forms, so preserve the same implicit empty-dropdown value
+      // from their model (including inherited defaults).
       const page=pages()[cur];
-      if(page)document.querySelectorAll("#dkPage [data-module-selection]").forEach(x=>{
-        const tile=page.tiles[+x.dataset.moduleSelection];if(tile&&tile.type==="module")tile.moduleSelection=x.value;
-      });
+      if(page){
+        for(const tile of page.tiles){
+          if(tile.type!=="module"||tile.moduleSelection!==undefined)continue;
+          const w=moduleWidget(tile);
+          if(hasModuleSelector(w)&&(w.module_id==="media-player"||w.setting.inherits_default===true||
+            (moduleOptions.get(w.module_id)||[]).length))tile.moduleSelection="";
+        }
+        document.querySelectorAll("#dkPage [data-module-selection]").forEach(x=>{
+          const tile=page.tiles[+x.dataset.moduleSelection];if(tile&&tile.type==="module")tile.moduleSelection=x.value;
+        });
+      }
       // Screen settings may have changed since opening the layout editor.
       const current = await api("/api/config", {cache:"no-store"});
       if (current?.pageReturn) {
@@ -4613,7 +4674,9 @@
     } catch (e) {
       deckToast("Not saved: " + e.message, true);
     } finally {
+      done?.();
       button.disabled = false;
+      button.textContent = "Save to device";
     }
   };
   window.addEventListener("beforeunload", (e) => {
@@ -4691,20 +4754,20 @@
       }
       if (page === "deck" && !bedroomIconsFromGallery) {
         try {
-          const listing = await api("/api/bedroom/icons");
+          const listing = await api("/api/bedroom/icons?names=1");
           bedroomIcons = [...new Set((listing.files || []).map(f => f.name).filter(Boolean))].sort();
           bedroomIconsMounted = !!listing.mounted;
           bedroomIconsFromGallery = true;
           if (deck) renderPage();
         } catch (e) {}
       }
-      if (page === "deck") await haStatus();
     })();
     try { await pageRequest; } finally { pageRequest = null; }
   };
   let haPollBusy = false;
   setInterval(async () => {
-    if (document.hidden || !visible() || pageRequest || haPollBusy) return;
+    if (document.hidden || document.querySelector(".page.active")?.dataset.page !== "homeassistant" ||
+        pageRequest || haPollBusy || window.tactulaRequestBusy?.()) return;
     haPollBusy = true;
     try { await haStatus(); } finally { haPollBusy = false; }
   }, 5000);

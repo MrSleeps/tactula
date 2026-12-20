@@ -2,7 +2,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id),
     qa = (s, r = document) => Array.from(r.querySelectorAll(s));
-  let portalReady = false, pageLoading = false, deckScript = null;
+  let portalReady = false, pageLoading = false, settingsSaving = false, deckScript = null;
   let lastPreview = 0, lastOverviewBambu = 0;
   const activePage = () => document.querySelector(".page.active")?.dataset.page;
   let printerAvailable = false;
@@ -36,16 +36,31 @@
     t.textContent = message;
     t.className = "toast show" + (error ? " error" : "");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (t.className = "toast"), 4200);
+    toastTimer = setTimeout(() => (t.className = "toast"), error ? 6000 : 4200);
   }
+  // Deck and extension pages share the same notification timer.
+  window.tactulaToast = showToast;
+  // The ESP32 serves one HTTP request at a time. Do not enqueue periodic
+  // reads while an interactive request (including the lazy dashboard) is in flight.
+  let pendingRequests = 0;
+  function beginRequest() {
+    pendingRequests++;
+    return () => { pendingRequests--; };
+  }
+  const requestBusy = () => pendingRequests > 0;
+  window.tactulaBeginRequest = beginRequest;
+  window.tactulaRequestBusy = requestBusy;
   async function getJson(url, options) {
-    const r = await fetch(url, options);
-    let data = {};
+    const done = beginRequest();
     try {
-      data = await r.json();
-    } catch (e) {}
-    if (!r.ok) throw new Error(data.message || data.error || "Request failed: " + r.status);
-    return data;
+      const r = await fetch(url, options);
+      let data = {};
+      try {
+        data = await r.json();
+      } catch (e) {}
+      if (!r.ok) throw new Error(data.message || data.error || "Request failed: " + r.status);
+      return data;
+    } finally { done(); }
   }
 
   const scanoutHold = $("scanoutHold");
@@ -232,7 +247,7 @@
   });
 
   async function readDebugLogs() {
-    if (!portalReady || !debugModeEnabled || !debugLogsAvailable || debugLogsPaused || debugLogsReading || document.hidden ||
+    if (!portalReady || requestBusy() || !debugModeEnabled || !debugLogsAvailable || debugLogsPaused || debugLogsReading || document.hidden ||
         document.querySelector(".page.active")?.dataset.page !== "debug") return;
     debugLogsReading = true;
     try {
@@ -454,13 +469,19 @@
     return page ? page.querySelector(".portal-form") : null;
   }
   function updateSaveBar() {
-    const f = activeForm();
-    const onHaPage = document.querySelector(".page.active")?.dataset.page === "homeassistant";
-    $("saveBar").classList.toggle("hidden", !f || onHaPage);
+    const f = activeForm(), page = document.querySelector(".page.active");
+    const onHaPage = page?.dataset.page === "homeassistant";
+    const header = page?.querySelector(".page-header");
+    const bar = $("saveBar");
+    // Keep one save/revert node and its handlers. Whole-page settings mount
+    // beside their heading; independently saved HA/MQTT cards remain scoped.
+    const show = !!f && !onHaPage && !!header;
+    if (show && bar.parentElement !== header) header.append(bar);
+    bar.classList.toggle("hidden", !show);
     const mqttHint = $("mqttUnsavedHint");
     if (mqttHint) mqttHint.textContent = dirty && onHaPage ? "Unsaved MQTT changes" : "Settings saved";
     if (!f) return;
-    $("saveBtnText").textContent = f.dataset.saveLabel || "Save settings";
+    $("saveBtnText").textContent = settingsSaving ? "Saving…" : f.dataset.saveLabel || "Save settings";
     $("saveMeta").classList.toggle("clean", !dirty);
     $("saveMeta").querySelector(".txt").textContent = dirty ? "Unsaved changes" : "All saved";
   }
@@ -497,7 +518,7 @@
       fillPageReturn(c.pageReturn);
     }
     else if (name === "printer") await refreshPrinter();
-    else if (name === "modules") await refreshNativeModules();
+    else if (name === "modules") await openExtensionPage();
     else if (name.startsWith("module-")) await renderNativeMenu(name);
     else if (["sounds", "notifications", "clock"].includes(name)) {
       await loadAudio();
@@ -506,7 +527,7 @@
     }
   }
   async function showPage(name, initialLoad = false) {
-    if ((!portalReady && !initialLoad) || pageLoading) return false;
+    if ((!portalReady && !initialLoad) || pageLoading || settingsSaving) return false;
     if (name === "printer" && !printerAvailable) return false;
     if (name === "modules" && !nativeAvailable) return false;
     const current = document.querySelector(".page.active")?.dataset.page;
@@ -519,7 +540,9 @@
     qa(".page").forEach((p) => p.classList.toggle("active", p.dataset.page === name));
     qa(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.nav === name));
     const button = document.querySelector('.nav-item[data-nav="' + name + '"]');
-    $("crumb").textContent = button ? button.textContent.replace(/\s+/g, " ").trim() : "tactula";
+    // The MDI navigation icon may contain a private-use glyph. Read only the visible label.
+    const label = button?.querySelector(":scope > span:not(.nav-icon):not([aria-hidden=true])");
+    $("crumb").textContent = label?.textContent.replace(/\s+/g, " ").trim() || "tactula";
     document.documentElement.classList.remove("nav-open");
     $("navToggle").setAttribute("aria-expanded", "false");
     updateSaveBar();
@@ -1485,10 +1508,14 @@
   /* URLSearchParams, NOT FormData: a multipart POST goes through the ESP32 WebServer's _parseForm, which allocates a FIXED RequestArgument[32] for post args and drops the connection past it (ERR_EMPTY_RESPONSE, no crash). The layout form alone posts 42 fields for 8 slots. Urlencoded uses _parseArguments, which sizes itself from the body. Keep this urlencoded, and keep file uploads (backup import, OTA) on their own handlers. */
   async function saveActive() {
     const f = activeForm();
-    if (!f) return false;
+    if (!f || settingsSaving) return false;
     if (f.id === "lightForm" && !$("pageReturnMinutes").reportValidity()) return false;
+    settingsSaving = true;
+    const done = beginRequest();
     try {
       $("saveBtn").disabled = true;
+      $("revertBtn").disabled = true;
+      $("saveBtnText").textContent = "Saving…";
       const body = new URLSearchParams(new FormData(f));
       const data = await getJson(f.dataset.endpoint, {method:"POST",body});
       ledPreviewOn = false;
@@ -1500,23 +1527,27 @@
         setTimeout(() => location.reload(), 5000);
       } else {
         await loadConfig();
-        setTimeout(refreshPreview, 350);
       }
       return true;
     } catch (e) {
       showToast(e.message, true);
       return false;
     } finally {
+      settingsSaving = false;
+      done();
       $("saveBtn").disabled = false;
+      $("revertBtn").disabled = false;
+      if ($("saveBtnText").textContent !== "Restarting...") updateSaveBar();
     }
   }
   $("mqttSaveInline").addEventListener("click", async () => {
     const button = $("mqttSaveInline");
     button.disabled = true;
+    const label = button.textContent;button.textContent = "Saving…";
     try {
       await saveActive(); // same validated /save/advanced endpoint, no second handler
     } finally {
-      button.disabled = false;
+      button.disabled = false;button.textContent = label;
     }
   });
   $("saveBtn").addEventListener("click", saveActive);
@@ -1707,6 +1738,7 @@
       const s = await getJson("/api/status?t=" + Date.now());
       updateOverviewStatusWarnings(s);
       if(Number.isInteger(s.native_menu_revision)&&s.native_menu_revision!==nativeMenuRevision){
+        invalidateNativeCache();
         await detectNativeModules();
       }
       const version = typeof s.version === "string" ? s.version : null;
@@ -1974,7 +2006,7 @@
     }
   });
   setInterval(() => {
-    if (portalReady && !pageLoading && !document.hidden && activePage() === "maintenance")
+    if (portalReady && !pageLoading && !requestBusy() && !document.hidden && activePage() === "maintenance")
       refreshFirmwareUpdateStatus();
   }, 15000);
 
@@ -2309,15 +2341,20 @@
   // Bedroom PNG icons: upload to microSD, list, preview, and remove.
   const bedroomIconValid = (name) =>
     /^[a-z0-9_]+_(on|off)\.png$/.test(name) && name.length <= 64;
+  // Weather artwork is managed by the pack installer, not the custom gallery.
+  // Keep the complete device list for compatibility with existing tile artwork.
+  const bedroomIconIsWeatherPack = (name) =>
+    /^wc_(?:sky_|outline_anim_|outline_hd_|fill_|flat_).+_off\.png$/.test(name);
   let bedroomIconListRequest = 0;
-  async function loadBedroomIcons() {
+  async function loadBedroomIcons(refresh = false) {
     const request = ++bedroomIconListRequest;
     const status = $("bedroomIconsStatus"), list = $("bedroomIconsList");
     try {
-      const data = await getJson("/api/bedroom/icons");
+      const data = await getJson("/api/bedroom/icons?names=1" + (refresh ? "&refresh=1" : ""));
       if (request !== bedroomIconListRequest) return;
-      const names = [...new Set((data.files || []).map((file) => file.name).filter(bedroomIconValid))];
-      window.dispatchEvent(new CustomEvent("tactula:png-icons", { detail: { names, mounted: !!data.mounted } }));
+      const allNames = [...new Set((data.files || []).map((file) => file.name).filter(bedroomIconValid))];
+      window.dispatchEvent(new CustomEvent("tactula:png-icons", { detail: { names: allNames, mounted: !!data.mounted } }));
+      const names = allNames.filter(name => !bedroomIconIsWeatherPack(name));
       list.replaceChildren();
       const mounted = !!data.mounted;
       $("bedroomIconsBrowse").disabled = !mounted;
@@ -2328,6 +2365,8 @@
         const card = document.createElement("div");
         card.style.cssText = "width:128px;padding:10px;border:1px solid var(--border,#444);border-radius:12px;text-align:center";
         const img = document.createElement("img");
+        img.loading = "lazy";
+        img.decoding = "async";
         img.src = "/api/bedroom/icons/file?n=" + encodeURIComponent(name) + "&v=" + Date.now();
         img.alt = name;
         img.style.cssText = "width:78px;height:78px;object-fit:contain;display:block;margin:auto auto 8px";
@@ -2389,7 +2428,7 @@
         const buttons=[...weatherPackCard.querySelectorAll('button')];
         buttons.forEach(b=>b.disabled=true);
         try {
-          const check=await getJson('/api/bedroom/icons');
+          const check=await getJson('/api/bedroom/icons?names=1');
           if (!check.mounted) throw new Error('Insert or mount the microSD card first.');
           for(let i=0;i<WEATHER_SVGS.length;i++){
             const slug=WEATHER_SVGS[i];
@@ -2531,7 +2570,7 @@
         const buttons=[...weatherPackCard.querySelectorAll('button')];
         buttons.forEach(b=>b.disabled=true);
         try {
-          const check=await getJson('/api/bedroom/icons');
+          const check=await getJson('/api/bedroom/icons?names=1');
           if(!check.mounted) throw new Error('Insert or mount the microSD card first.');
           for(let i=0;i<SKYCONS_STATES.length;i++){
             const slug=SKYCONS_STATES[i];
@@ -2568,10 +2607,16 @@
     });
   }
   $("bedroomIconsBrowse").addEventListener("click", () => $("bedroomIconsFiles").click());
-  $("bedroomIconsRefresh").addEventListener("click", loadBedroomIcons);
+  $("bedroomIconsRefresh").addEventListener("click", () => loadBedroomIcons(true));
   $("bedroomIconsFiles").addEventListener("change", async () => {
     const files = Array.from($("bedroomIconsFiles").files || []);
     if (!files.length) return;
+    const reserved = files.find(file => bedroomIconIsWeatherPack(file.name));
+    if (reserved) {
+      showToast("Weather pack filename is reserved: " + reserved.name, true);
+      $("bedroomIconsFiles").value = "";
+      return;
+    }
     const invalid = files.find((file) => !bedroomIconValid(file.name) ||
       file.size < 33 || file.size > 512 * 1024 || file.type && file.type !== "image/png");
     if (invalid) {
@@ -3198,10 +3243,10 @@
     }
   };
   setInterval(() => {
-    if (portalReady && !pageLoading && !statusBusy && !document.hidden && !wallBusy && activePage() === "wallpapers") wallStatus();
+    if (portalReady && !pageLoading && !requestBusy() && !statusBusy && !document.hidden && !wallBusy && activePage() === "wallpapers") wallStatus();
   }, 5000);
   setInterval(() => {
-    if (!portalReady || pageLoading || statusBusy || wallRefreshing || document.hidden || activePage() !== "wallpapers") return;
+    if (!portalReady || pageLoading || requestBusy() || statusBusy || wallRefreshing || document.hidden || activePage() !== "wallpapers") return;
     if (wallSource === 3 || dailyRunning || ++dailyTick % 5 === 0) dailyStatus();
   }, 2000);
 
@@ -3354,7 +3399,7 @@
     });
   }
   setInterval(() => {
-    if (printerAvailable && !document.hidden &&
+    if (printerAvailable && !pageLoading && !requestBusy() && !document.hidden &&
         document.querySelector(".page.active")?.dataset.page === "printer")
       refreshPrinter();
   }, 4000);
@@ -3547,13 +3592,83 @@
     if(prefix) params.set("prefix",prefix);
     return nativePrefix+"/"+action+"?"+params;
   }
+  // Volatile browser cache only. The device remains authoritative for
+  // lifecycle operations, signed catalogue verification and live status.
+  const NATIVE_CACHE_MS=30000, OPTION_CACHE_MS=60000;
+  let nativeSnapshot=null,nativeSnapshotAt=0,nativeSnapshotRequest=null,nativeCacheEpoch=0;
+  let extensionViewAt=0,extensionViewRevision=-1,widgetSnapshot=null,widgetSnapshotAt=0,widgetRequest=null;
+  const nativeOptionCache=new Map(),nativeOptionRequests=new Map(),nativeStaticAssets=new Map();
+  function invalidateNativeCache(){
+    nativeCacheEpoch++;
+    nativeSnapshot=null;nativeSnapshotAt=0;nativeSnapshotRequest=null;
+    extensionViewAt=0;widgetSnapshot=null;widgetSnapshotAt=0;widgetRequest=null;
+    nativeOptionCache.clear();nativeOptionRequests.clear();nativeStaticAssets.clear();
+  }
+  async function fetchNativeInventory(force=false){
+    if(!force&&nativeSnapshot&&Date.now()-nativeSnapshotAt<NATIVE_CACHE_MS)return nativeSnapshot;
+    if(nativeSnapshotRequest)return nativeSnapshotRequest;
+    const epoch=nativeCacheEpoch;
+    const pending=(async()=>{
+      const data=await getJson(nativePrefix,{cache:"no-store"});
+      if(data.abi!==1||!Array.isArray(data.modules))throw new Error("Native module inventory unavailable");
+      if(epoch===nativeCacheEpoch){
+        if(Number.isInteger(data.menu_revision)&&data.menu_revision!==nativeMenuRevision){
+          nativeCacheEpoch++;
+          nativeOptionCache.clear();nativeOptionRequests.clear();nativeStaticAssets.clear();extensionViewAt=0;widgetSnapshot=null;widgetSnapshotAt=0;widgetRequest=null;
+          nativeMenuRevision=data.menu_revision;
+        }
+        nativeSnapshot=data;nativeSnapshotAt=Date.now();
+      }
+      return data;
+    })();
+    nativeSnapshotRequest=pending;
+    try{return await pending;}finally{if(nativeSnapshotRequest===pending)nativeSnapshotRequest=null;}
+  }
+  async function getNativeOptions(id,force=false){
+    const cached=nativeOptionCache.get(id);
+    if(!force&&cached&&Date.now()-cached.at<(cached.data.options.length?OPTION_CACHE_MS:5000))return cached.data;
+    if(nativeOptionRequests.has(id))return nativeOptionRequests.get(id);
+    const epoch=nativeCacheEpoch;
+    const pending=(async()=>{
+      const data=await getJson(nativeUrl("options",id),{cache:"no-store"});
+      if(!Array.isArray(data.options))throw new Error(data.message||"Module options unavailable");
+      if(epoch===nativeCacheEpoch)nativeOptionCache.set(id,{data,at:Date.now()});
+      return data;
+    })();
+    nativeOptionRequests.set(id,pending);
+    try{return await pending;}finally{if(nativeOptionRequests.get(id)===pending)nativeOptionRequests.delete(id);}
+  }
+  window.tactulaModuleOptions=getNativeOptions;
+  window.tactulaModuleWidgets=async(force=false)=>{
+    if(!force&&widgetSnapshot&&Date.now()-widgetSnapshotAt<NATIVE_CACHE_MS)return widgetSnapshot;
+    if(widgetRequest)return widgetRequest;
+    const epoch=nativeCacheEpoch;
+    const pending=(async()=>{
+      const data=await getJson("/api/modules/widgets",{cache:"no-store"});
+      if(!Array.isArray(data.widgets))throw new Error("Module widget registry unavailable");
+      if(epoch===nativeCacheEpoch){widgetSnapshot=data;widgetSnapshotAt=Date.now();}
+      return data;
+    })();
+    widgetRequest=pending;
+    try{return await pending;}finally{if(widgetRequest===pending)widgetRequest=null;}
+  };
+  // HTML/CSS are immutable during a module revision. Keep JS mount/cleanup
+  // semantics unchanged, including the fresh import used by custom pages.
+  async function nativeStaticAsset(id,name,url){
+    const key=id+":"+name;
+    if(nativeStaticAssets.has(key))return nativeStaticAssets.get(key);
+    const pending=(async()=>{const res=await fetch(url,{cache:"no-store"});if(!res.ok)throw new Error("Module asset unavailable: "+name);return res.text();})();
+    nativeStaticAssets.set(key,pending);
+    try{return await pending;}catch(e){if(nativeStaticAssets.get(key)===pending)nativeStaticAssets.delete(key);throw e;}
+  }
   let lastNativeConnections=0;
   async function refreshNativeConnections(){
     if(!nativeAvailable||activePage()!=="overview"||document.hidden)return;
     lastNativeConnections=Date.now();
     const list=document.querySelector(".connections-list");if(!list)return;
     try{
-      const data=await getJson(nativePrefix,{cache:"no-store"});
+      const data=await fetchNativeInventory(true);
+      syncNativeMenus(data);
       if(activePage()!=="overview")return;
       updateOverviewNativeWarnings(data);
       const fragment=document.createDocumentFragment();
@@ -3569,8 +3684,7 @@
   }
   async function detectNativeModules() {
     try {
-      const data=await getJson(nativePrefix,{cache:"no-store"});
-      if(data.abi!==1||!Array.isArray(data.modules))throw new Error("Native module inventory unavailable");
+      const data=await fetchNativeInventory(true);
       syncNativeMenus(data);nativeAvailable=true;
       updateOverviewNativeWarnings(data);
       if(Number.isInteger(data.menu_revision))nativeMenuRevision=data.menu_revision;
@@ -3599,7 +3713,13 @@
         const page=document.createElement("section");page.className="page";page.dataset.page=key;
         document.querySelector(".content-inner").append(page);entry={button,page,module:m};nativeMenuPages.set(key,entry);
       }
-      const label=document.createElement("span");label.textContent=m.menu.title;const glyph=extensionGraphic(extensionSymbol(extensionReleases.get(id),m));glyph.classList.add("nav-icon");entry.button.replaceChildren(glyph,label);entry.module=m;
+      const symbol=extensionSymbol(extensionReleases.get(id),m);
+      if(entry.title!==m.menu.title||entry.symbol!==symbol){
+        const label=document.createElement("span");label.textContent=m.menu.title;
+        const glyph=extensionGraphic(symbol);glyph.classList.add("nav-icon");entry.button.replaceChildren(glyph,label);
+        entry.title=m.menu.title;entry.symbol=symbol;
+      }
+      entry.module=m;
       if(entry.button.parentElement!==group)group.append(entry.button);
     }
     for(const [key,e] of nativeMenuPages)if(!wanted.has(key)){
@@ -3610,8 +3730,7 @@
     if(mediaGroup)mediaGroup.classList.toggle("hidden",!mediaGroup.querySelector("[data-nav]"));
   }
   async function renderNativeMenu(key){
-    const data=await getJson(nativePrefix,{cache:"no-store"});
-    if(!Array.isArray(data.modules))throw new Error("Native module inventory unavailable");
+    const data=await fetchNativeInventory();
     syncNativeMenus(data);
     const entry=nativeMenuPages.get(key);if(!entry)return;
     const m=entry.module,menu=m.menu,id=m.installed_id,page=entry.page;
@@ -3619,17 +3738,27 @@
     page.replaceChildren();
     if(menu.custom_page){
       const asset=name=>nativeUrl("asset",id)+"&"+new URLSearchParams({name});
-      const getAsset=async name=>{const res=await fetch(asset(name),{cache:"no-store"});if(!res.ok)throw new Error("Module asset unavailable: "+name);return res.text();};
+      const getAsset=name=>nativeStaticAsset(id,name,asset(name));
       try{
         const [html,css]=await Promise.all([getAsset("page.html"),getAsset("page.css")]);
         const style=document.createElement("style");style.textContent=css;
         const root=document.createElement("div");root.innerHTML=html;page.append(style,root);
+        if(id==="voice-assist"){
+          const header=root.querySelector(".page-header"), saveRow=root.querySelector(".voice-save-row");
+          if(header&&saveRow){
+            saveRow.classList.add("page-actions");
+            saveRow.style.marginTop="0";
+            const status=saveRow.querySelector("#voiceMessage");
+            if(status)saveRow.prepend(status);
+            header.append(saveRow);
+          }
+        }
         // Installed native modules are already trusted firmware-privileged code.
         // The browser page has equivalent portal permissions, not a sandbox.
         const script=await import(asset("page.js")+"&reload="+Date.now());
         const scoped=(action,scope)=>nativeUrl(action,id)+"&"+new URLSearchParams({scope});
         entry.cleanup=await script.mount({root,menu,isActive:()=>root.isConnected&&activePage()===key,api:{
-          options:()=>getJson(nativeUrl("options",id),{cache:"no-store"}),
+          options:()=>getNativeOptions(id,true),
           entities:()=>getJson("/api/ha/entities",{cache:"no-store"}),
           status:scope=>getJson(scoped("page",scope),{cache:"no-store"}),
           save:(scope,values)=>nativePost("fields",id,"",new URLSearchParams({scope,values:JSON.stringify(values)})),
@@ -3637,21 +3766,34 @@
         }});return;
       }catch(e){page.replaceChildren();showToast(e.message,true);}
     }
-    const heading=document.createElement("h1");heading.className="page-h1";heading.textContent=menu.title;page.append(heading);
-    const card=document.createElement("div");card.className="card";page.append(card);
-    const controls=document.createElement("div");card.append(controls);
+    const header=document.createElement("div");header.className="page-header";
+    const heading=document.createElement("h1");heading.className="page-h1";heading.textContent=menu.title;header.append(heading);
+    const descriptions={
+      "climate":"Choose climate controls and their default behaviour.",
+      "news":"Configure the news feeds used by your dashboard widgets.",
+      "weather-plus":"Configure weather entities and forecast display options.",
+      "media-player":"Choose the default Home Assistant media player.",
+      "music-assistant":"Configure the Music Assistant connection and player defaults.",
+      "calendar":"Choose calendars and configure agenda widgets."
+    };
+    const description=menu.description||descriptions[id];
+    if(description){const lede=document.createElement("p");lede.className="page-lede";lede.textContent=description;header.append(lede);}
+    const pageActions=document.createElement("div");pageActions.className="page-actions";header.append(pageActions);page.append(header);
+    const card=document.createElement("div");card.className="native-settings";page.append(card);
+    const controls=document.createElement("div");controls.className="settings-grid";card.append(controls);
     if(id==="media-player"){
-      const title=document.createElement("h2");title.className="card-title";title.textContent="Default player";card.insertBefore(title,controls);
-      const hint=document.createElement("p");hint.className="field-hint";hint.textContent="Used whenever a Media Player widget is set to Use default. Explicit widget selections are unchanged.";card.insertBefore(hint,controls);
+      const defaultCard=document.createElement("div");defaultCard.className="card";card.insertBefore(defaultCard,controls);
+      const title=document.createElement("h2");title.className="card-title";title.textContent="Default player";defaultCard.append(title);
+      const hint=document.createElement("p");hint.className="field-hint";hint.textContent="Used whenever a Media Player widget is set to Use default. Explicit widget selections are unchanged.";defaultCard.append(hint);
       const player=document.createElement("select");player.setAttribute("aria-label","Default media player");
       const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;player.append(o);};
       add("","Use default from Audio");
-      try{const result=await getJson(nativeUrl("options",id),{cache:"no-store"});for(const o of result.options||[])add(o.value,o.label);}
+      try{const result=await getNativeOptions(id);for(const o of result.options||[])add(o.value,o.label);}
       catch(e){showToast(e.message,true);}
       const saved=m.saved_config??m.config??"";
       if(saved&&![...player.options].some(o=>o.value===saved))add(saved,saved+" (saved)");
-      player.value=saved;card.insertBefore(player,controls);
-      const effective=document.createElement("p");effective.className="field-hint";card.insertBefore(effective,controls);
+      player.value=saved;defaultCard.append(player);
+      const effective=document.createElement("p");effective.className="field-hint";defaultCard.append(effective);
       const updateEffective=(entity)=>{effective.textContent=entity?"Current default: "+([...player.options].find(o=>o.value===entity)?.textContent||entity):"No default player configured.";};
       updateEffective(m.effective_default??saved);
       const save=nativeButton("Save default player",async()=>{
@@ -3666,20 +3808,21 @@
           updateEffective(actual.effective_default??actual.saved_config);showToast(result.message);
         }
         catch(e){showToast(e.message,true);}
-      });save.classList.add("btn-accent");card.insertBefore(save,controls);
+      });save.classList.add("btn-accent");const row=document.createElement("div");row.className="settings-actions";row.append(save);defaultCard.append(row);
       if(!(menu.fields||[]).length)return;
     }
     let scope="";
     let entityChoices=[];
     if((menu.fields||[]).some(f=>f.kind==="weather_entity"||f.kind==="ha_entity")){
-      try{entityChoices=(await getJson(nativeUrl("options",id),{cache:"no-store"})).options||[];}catch(e){showToast(e.message,true);}
+      try{entityChoices=(await getNativeOptions(id)).options||[];}catch(e){showToast(e.message,true);}
     }
     const scopeSelect=document.createElement("select");
     if(menu.device_selector&&((!menu.entity_policy&&!(menu.fields||[]).some(f=>f.kind==="weather_entity"))||(menu.fields||[]).some(f=>f.per_device))){
-      const label=document.createElement("label");label.className="field-label";label.textContent=id==="news"?"News feed":"Device";card.insertBefore(label,controls);card.insertBefore(scopeSelect,controls);
+      const selectorCard=document.createElement("div");selectorCard.className="card";card.insertBefore(selectorCard,controls);
+      const label=document.createElement("label");label.className="field-label";label.textContent=id==="news"?"News feed":"Device";scopeSelect.id="native-scope-"+id;label.htmlFor=scopeSelect.id;selectorCard.append(label,scopeSelect);
       const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;scopeSelect.append(o);};
       add("",id==="news"?"Select news feed":"Select device");
-      try{const options=await getJson(nativeUrl("options",id),{cache:"no-store"});for(const o of options.options||[])add(o.value,o.label);}
+      try{const options=await getNativeOptions(id);for(const o of options.options||[])add(o.value,o.label);}
       catch(e){showToast(e.message,true);}
       for(const v of Object.keys(menu.values||{}))if(v!=="_"&&![...scopeSelect.options].some(o=>o.value===v))add(v,v);
       if(scopeSelect.options.length>1)scopeSelect.selectedIndex=1;
@@ -3687,7 +3830,7 @@
     }
     let generation=0;
     async function fields(){
-      const gen=++generation;controls.replaceChildren();const inputs=[],liveAreas=new Map();
+      const gen=++generation;controls.replaceChildren();pageActions.replaceChildren();const inputs=[],liveAreas=new Map();
       const groups=menu.cards?.length?menu.cards:[{key:"",title:"Settings"}];
       for(const group of groups){
         const section=document.createElement("div");section.className="card";controls.append(section);
@@ -3745,12 +3888,18 @@
       if(inputs.length){const save=nativeButton("Save settings",async()=>{
         if(inputs.some(([,input])=>!input.reportValidity()))return;
         const values={};for(const [f,input] of inputs)values[f.key]=f.kind==="checkbox"?(input.checked?"1":"0"):input.value.trim();
-        save.disabled=true;
+        save.disabled=true;save.textContent="Saving…";const done=beginRequest();
         try{const result=await nativePost("fields",id,"",new URLSearchParams({scope,values:JSON.stringify(values)}));showToast(result.message);for(const [f,input] of inputs){if(f.kind==="password")input.value="";else{const k=f.per_device?scope:"_";menu.values??={};menu.values[k]??={};menu.values[k][f.key]=values[f.key];}}await refreshLive();}
-        catch(e){showToast(e.message,true);}finally{save.disabled=false;}
-      });save.classList.add("btn-accent");controls.append(save);}
+        catch(e){showToast(e.message,true);}finally{done();save.disabled=false;save.textContent="Save settings";}
+      });save.classList.add("btn-accent");
+        // A device-scoped menu has one aggregate save. Media default remains
+        // independently saved within its own card.
+        if(id==="media-player"){
+          const row=document.createElement("div");row.className="settings-actions settings-wide";row.append(save);controls.append(row);
+        }else pageActions.append(save);
+      }
       await refreshLive();
-      const poll=async()=>{if(gen!==generation||activePage()!==key||!controls.isConnected)return;await refreshLive();setTimeout(poll,5000);};setTimeout(poll,5000);
+      const poll=async()=>{if(gen!==generation||activePage()!==key||!controls.isConnected)return;if(!document.hidden&&!requestBusy())await refreshLive();setTimeout(poll,5000);};setTimeout(poll,5000);
     }
     scopeSelect.addEventListener("change",()=>{scope=scopeSelect.value;fields();});fields();
   }
@@ -3947,6 +4096,7 @@
   }
   async function extensionOperation(action,id="") {
     if(nativeBusy||extensionData?.busy)return;
+    invalidateNativeCache();
     try {
       const body=new URLSearchParams({action,id});
       const result=await getJson("/api/extensions/action",{method:"POST",body,cache:"no-store"});
@@ -3955,15 +4105,21 @@
     }catch(e){showToast(e.message,true);}
   }
   $("extensionRefresh").addEventListener("click",()=>extensionOperation("refresh"));
+  async function openExtensionPage(){
+    if(extensionData&&!extensionData.busy&&!nativeBusy&&extensionViewRevision===nativeMenuRevision&&
+       Date.now()-extensionViewAt<NATIVE_CACHE_MS)return;
+    await refreshNativeModules();
+  }
   async function refreshNativeModules(skipExtensions=false) {
-    const data=await getJson(nativePrefix,{cache:"no-store"});
-    if(!Array.isArray(data.modules)) throw new Error("Native module inventory unavailable");
+    const data=await fetchNativeInventory(true);
     syncNativeMenus(data); // Do not wait for catalogue/network requests to update navigation.
     if(!skipExtensions)await refreshExtensions();
     renderNativeModules(data);
     renderExtensionRecovery();
+    extensionViewAt=Date.now();extensionViewRevision=nativeMenuRevision;
   }
   async function nativePost(action,id,prefix,body) {
+    invalidateNativeCache();
     const data=await getJson(nativeUrl(action,id,prefix),{method:"POST",body,cache:"no-store"});
     if(!data.success) throw new Error(data.message||"Module operation failed");
     if(action==="stop"||action==="remove"){
@@ -4086,7 +4242,7 @@
   // One scheduler for the Overview traffic. Never launch another status,
   // preview or Bambu request until the previous response has been consumed.
   async function backgroundTick() {
-    if (!portalReady || pageLoading || statusBusy || previewBusy || overviewBambuPolling ||
+    if (!portalReady || pageLoading || requestBusy() || statusBusy || previewBusy || overviewBambuPolling ||
         (document.hidden && !awaitingOtaRestart)) return;
     const now = Date.now();
     const interval = awaitingOtaRestart ? 2000 : p4DiagnosticsAvailable ? 10000 : 5000;

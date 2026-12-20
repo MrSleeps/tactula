@@ -224,9 +224,9 @@
                          autocomplete="new-password" placeholder="8 to 64 characters" />
                   <p class="field-hint">Set a password to enable authentication, or enter a new one to change it.</p>
                 </div>
-                <div class="maintenance-actions">
-                  <button type="button" class="btn primary" id="authSet">Enable authentication</button>
+                <div class="maintenance-actions settings-actions">
                   <button type="button" class="btn btn-danger hidden" id="authDisable">Disable authentication</button>
+                  <button type="button" class="btn primary" id="authSet">Enable authentication</button>
                 </div>
                 <p class="field-hint">Your browser displays the standard sign-in prompt.
                   The username is always admin. This uses HTTP, not HTTPS: enable it only on a trusted network,
@@ -243,9 +243,9 @@
                   <label class="field-label" for="devicePinConfirm">Confirm firmware PIN</label>
                   <input type="password" id="devicePinConfirm" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" />
                 </div>
-                <div class="maintenance-actions">
-                  <button type="button" class="btn primary" id="devicePinSet">Set PIN</button>
+                <div class="maintenance-actions settings-actions">
                   <button type="button" class="btn btn-danger hidden" id="devicePinClear">Remove PIN</button>
+                  <button type="button" class="btn primary" id="devicePinSet">Set PIN</button>
                 </div>
                 <p class="field-hint">Set the firmware PIN here and choose whether to require it under Maintenance. By default, a configured PIN is required for every physical firmware installation, including web-requested touchscreen confirmations. Explicitly enabled Home Assistant installation and manual web firmware uploads are unchanged. Protect this portal with a password to prevent others changing the PIN. The PIN is never shown or included in backups.</p>
               </div>
@@ -260,9 +260,9 @@
                   <label class="field-label" for="widgetPinConfirm">Confirm dashboard PIN</label>
                   <input type="password" id="widgetPinConfirm" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" autocomplete="new-password" />
                 </div>
-                <div class="maintenance-actions">
-                  <button type="button" class="btn primary" id="widgetPinSet">Set PIN</button>
+                <div class="maintenance-actions settings-actions">
                   <button type="button" class="btn btn-danger hidden" id="widgetPinClear">Remove PIN</button>
+                  <button type="button" class="btn primary" id="widgetPinSet">Set PIN</button>
                 </div>
                 <p class="field-hint">Shared by protected widgets, the editor, quick settings and automatic locking. Widget unlocks last 30 seconds. Separate from firmware installation. Enable web authentication to protect changes.</p>
               </div>
@@ -312,7 +312,7 @@
                   </select>
                   <p class="field-hint">Require the dashboard PIN after inactivity or restart. Home Assistant and MQTT continue operating.</p>
                 </div>
-                <div class="maintenance-actions">
+                <div class="maintenance-actions settings-actions">
                   <button type="button" class="btn primary" id="dashboardSecuritySave">Save dashboard security</button>
                 </div>
               </div>
@@ -353,12 +353,12 @@
                   <div class="field"><label class="field-label" for="setupHaUrl">Home Assistant address</label><input type="text" id="setupHaUrl" placeholder="http://192.168.1.10:8123" autocomplete="off" /></div>
                   <div class="field"><label class="field-label" for="setupHaToken">Long-lived access token</label><input type="password" id="setupHaToken" autocomplete="new-password" placeholder="Paste token" /></div>
                 </div>
-                <div class="maintenance-actions"><button class="btn btn-accent" type="button" id="setupHaConnect">Save and connect</button><button class="btn" type="button" id="setupHaCheck">Check connection</button></div>
+                <div class="maintenance-actions settings-actions"><button class="btn" type="button" id="setupHaCheck">Check connection</button><button class="btn btn-accent" type="button" id="setupHaConnect">Save and connect</button></div>
                 <p class="field-hint" id="setupHaStatus" role="status" aria-live="polite">Checking connection...</p>
                 <div class="hidden" id="setupStarterStep">
                   <div class="card-head"><h3 class="card-title">2. Create your dashboard</h3></div>
                   <p class="field-hint">Choose optional weather and up to four controls or sensors. A clock is included automatically. Nothing is selected for you.</p>
-                  <div class="maintenance-actions"><button class="btn" type="button" id="setupFetchEntities">Load entities from Home Assistant</button></div>
+                  <div class="maintenance-actions settings-actions"><button class="btn" type="button" id="setupFetchEntities">Load entities from Home Assistant</button></div>
                   <div class="field"><label class="field-label" for="setupWeather">Weather</label><select id="setupWeather"><option value="">Clock only (no weather)</option></select></div>
                   <div class="field"><label class="field-label" for="setupEntitySearch">Find entities</label><input id="setupEntitySearch" type="search" placeholder="Search by name or entity ID" /></div>
                   <p class="field-hint" id="setupEntityCount">0 of 4 selected</p>
@@ -458,6 +458,7 @@
             <section class="page" data-page="debug">
               <div class="page-header">
                 <h1 class="page-h1">Debug</h1>
+                <p class="page-lede">Inspect device logs, memory and display diagnostics.</p>
               </div>
               <div class="card">
                 <label class="check-row standalone">
@@ -534,7 +535,7 @@
               <div id="deckIconsSection"></div>
               <div class="card" id="weatherIconPacksCard">
                 <h2 class="card-title">Weather icon packs</h2>
-                <p class="maintenance-copy">Install static Meteocons or animated Tactula Outline artwork onto the microSD card. Compatible P4 devices also receive high-resolution frames for weather popups. Select the artwork style in your weather clock settings.</p>
+                <p class="maintenance-copy">Install static Meteocons or animated Tactula Outline artwork onto the microSD card. Compatible P4 devices also receive high-resolution frames for weather popups. Select the artwork style in your weather clock settings. Pack files are stored separately from custom icons.</p>
                 <div class="field">
                   <div class="maintenance-actions">
                     <button type="button" class="btn" data-wclock-install="fill">Install / update Fill</button>
@@ -1775,9 +1776,9 @@
                     <p class="field-hint">Stored on this device. Existing tokens are never shown in the browser.</p>
                   </div>
                 </div>
-                <div class="dk-row">
-                  <button type="button" class="btn btn-accent" id="dkHaSave">Save and connect</button>
+                <div class="dk-row settings-actions">
                   <button type="button" class="btn" id="dkHaForget">Forget connection</button>
+                  <button type="button" class="btn btn-accent" id="dkHaSave">Save and connect</button>
                 </div>
                 <div class="dk-status">
                   <span class="dk-dot" id="dkHaDot"></span><span id="dkHaState">checking...</span>
@@ -1835,9 +1836,9 @@
                     Your chosen device name appears in Home Assistant under Settings &gt; Devices &gt; MQTT.
                     Needs the MQTT integration and a broker such as the Mosquitto add-on.
                   </p>
-                  <div class="maintenance-actions" style="margin-top:18px">
-                    <button type="button" class="btn btn-accent" id="mqttSaveInline">Save MQTT settings</button>
+                  <div class="maintenance-actions settings-actions" style="margin-top:18px">
                     <span class="field-hint" id="mqttUnsavedHint" role="status">Settings saved</span>
+                    <button type="button" class="btn btn-accent" id="mqttSaveInline">Save MQTT settings</button>
                   </div>
                 </div>
               </form>
@@ -1919,7 +1920,7 @@
                       <input type="password" id="prCode" name="code" maxlength="80" autocomplete="new-password" placeholder="Leave blank to keep saved code" />
                     </div>
                   </div>
-                  <div class="maintenance-actions" style="margin-top:18px">
+                  <div class="maintenance-actions settings-actions" style="margin-top:18px">
                     <button type="button" class="btn" id="prDiscover">Find in Home Assistant</button>
                     <button type="submit" class="btn btn-accent" id="prSave">Save printer</button>
                   </div>
@@ -1977,9 +1978,10 @@
                   ><span class="check-text"><strong>Use the microSD card</strong></span></label
                 >
                 <p id="sdState" class="field-hint" role="status" style="white-space: pre-line">Checking microSD card...</p>
-                <div class="maintenance-actions">
+                <div class="maintenance-actions settings-actions">
+                  <button type="button" class="btn btn-danger hidden" id="sdFormat">Format card</button>
                   <button type="button" class="btn btn-accent" id="sdSave" disabled>Save and restart</button
-                  ><button type="button" class="btn btn-danger hidden" id="sdFormat">Format card</button>
+                  >
                 </div>
                 <p class="field-hint">
                   Format card erases the card and creates one FAT partition the deck can read. Use it when
@@ -2182,13 +2184,13 @@
         </main>
       </div>
 
-      <div class="save-bar hidden" id="saveBar">
+      <div class="save-bar page-actions hidden" id="saveBar">
         <div class="save-bar-inner">
           <div class="save-meta clean" id="saveMeta">
             <span class="dot"></span><span class="txt">All saved</span>
           </div>
-          <button type="button" class="btn btn-lg" id="revertBtn">Revert changes</button
-          ><button type="button" class="btn btn-accent btn-lg" id="saveBtn">
+          <button type="button" class="btn" id="revertBtn">Revert changes</button
+          ><button type="button" class="btn btn-accent" id="saveBtn">
             <span class="gl"></span><span id="saveBtnText">Save settings</span>
           </button>
         </div>

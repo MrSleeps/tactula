@@ -2,6 +2,7 @@
 #include "debug_log.h"
 #include "runtime_diagnostics.h"
 #include "deck_ui_int.h"
+#include "deck_icon_storage.h"
 #include "deck_date_format.h"
 #include <esp_random.h>
 
@@ -471,7 +472,7 @@ void updateClock(bool force) {
     if (known && s_frameClockDef.weatherIcons == 3 && wallOnSd()) {
       String slug = outlineWeatherSlug(state);
       slug.replace("-", "_");
-      path = String("/touchdeck/icons/bedroom/wc_outline_anim_") + slug + "_off.png";
+      path = deck::iconReadPath(String("wc_outline_anim_") + slug + "_off.png");
     }
     if (path != s_weatherStillPath || (path.length() && !s_weatherStillBuf && millis()-s_weatherRetryAt>=30000)) {
       s_weatherRetryAt=millis();

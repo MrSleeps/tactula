@@ -8,6 +8,7 @@
 #include "debug_log.h"
 #include "deck_ui_int.h"
 #include "deck_sd.h"
+#include "deck_icon_storage.h"
 #define LODEPNG_NO_COMPILE_CPP
 #include <src/libs/lodepng/lodepng.h>
 #include <math.h>
@@ -232,7 +233,7 @@ lv_draw_buf_t* loadTilePng(const String& path, bool explicitImage, bool& opened)
                           ((uint32_t)header[22] << 8) | header[23];
   bool hdSkycons = false;
 #if defined(BOARD_IS_JC8012P4A1C)
-  hdSkycons = path.startsWith("/touchdeck/icons/bedroom/wc_sky_hd_") && path.endsWith("_off.png") && width == 1280 && height == 160;
+  hdSkycons = path.indexOf("/wc_sky_hd_") >= 0 && path.endsWith("_off.png") && width == 1280 && height == 160;
 #endif
   if (!width || !height || (!hdSkycons && (width > 512 || height > 512))) {
     debugSerial.printf("Deck: tile PNG dimensions invalid: %s\n", path.c_str());
@@ -315,7 +316,7 @@ static void setTilePng(TileRt& r, const String& name, bool force) {
   }
   if (!force && r.pngSource == name) return;
 
-  const String path = String("/touchdeck/icons/bedroom/") + name;
+  const String path = deck::iconReadPath(name);
   const String& selected = r.pngState == 1 ? r.def->onImage : r.def->offImage;
   const bool explicitImage = !selected.isEmpty();
   bool opened = false;

@@ -1335,7 +1335,9 @@ void placePage(int page) {
   s_zonesDirty = true;
 }
 
+static bool s_profileDeckBuild = false;
 void buildPages() {
+  const uint32_t start = millis();
   fxQuiet();  // tiles get their first state: no animations
   const int w = logicalW();
   if (themeUsesWallpaper(s_theme)) {
@@ -1344,6 +1346,7 @@ void buildPages() {
              cinematic && !themeUsesGlassMode(s_theme) ? max<int>(dispSettings.glassDim, 35) : dispSettings.glassDim);
   }
   else wallFree();
+  const uint32_t wallDone = millis();
   s_count = 0;
   s_tiles.clear();
   s_zonesDirty = true;
@@ -1354,7 +1357,11 @@ void buildPages() {
     if (s_count >= MAX_PAGES) break;
     if (!pd.shown || pd.buttonOnly) continue;
     if (s_keepPage.length() && pd.id == s_keepPage) keep = s_count;
+    const uint32_t pageStart = millis();
     addTilesPage(pd);
+    if (s_profileDeckBuild)
+      debugSerial.printf("Deck rebuild: page %s (%u tiles) %lu ms\n", pd.id.c_str(),
+                         (unsigned)pd.tiles.size(), (unsigned long)(millis() - pageStart));
   }
   if (s_buttonCleanup) s_buttonPage = "";
   // Append only the explicitly opened subpage, in its own column.
@@ -1368,6 +1375,7 @@ void buildPages() {
   }
   if (s_buttonPage.length() &&
       (!s_count || s_pages[s_count - 1].def->id != s_buttonPage)) s_buttonPage = "";
+  const uint32_t pagesDone = millis();
   const bool byId = s_keepPage.length() > 0;
   s_keepPage = "";
 
@@ -1440,8 +1448,15 @@ void buildPages() {
   debugSerial.printf("Deck: glass %u baked, %u reused, %lu ms\n", baked, reused, (unsigned long)bakeMs);
   s_lastMinute = -1;
   s_lastWifi = -1;
+  const uint32_t glassDone = millis();
   buildQuickPanel();
+  const uint32_t panelDone = millis();
   collectEntities();
+  if (s_profileDeckBuild)
+    debugSerial.printf("Deck rebuild: wallpaper %lu ms, pages %lu ms, navigation/glass %lu ms, quick panel %lu ms, entities %lu ms\n",
+                       (unsigned long)(wallDone - start), (unsigned long)(pagesDone - wallDone),
+                       (unsigned long)(glassDone - pagesDone), (unsigned long)(panelDone - glassDone),
+                       (unsigned long)(millis() - panelDone));
 }
 
 void setPager(int page) {
@@ -2777,12 +2792,16 @@ bool deckApplyConfig(const String& text, String& err) {
   stopGestures();
   s_keepPage = activePageId();
   destroyPages(true);
+  const uint32_t destroyed = millis();
   s_cfg = std::move(next);
   s_buttonPage = s_buttonRequest = "";
   s_buttonCleanup = false;
   s_navAt = millis();
   s_navHeld = false;
+  s_profileDeckBuild = true;
   buildPages();
+  s_profileDeckBuild = false;
+  debugSerial.printf("Deck rebuild: teardown %lu ms\n", (unsigned long)(destroyed - renderStart));
   s_deckBootSource = "/deck.json";
   s_deckBootError = "";
   s_gen++;

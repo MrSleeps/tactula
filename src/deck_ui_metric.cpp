@@ -1,6 +1,7 @@
 // Home Assistant and HTTP sensor charts, rows and clock layout.
 #include "debug_log.h"
 #include "deck_ui_int.h"
+#include "deck_icon_storage.h"
 
 namespace deckui {
 
@@ -297,7 +298,8 @@ static void resizeSkyconsFrame(const lv_draw_buf_t& atlas, int index, lv_draw_bu
 }
 
 static String hdFramePath(const String& atlas, int frame) {
-  return atlas.substring(0, atlas.length() - 8) + "_f" + String(frame) + "_off.png";
+  const String name = atlas.substring(atlas.lastIndexOf('/') + 1, atlas.length() - 8) + "_f" + String(frame) + "_off.png";
+  return deck::iconReadPath(name);
 }
 
 static void loadSkyconsFrames(lv_obj_t* image, const String& path, int size) {
@@ -406,7 +408,7 @@ bool nativeWeatherArtwork(lv_obj_t* label,const char* condition,int size,bool en
   if(!enabled||!condition||!*condition||size<16||!deck::wallOnSd())return hide();
   size=std::min(size,SKYCONS_FRAME_SIZE);
   String slug=outlineWeatherSlug(String(condition));slug.replace("-","_");
-  String source=String("B:/touchdeck/icons/bedroom/wc_outline_anim_")+slug+"_off.png";
+  String source=String("B:")+deck::iconReadPath(String("wc_outline_anim_")+slug+"_off.png");
   if(!viewport){
     viewport=lv_obj_create(label);lv_obj_remove_style_all(viewport);
     lv_obj_remove_flag(viewport,(lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_OVERFLOW_VISIBLE));
@@ -512,10 +514,10 @@ static void updateWeatherClockImage(TileRt& r, const String& state, bool reloadS
   }
   String safe = slug;
   safe.replace("-", "_");
-  String source = String("B:/touchdeck/icons/bedroom/wc_") + style + "_" + safe + "_off.png";
+  String source = String("B:") + deck::iconReadPath(String("wc_") + style + "_" + safe + "_off.png");
 #if defined(BOARD_IS_JC8012P4A1C)
   if (skycons && preferHd) {
-    const String hd = String("B:/touchdeck/icons/bedroom/wc_outline_hd_") + safe + "_off.png";
+    const String hd = String("B:") + deck::iconReadPath(String("wc_outline_hd_") + safe + "_off.png");
     if (deck::wallFs().exists(hdFramePath(hd.substring(2), 0)) ||
         deck::wallFs().exists(hd.substring(2))) source = hd;
   }

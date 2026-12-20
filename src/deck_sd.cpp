@@ -1,5 +1,9 @@
 #include "debug_log.h"
 #include "deck_sd.h"
+#include "deck_icon_storage.h"
+#include <dirent.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include "deck_wall.h"
 #include "deck_config.h"
 #include "tactula_settings.h"
@@ -29,6 +33,7 @@ constexpr int SD_CLK_PIN=43, SD_CMD_PIN=44, SD_D0_PIN=39, SD_D1_PIN=40,
 #include <driver/spi_master.h>
 #include <freertos/semphr.h>
 #include <esp_log.h>
+#include <esp_task_wdt.h>
 #include <esp_heap_caps.h>
 #include <diskio_impl.h>
 #include <diskio_sdmmc.h>
@@ -47,6 +52,7 @@ namespace deck {
 namespace {
 
 bool s_mounted = false;
+bool s_weatherAssetsMigrated = false;
 std::atomic<bool> s_companionCache{false};
 const char* s_error = "";  // why an enabled card is not mounted
 const char* s_mode = "";   // bus the card mounted on
@@ -506,9 +512,64 @@ sdmmc_card_t* mountCard() {
   return card;
 }
 
+// Run before the display starts using SD assets. Rename only regular files
+// matching the reserved weather pack names, never overwrite a destination.
+// The marker is written only after a complete scan and successful moves.
+void migrateWeatherAssets() {
+  const char* marker = "/tactula/icons/weather/.layout-v1";
+  if (s_fs.exists(marker)) { s_weatherAssetsMigrated = true; return; }
+  if ((!s_fs.exists("/tactula") && !s_fs.mkdir("/tactula")) ||
+      (!s_fs.exists("/tactula/icons") && !s_fs.mkdir("/tactula/icons")) ||
+      (!s_fs.exists(WEATHER_ICON_DIR) && !s_fs.mkdir(WEATHER_ICON_DIR))) return;
+  const String folder = String("/sd") + CUSTOM_ICON_DIR;
+  DIR* dir = opendir(folder.c_str());
+  if (!dir && errno != ENOENT) return;
+  // Collect names before renaming; FAT directory iteration may be disturbed
+  // by changing entries while the directory cursor is open.
+  std::vector<String> names;
+  bool ok = true;
+  const bool watched = esp_task_wdt_status(nullptr) == ESP_OK;
+  if (dir) {
+    while (true) {
+      errno = 0;
+      const auto* entry = readdir(dir);
+      if (!entry) { if (errno) ok = false; break; }
+      if (watched) esp_task_wdt_reset();
+      if (!weatherAssetName(entry->d_name)) continue;
+      if (entry->d_type == DT_UNKNOWN) {
+        struct stat info {};
+        if (stat((folder + "/" + entry->d_name).c_str(), &info) != 0) { ok = false; continue; }
+        if (!S_ISREG(info.st_mode)) continue;
+      } else if (entry->d_type != DT_REG) continue;
+      if (names.size() >= 512) { ok = false; break; }
+      names.emplace_back(entry->d_name);
+    }
+    closedir(dir);
+  }
+  unsigned moved = 0;
+  for (const String& name : names) {
+    const String oldPath = String(CUSTOM_ICON_DIR) + "/" + name;
+    const String newPath = iconStoragePath(name);
+    if (watched) esp_task_wdt_reset();
+    if (s_fs.exists(newPath)) continue; // retain any conflicting legacy file
+    if (s_fs.rename(oldPath, newPath)) ++moved;
+    else ok = false;
+    delay(1);
+  }
+  if (ok) {
+    File file = s_fs.open(marker, "w");
+    if (file) {
+      file.close();
+      s_weatherAssetsMigrated = true;
+    }
+  }
+  debugSerial.printf("Deck: weather asset migration moved=%u complete=%d\n", moved, s_weatherAssetsMigrated);
+}
+
 }  // namespace
 
 bool wallOnSd() { return s_mounted; }
+bool weatherAssetsMigrated() { return s_weatherAssetsMigrated; }
 const char* wallSdError() { return s_error; }
 const char* wallSdMode() { return s_mode; }
 const char* wallSdmmcError() { return s_sdmmcError; }
@@ -602,6 +663,7 @@ void wallStorageBegin() {
     s_mode = "";
     return;
   }
+  migrateWeatherAssets();
   wallRebuildIndex();
   debugSerial.println("Deck: SD galleries mounted");
 }

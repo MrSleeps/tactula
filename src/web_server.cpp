@@ -37,6 +37,7 @@
 #include "deck_icons.h"
 #include "deck_wall.h"
 #include "deck_sd.h"
+#include "deck_icon_storage.h"
 #include "deck_daily.h"
 #include "deck_updates.h"
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
@@ -55,6 +56,8 @@
 #include <esp_err.h>
 #include "web_pool.h"
 #include <errno.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <ArduinoJson.h>
 #include <Update.h>
 #include <esp_task_wdt.h>
@@ -3257,8 +3260,8 @@ static void handleBrandRemove() {
 
 // --- Bedroom PNG icons on microSD --------------------------------------------
 // Fixed directory, strict filenames, bounded streaming; never accept paths.
-static const char* const BEDROOM_ICON_DIR = "/touchdeck/icons/bedroom";
-static const char* const BEDROOM_ICON_TEMP = "/touchdeck/icons/bedroom/.upload";
+static const char* const BEDROOM_ICON_DIR = deck::CUSTOM_ICON_DIR;
+static const char* const BEDROOM_ICON_TEMP = "/tactula/icons/.upload";
 static constexpr size_t BEDROOM_ICON_MAX = 512 * 1024;
 static File bedroomIconUpload;
 static String bedroomIconError;
@@ -3280,7 +3283,7 @@ static bool bedroomIconName(const String& name) {
 }
 
 static String bedroomIconPath(const String& name) {
-  return String(BEDROOM_ICON_DIR) + "/" + name;
+  return deck::iconStoragePath(name);
 }
 static void bedroomIconCleanup() {
   if (bedroomIconUpload) bedroomIconUpload.close();
@@ -3314,21 +3317,158 @@ static const char* bedroomIconPngError(const String& name) {
   return nullptr;
 }
 
+// Store the index beside the SD galleries, not in LittleFS: a replacement
+// card carries its own index. The JSON document is allocated in PSRAM and
+// kept in memory so repeated editor/gallery visits need no SD I/O.
+static const char* const BEDROOM_ICON_INDEX = "/touchdeck/.bedroom-icons.json";
+static const char* const BEDROOM_ICON_INDEX_TEMP = "/touchdeck/.bedroom-icons.tmp";
+static constexpr size_t BEDROOM_ICON_INDEX_MAX = 256 * 1024;
+static bool bedroomIconIndexReady = false;
+static JsonDocument& bedroomIconIndex() {
+  static JsonDocument doc(psramJson());
+  return doc;
+}
+
+static bool bedroomIconReadIndex() {
+  auto& index = bedroomIconIndex();
+  index.clear();
+  File file = deck::wallFs().open(BEDROOM_ICON_INDEX, "r");
+  if (!file || !file.size() || file.size() > BEDROOM_ICON_INDEX_MAX) return false;
+  const auto error = deserializeJson(index, file);
+  file.close();
+  if (error || index.overflowed() || index["version"] != 2 || !index["files"].is<JsonArray>()) {
+    index.clear();
+    return false;
+  }
+  for (JsonObjectConst item : index["files"].as<JsonArrayConst>()) {
+    const char* name = item["name"] | "";
+    if (!bedroomIconName(name) || deck::weatherAssetName(name)) { index.clear(); return false; }
+  }
+  bedroomIconIndexReady = true;
+  debugSerial.printf("Deck: PNG icon index loaded (%u names)\n", (unsigned)index["files"].size());
+  return true;
+}
+
+// Invalidate the persisted index BEFORE changing the directory. A reset
+// during upload/delete will therefore rebuild from the actual files rather
+// than trust stale metadata. The RAM index is still available for updating.
+static bool bedroomIconInvalidateIndexFile() {
+  auto& fs = deck::wallFs();
+  return !fs.exists(BEDROOM_ICON_INDEX) || fs.remove(BEDROOM_ICON_INDEX);
+}
+
+static bool bedroomIconWriteIndex() {
+  auto& index = bedroomIconIndex();
+  const size_t bytes = measureJson(index);
+  if (!bedroomIconIndexReady || index.overflowed() || bytes > BEDROOM_ICON_INDEX_MAX) return false;
+  auto& fs = deck::wallFs();
+  if (!bedroomIconInvalidateIndexFile()) return false;
+  fs.remove(BEDROOM_ICON_INDEX_TEMP);
+  File file = fs.open(BEDROOM_ICON_INDEX_TEMP, "w");
+  if (!file) return false;
+  const size_t written = serializeJson(index, file);
+  file.close();
+  if (written != bytes || !fs.rename(BEDROOM_ICON_INDEX_TEMP, BEDROOM_ICON_INDEX)) {
+    fs.remove(BEDROOM_ICON_INDEX_TEMP);
+    return false;
+  }
+  return true;
+}
+
+static bool bedroomIconRebuildIndex() {
+  const uint32_t started = millis();
+  auto& index = bedroomIconIndex();
+  bedroomIconIndexReady = false;
+  index.clear();
+  if (!bedroomIconInvalidateIndexFile()) return false;
+  index["version"] = 2;
+  JsonArray files = index["files"].to<JsonArray>();
+  const String path = String("/sd") + BEDROOM_ICON_DIR;
+  DIR* dir = opendir(path.c_str());
+  if (dir) {
+    int readError = 0;
+    while (true) {
+      errno = 0;
+      const struct dirent* entry = readdir(dir);
+      if (!entry) { readError = errno; break; }
+      if (!bedroomIconName(entry->d_name) || deck::weatherAssetName(entry->d_name)) continue;
+      if (entry->d_type == DT_UNKNOWN) {
+        const String filePath = path + "/" + entry->d_name;
+        struct stat info {};
+        if (stat(filePath.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) continue;
+      } else if (entry->d_type != DT_REG) continue;
+      files.add<JsonObject>()["name"] = String(entry->d_name);
+    }
+    closedir(dir);
+    if (readError) { index.clear(); return false; }
+  } else if (errno != ENOENT) {
+    index.clear();
+    return false;
+  }
+  if (index.overflowed()) { index.clear(); return false; }
+  bedroomIconIndexReady = true;
+  const bool persisted = bedroomIconWriteIndex();
+  debugSerial.printf("Deck: PNG icon index rebuilt (%u names, %lu ms, persisted=%d)\n",
+                     (unsigned)files.size(), (unsigned long)(millis() - started), persisted);
+  return true;
+}
+
+static bool bedroomIconPrepareChange() {
+  // When missing, don't scan on the upload path. The next list will build it.
+  if (!bedroomIconIndexReady) bedroomIconReadIndex();
+  return bedroomIconInvalidateIndexFile();
+}
+
+static void bedroomIconUpdateIndex(const String& name, bool added) {
+  if (!bedroomIconIndexReady) return;
+  auto& index = bedroomIconIndex();
+  JsonArray files = index["files"].as<JsonArray>();
+  bool found = false;
+  for (size_t i = 0; i < files.size(); ++i) {
+    if (name != (files[i]["name"] | "")) continue;
+    found = true;
+    if (!added) files.remove(i);
+    break;
+  }
+  if (added && !found) files.add<JsonObject>()["name"] = name;
+  if (index.overflowed()) {
+    bedroomIconIndexReady = false;
+    index.clear();
+    return;
+  }
+  if (!bedroomIconWriteIndex())
+    debugSerial.println("Deck: PNG icon index not persisted; will rebuild after restart");
+}
+
 static void handleBedroomIconList() {
-  JsonDocument doc;
+  JsonDocument doc(psramJson());
 #if defined(BOARD_IS_JC8012P4A1C)
   doc["skyconsHdFrameSize"] = 160;
 #endif
   doc["mounted"] = deck::wallOnSd();
   JsonArray files = doc["files"].to<JsonArray>();
-  if (deck::wallOnSd()) {
+  if (!deck::wallOnSd()) {
+    bedroomIconIndexReady = false;
+    bedroomIconIndex().clear();
+  } else if (server.arg("names") == "1") {
+    const bool refresh = server.arg("refresh") == "1";
+    if (refresh || (!bedroomIconIndexReady && !bedroomIconReadIndex())) {
+      if (!bedroomIconRebuildIndex()) {
+        sendJsonMessage(500, false, "Could not rebuild the icon index");
+        return;
+      }
+    }
+    for (JsonObjectConst item : bedroomIconIndex()["files"].as<JsonArrayConst>())
+      files.add<JsonObject>()["name"] = item["name"].as<String>();
+  } else {
+    // Keep the original name + size response for existing API clients.
     File dir = deck::wallFs().open(BEDROOM_ICON_DIR);
     if (dir && dir.isDirectory()) {
       for (File file = dir.openNextFile(); file; file = dir.openNextFile()) {
         String name = file.name();
         const int slash = name.lastIndexOf('/');
         if (slash >= 0) name = name.substring(slash + 1);
-        if (!file.isDirectory() && bedroomIconName(name)) {
+        if (!file.isDirectory() && bedroomIconName(name) && !deck::weatherAssetName(name)) {
           JsonObject item = files.add<JsonObject>();
           item["name"] = name;
           item["size"] = file.size();
@@ -3337,6 +3477,10 @@ static void handleBedroomIconList() {
       }
       dir.close();
     }
+  }
+  if (doc.overflowed()) {
+    sendJsonMessage(503, false, "Not enough memory for the icon list");
+    return;
   }
   String out;
   serializeJson(doc, out);
@@ -3349,7 +3493,7 @@ static void handleBedroomIconFile() {
     sendJsonMessage(404, false, "icon not found");
     return;
   }
-  File file = deck::wallFs().open(bedroomIconPath(name), "r");
+  File file = deck::wallFs().open(deck::iconReadPath(name), "r");
   if (!file || file.isDirectory()) {
     sendJsonMessage(404, false, "icon not found");
     return;
@@ -3369,10 +3513,15 @@ static void handleBedroomIconUpload() {
     else if (!bedroomIconName(server.arg("n"))) bedroomIconError = "use lowercase name_on.png or name_off.png";
     else if (up.name != "icon") bedroomIconError = "expected a PNG file named icon";
     else {
-      deck::wallFs().mkdir("/touchdeck");
-      deck::wallFs().mkdir("/touchdeck/icons");
-      if (!deck::wallFs().exists(BEDROOM_ICON_DIR) && !deck::wallFs().mkdir(BEDROOM_ICON_DIR))
-        bedroomIconError = "cannot create bedroom icons folder";
+      deck::wallFs().mkdir("/tactula");
+      deck::wallFs().mkdir("/tactula/icons");
+      if (!deck::weatherAssetName(server.arg("n"))) {
+        deck::wallFs().mkdir("/touchdeck");
+        deck::wallFs().mkdir("/touchdeck/icons");
+      }
+      const char* dir = deck::weatherAssetName(server.arg("n")) ? deck::WEATHER_ICON_DIR : BEDROOM_ICON_DIR;
+      if (!deck::wallFs().exists(dir) && !deck::wallFs().mkdir(dir))
+        bedroomIconError = "cannot create icon folder";
       if (!bedroomIconError.length()) {
         bedroomIconUpload = deck::wallFs().open(BEDROOM_ICON_TEMP, "w");
         if (!bedroomIconUpload) bedroomIconError = "cannot create temporary icon file";
@@ -3409,6 +3558,11 @@ static void handleBedroomIconFinish() {
   if (!err.length() && (!multipartRequest() || bedroomIconParts != 1 || !bedroomIconComplete))
     err = "expected one complete PNG upload";
   if (!err.length() && !bedroomIconName(name)) err = "invalid icon filename";
+  bool indexPrepared = false;
+  if (!err.length() && !deck::weatherAssetName(name)) {
+    indexPrepared = bedroomIconPrepareChange();
+    if (!indexPrepared) err = "could not invalidate icon index";
+  }
   if (!err.length()) {
     // Preserve the old icon if committing the replacement fails.
     const String dest = bedroomIconPath(name);
@@ -3424,8 +3578,10 @@ static void handleBedroomIconFinish() {
   }
   bedroomIconCleanup();
   if (err.length()) {
+    if (indexPrepared) { bedroomIconIndexReady = false; bedroomIconIndex().clear(); }
     sendJsonMessage(400, false, err.c_str());
   } else {
+    if (indexPrepared) bedroomIconUpdateIndex(name, true);
     deckBedroomIconsChanged(name);
     sendJsonMessage(200, true, "Icon uploaded; display refreshing.");
   }
@@ -3434,8 +3590,13 @@ static void handleBedroomIconDelete() {
   const String name = server.arg("n");
   if (!deck::wallOnSd()) sendJsonMessage(409, false, "microSD card is not mounted");
   else if (!bedroomIconName(name)) sendJsonMessage(400, false, "invalid filename");
-  else if (!deck::wallFs().remove(bedroomIconPath(name))) sendJsonMessage(404, false, "icon not found");
-  else {
+  else if (deck::weatherAssetName(name)) sendJsonMessage(400, false, "managed weather pack asset");
+  else if (!bedroomIconPrepareChange()) sendJsonMessage(500, false, "could not invalidate icon index");
+  else if (!deck::wallFs().remove(bedroomIconPath(name))) {
+    bedroomIconIndexReady = false; bedroomIconIndex().clear();
+    sendJsonMessage(404, false, "icon not found");
+  } else {
+    bedroomIconUpdateIndex(name, false);
     deckBedroomIconsChanged(name);
     sendJsonMessage(200, true, "Icon deleted; display refreshing.");
   }

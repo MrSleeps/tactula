@@ -4,9 +4,10 @@
 #include "tactula_settings.h"
 #include "deck_ui.h"
 #include "deck_touch.h"
+#include "deck_sd.h"
+#include "deck_sys.h"
 #include <time.h>
 #if defined(BOARD_IS_JC8012P4A1C)
-#include "deck_sd.h"
 #include "p4_board.h"
 #include <esp_system.h>
 #endif
@@ -159,8 +160,18 @@ void updateBacklightControl() {
 #if defined(BOARD_IS_JC8012P4A1C)
   if (deckScanoutHoldActive() || !p4Board::hasPresentedFrame()) return;
 #endif
-  // An OTA progress screen must be visible even when normal brightness is
+  // An update or migration progress screen must be visible even when normal brightness is
   // zero. Do not mutate saved/manual/night/idle settings.
+  if (getScreenState() == SCREEN_MIGRATION) {
+    const uint8_t bootBrightness = brightness ? brightness : 153;
+    g_fade_ms = g_next_fade_ms = 0;
+    if (g_target != bootBrightness || lastAppliedBrightness != bootBrightness) {
+      g_target = bootBrightness;
+      setBacklight(bootBrightness);
+    }
+    g_backlight_refresh = true;
+    return;
+  }
   if (getScreenState() == SCREEN_OTA_UPDATE) {
     g_fade_ms = 0;
     g_next_fade_ms = 0;
@@ -284,6 +295,16 @@ void displayTick() {
 #endif
 }
 
+static void showMigration(const bootmigration::Event& event) {
+#if !defined(BOARD_IS_JC8012P4A1C)
+  if (getScreenState() != SCREEN_MIGRATION) pinMode(BACKLIGHT_PIN, OUTPUT);
+#endif
+  deckShowMigrationProgress(event);
+  // Allow a result/error to be seen before the normal splash resumes.
+  if (event.state == bootmigration::State::Complete) delay(500);
+  if (event.state == bootmigration::State::Failed) delay(1000);
+}
+
 void initDisplay() {
   // Panel bring-up wants the rails settled after power-on.
   delay(500);
@@ -292,6 +313,7 @@ void initDisplay() {
 #if defined(BOARD_IS_JC8012P4A1C)
     deck::wallStorageBegin();
 #endif
+    bootmigration::runBeforeDashboard();
     return;
   }
 #if defined(BOARD_IS_JC8012P4A1C)
@@ -306,6 +328,11 @@ void initDisplay() {
   updateBacklightControl();
   deck::wallStorageBegin();
 #endif
+  bootmigration::runBeforeDashboard(showMigration);
+  if (getScreenState() == SCREEN_MIGRATION) {
+    setScreenState(SCREEN_SPLASH);
+    deck::sysScreenSync(SCREEN_SPLASH);
+  }
   deckLoadDashboard();
   displayTick();
 #if !defined(BOARD_IS_JC8012P4A1C)

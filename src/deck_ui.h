@@ -10,6 +10,7 @@
 #define DECK_UI_H
 
 #include "deck_panel.h"
+#include "boot_migration.h"
 #include <ArduinoJson.h>
 #include <vector>
 #if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
@@ -20,6 +21,8 @@ void deckStartupModuleOrder(std::vector<String>& out);
 bool deckBegin(uint8_t rotation);
 // Load dashboard resources, build its pages and start the touch task.
 void deckLoadDashboard();
+// Render migration progress before dashboard resources or touch are started.
+void deckShowMigrationProgress(const bootmigration::Event& event);
 // Once per loop pass (displayTick()): slide landings, the touch wake, system
 // screens, LVGL, page-image refresh.
 void deckTick();

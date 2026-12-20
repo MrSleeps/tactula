@@ -721,7 +721,7 @@ void audioStop() {
   portEXIT_CRITICAL(&s_mux);
 }
 
-const char* audioDir() { return deck::wallOnSd() ? "/touchdeck/sound" : "/sound"; }
+const char* audioDir() { return deck::wallOnSd() ? deck::sdLayout().sound : "/sound"; }
 
 bool audioValidName(const String& n) {
   if (n.length() < 5 || n.length() >= AUDIO_FILE_LEN || !n.endsWith(".wav")) return false;
@@ -874,7 +874,7 @@ bool audioVoiceCompanionName(const String& choice) {
   }
   return true;
 }
-static String voiceCacheDir() { return deck::wallOnSd() ? "/touchdeck/voice" : "/voice"; }
+static String voiceCacheDir() { return deck::wallOnSd() ? deck::sdLayout().voice : "/voice"; }
 static String voiceCachePath(const String& choice) {
   return voiceCacheDir()+"/"+choice.substring(10)+".pcm";
 }
@@ -887,7 +887,7 @@ bool audioVoiceCacheStore(const String& choice,const uint8_t* pcm,size_t bytes,S
   if (!audioVoiceCompanionName(choice)||!pcm||!bytes||bytes>64000||bytes%2) {err="Invalid voice cue";return false;}
   if (audioVoiceCached(choice)) return true;
   auto& fs=deck::wallFs();
-  if (deck::wallOnSd()) fs.mkdir("/touchdeck");
+  if (deck::wallOnSd()) fs.mkdir(deck::sdLayout().root);
   fs.mkdir(voiceCacheDir());
   const String path=voiceCachePath(choice), tmp=path+".tmp";
   fs.remove(tmp);

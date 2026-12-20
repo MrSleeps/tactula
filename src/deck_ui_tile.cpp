@@ -151,7 +151,7 @@ String tileSub(const TileRt& r) {
 }
 
 // A tile with a matching id (Netflix, Plex, etc.) can use two PNGs stored
-// in /touchdeck/icons/bedroom/. MDI remains the fallback while the card or
+// in the SD custom icon directory. MDI remains the fallback while the card or
 // either file is missing. The built-in SD 'B:' driver also serves brand fonts.
 static bool bedroomPngName(const String& filename) {
   if (filename.length() < 8 || filename.length() > 64 || !filename.endsWith(".png")) return false;

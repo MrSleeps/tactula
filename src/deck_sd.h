@@ -3,6 +3,8 @@
 #define DECK_SD_H
 
 #include <FS.h>
+#include "deck_sd_layout.h"
+#include "boot_migration.h"
 #include <esp_heap_caps.h>
 #include <vector>
 
@@ -23,7 +25,10 @@ template <typename T> struct WallAllocator {
 };
 template <typename T> using WallVector = std::vector<T, WallAllocator<T>>;
 
+// Mount only. S3 preserves its pre-panel SD bus bring-up.
 void wallStorageBegin();
+// Run registered layout migrations before any dashboard assets or services.
+void wallStorageFinish(bootmigration::Observer observer = nullptr);
 void wallUseCompanionCache(bool enabled);
 bool wallOnSd();
 // Why an enabled card did not mount; "" when mounted or disabled.

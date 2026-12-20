@@ -2558,9 +2558,6 @@ bool fetchViaStates(String& out, size_t& count, String& err) {
 }
 
 #if defined(BOARD_IS_JC8012P4A1C)
-constexpr const char* SD_LIST = "/touchdeck/ha_entities.json";
-constexpr const char* SD_LIST_TEMP = "/touchdeck/ha_entities.tmp";
-constexpr const char* SD_LIST_BACKUP = "/touchdeck/ha_entities.bak";
 
 bool writeCataloguePart(File& file, const char* data, size_t bytes) {
   return file.write(reinterpret_cast<const uint8_t*>(data), bytes) == bytes;
@@ -2670,16 +2667,16 @@ const char* haEntityListPath() { return LIST_PATH; }
 File haOpenSdEntityList() {
   if (!wallOnSd()) return File();
   auto& fs = wallFs();
-  File f = fs.open(SD_LIST, "r");
-  if (!f) f = fs.open(SD_LIST_BACKUP, "r"); // interrupted replacement
+  File f = fs.open(sdLayout().haList, "r");
+  if (!f) f = fs.open(sdLayout().haListBackup, "r"); // interrupted replacement
   return f;
 }
 
 bool haRefreshSdEntityList(String& err) {
   if (!wallOnSd()) { err = "SD card not mounted"; return false; }
   auto& fs = wallFs();
-  fs.remove(SD_LIST_TEMP);
-  File file = fs.open(SD_LIST_TEMP, "w");
+  fs.remove(sdLayout().haListTemp);
+  File file = fs.open(sdLayout().haListTemp, "w");
   if (!file) { err = "Cannot create temporary entity catalogue on SD"; return false; }
   const uint32_t started = millis();
   size_t count = 0;
@@ -2700,36 +2697,36 @@ bool haRefreshSdEntityList(String& err) {
   file.flush();
   file.close();
   if (ok) {
-    File check = fs.open(SD_LIST_TEMP, "r");
+    File check = fs.open(sdLayout().haListTemp, "r");
     ok = check && check.size() == bytes && bytes >= sizeof(prefix) - 1 + (size_t)n;
     if (check) check.close();
   }
   if (!ok) {
-    fs.remove(SD_LIST_TEMP);
+    fs.remove(sdLayout().haListTemp);
     if (!err.length()) err = "Could not write the complete entity catalogue to SD";
     return false;
   }
   // Keep the last good catalogue until a fully written replacement exists.
   // If power is lost between renames, the reader can still open the backup.
-  if (fs.exists(SD_LIST)) {
-    if (fs.exists(SD_LIST_BACKUP) && !fs.remove(SD_LIST_BACKUP)) {
-      fs.remove(SD_LIST_TEMP);
+  if (fs.exists(sdLayout().haList)) {
+    if (fs.exists(sdLayout().haListBackup) && !fs.remove(sdLayout().haListBackup)) {
+      fs.remove(sdLayout().haListTemp);
       err = "Cannot remove previous catalogue backup";
       return false;
     }
-    if (!fs.rename(SD_LIST, SD_LIST_BACKUP)) {
-      fs.remove(SD_LIST_TEMP);
+    if (!fs.rename(sdLayout().haList, sdLayout().haListBackup)) {
+      fs.remove(sdLayout().haListTemp);
       err = "Cannot preserve previous entity catalogue";
       return false;
     }
   }
-  if (!fs.rename(SD_LIST_TEMP, SD_LIST)) {
-    if (fs.exists(SD_LIST_BACKUP)) fs.rename(SD_LIST_BACKUP, SD_LIST);
-    fs.remove(SD_LIST_TEMP);
+  if (!fs.rename(sdLayout().haListTemp, sdLayout().haList)) {
+    if (fs.exists(sdLayout().haListBackup)) fs.rename(sdLayout().haListBackup, sdLayout().haList);
+    fs.remove(sdLayout().haListTemp);
     err = "Cannot install refreshed entity catalogue";
     return false;
   }
-  fs.remove(SD_LIST_BACKUP);
+  fs.remove(sdLayout().haListBackup);
   debugSerial.printf("HA: entity list updated, %u entities, %u bytes, %u ms (SD streaming)\n",
     (unsigned)count, (unsigned)bytes, (unsigned)(millis() - started));
   return true;

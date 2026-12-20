@@ -516,7 +516,8 @@ static void handleApiConfig() {
 //  WiFi credentials and the Home Assistant token are never included, so a
 //  backup can be shared, and a restore never disconnects the device.
 // ---------------------------------------------------------------------------
-static const char* CONFIG_BACKUP_FORMAT = "touchdeck-config";
+static const char* CONFIG_BACKUP_FORMAT = "tactula-config";
+static const char* LEGACY_CONFIG_BACKUP_FORMAT = "touchdeck-config";
 static const uint8_t CONFIG_BACKUP_SCHEMA = 1;
 // The deck layout rides along, so this is far more than the settings alone.
 static const size_t CONFIG_IMPORT_MAX_BYTES = 96 * 1024;
@@ -697,7 +698,8 @@ static void handleConfigImport() {
   const char* format = nullptr;
   String error;
   if (!readBackupString(root, "format", 40, format, error, "format") ||
-      strcmp(format, CONFIG_BACKUP_FORMAT) != 0) {
+      (strcmp(format, CONFIG_BACKUP_FORMAT) != 0 &&
+       strcmp(format, LEGACY_CONFIG_BACKUP_FORMAT) != 0)) {
     sendJsonMessage(400, false, "This is not a tactula-compatible configuration backup.");
     return;
   }
@@ -1653,7 +1655,7 @@ static void handleAudioUpload() {
     if (!deck::wallOnSd() && !deck::deckFsReady()) audioUploadError = "file system not available";
     else if (!audioValidName(server.arg("n"))) audioUploadError = "the name must be letters, digits, - _ . and end in .wav";
     else {
-      if (deck::wallOnSd()) deck::wallFs().mkdir("/touchdeck");
+      if (deck::wallOnSd()) deck::wallFs().mkdir(deck::sdLayout().root);
       deck::wallFs().mkdir(audioDir());
       deck::wallFs().remove(audioUploadPath());
       audioUploadRoom = deck::wallFreeBytes();
@@ -3160,8 +3162,7 @@ static void handleIconsRemove() {
 }
 
 // --- Brand icons (CFF font and sorted names on microSD) -------------------------
-static const char* const BRAND_FONT_UPLOAD = "/touchdeck/icons/cbi.otf.up";
-static const char* const BRAND_NAMES_UPLOAD = "/touchdeck/icons/cbi.names.up";
+
 static File brandUpload;
 static String brandError;
 static unsigned brandParts = 0, brandSeen = 0, brandComplete = 0, brandPart = 0;
@@ -3191,8 +3192,8 @@ static void handleBrandFile(bool font) {
 static void brandUploadCleanup() {
   if (brandUpload) brandUpload.close();
   if (deck::wallOnSd()) {
-    deck::wallFs().remove(BRAND_FONT_UPLOAD);
-    deck::wallFs().remove(BRAND_NAMES_UPLOAD);
+    deck::wallFs().remove(deck::sdLayout().brandFontUpload);
+    deck::wallFs().remove(deck::sdLayout().brandNamesUpload);
   }
   brandParts = brandSeen = brandComplete = brandPart = 0;
   brandBytes = 0;
@@ -3207,8 +3208,8 @@ static void handleBrandUpload() {
       brandUploadCleanup();
       if (!deck::wallOnSd()) brandError = "brand icons need a microSD card";
       else {
-        deck::wallFs().mkdir("/touchdeck");
-        deck::wallFs().mkdir("/touchdeck/icons");
+        deck::wallFs().mkdir(deck::sdLayout().root);
+        deck::wallFs().mkdir(deck::sdLayout().icons);
       }
     }
     brandParts++;
@@ -3218,7 +3219,7 @@ static void handleBrandUpload() {
       brandError = "expected one font file and one names file";
     brandSeen |= brandPart;
     if (brandError.length()) return;
-    brandUpload = deck::wallFs().open(brandPart == 1 ? BRAND_FONT_UPLOAD : BRAND_NAMES_UPLOAD, "w");
+    brandUpload = deck::wallFs().open(brandPart == 1 ? deck::sdLayout().brandFontUpload : deck::sdLayout().brandNamesUpload, "w");
     if (brandUpload) brandUpload.setBufferSize(128);
     else brandError = "cannot create brand upload file";
   } else if (up.status == UPLOAD_FILE_WRITE) {
@@ -3244,7 +3245,7 @@ static void handleBrandFinish() {
   if (!deck::wallOnSd()) err = "brand icons need a microSD card";
   if (!err.length() && (!multipartRequest() || brandParts != 2 || brandComplete != 3))
     err = "expected one complete font file and one complete names file";
-  if (!err.length() && !deckInstallBrand(BRAND_FONT_UPLOAD, BRAND_NAMES_UPLOAD, err) && !err.length())
+  if (!err.length() && !deckInstallBrand(deck::sdLayout().brandFontUpload, deck::sdLayout().brandNamesUpload, err) && !err.length())
     err = "brand install failed";
   brandUploadCleanup();
   if (err.length()) { sendJsonMessage(400, false, err.c_str()); return; }
@@ -3260,8 +3261,7 @@ static void handleBrandRemove() {
 
 // --- Bedroom PNG icons on microSD --------------------------------------------
 // Fixed directory, strict filenames, bounded streaming; never accept paths.
-static const char* const BEDROOM_ICON_DIR = deck::CUSTOM_ICON_DIR;
-static const char* const BEDROOM_ICON_TEMP = "/tactula/icons/.upload";
+
 static constexpr size_t BEDROOM_ICON_MAX = 512 * 1024;
 static File bedroomIconUpload;
 static String bedroomIconError;
@@ -3287,7 +3287,7 @@ static String bedroomIconPath(const String& name) {
 }
 static void bedroomIconCleanup() {
   if (bedroomIconUpload) bedroomIconUpload.close();
-  if (deck::wallOnSd()) deck::wallFs().remove(BEDROOM_ICON_TEMP);
+  if (deck::wallOnSd()) deck::wallFs().remove(deck::sdLayout().iconUpload);
   bedroomIconBytes = bedroomIconHeaderLen = bedroomIconParts = 0;
   bedroomIconComplete = false;
   bedroomIconError = "";
@@ -3320,8 +3320,7 @@ static const char* bedroomIconPngError(const String& name) {
 // Store the index beside the SD galleries, not in LittleFS: a replacement
 // card carries its own index. The JSON document is allocated in PSRAM and
 // kept in memory so repeated editor/gallery visits need no SD I/O.
-static const char* const BEDROOM_ICON_INDEX = "/touchdeck/.bedroom-icons.json";
-static const char* const BEDROOM_ICON_INDEX_TEMP = "/touchdeck/.bedroom-icons.tmp";
+
 static constexpr size_t BEDROOM_ICON_INDEX_MAX = 256 * 1024;
 static bool bedroomIconIndexReady = false;
 static JsonDocument& bedroomIconIndex() {
@@ -3332,7 +3331,7 @@ static JsonDocument& bedroomIconIndex() {
 static bool bedroomIconReadIndex() {
   auto& index = bedroomIconIndex();
   index.clear();
-  File file = deck::wallFs().open(BEDROOM_ICON_INDEX, "r");
+  File file = deck::wallFs().open(deck::sdLayout().iconIndex, "r");
   if (!file || !file.size() || file.size() > BEDROOM_ICON_INDEX_MAX) return false;
   const auto error = deserializeJson(index, file);
   file.close();
@@ -3354,7 +3353,7 @@ static bool bedroomIconReadIndex() {
 // than trust stale metadata. The RAM index is still available for updating.
 static bool bedroomIconInvalidateIndexFile() {
   auto& fs = deck::wallFs();
-  return !fs.exists(BEDROOM_ICON_INDEX) || fs.remove(BEDROOM_ICON_INDEX);
+  return !fs.exists(deck::sdLayout().iconIndex) || fs.remove(deck::sdLayout().iconIndex);
 }
 
 static bool bedroomIconWriteIndex() {
@@ -3363,13 +3362,13 @@ static bool bedroomIconWriteIndex() {
   if (!bedroomIconIndexReady || index.overflowed() || bytes > BEDROOM_ICON_INDEX_MAX) return false;
   auto& fs = deck::wallFs();
   if (!bedroomIconInvalidateIndexFile()) return false;
-  fs.remove(BEDROOM_ICON_INDEX_TEMP);
-  File file = fs.open(BEDROOM_ICON_INDEX_TEMP, "w");
+  fs.remove(deck::sdLayout().iconIndexTemp);
+  File file = fs.open(deck::sdLayout().iconIndexTemp, "w");
   if (!file) return false;
   const size_t written = serializeJson(index, file);
   file.close();
-  if (written != bytes || !fs.rename(BEDROOM_ICON_INDEX_TEMP, BEDROOM_ICON_INDEX)) {
-    fs.remove(BEDROOM_ICON_INDEX_TEMP);
+  if (written != bytes || !fs.rename(deck::sdLayout().iconIndexTemp, deck::sdLayout().iconIndex)) {
+    fs.remove(deck::sdLayout().iconIndexTemp);
     return false;
   }
   return true;
@@ -3383,7 +3382,7 @@ static bool bedroomIconRebuildIndex() {
   if (!bedroomIconInvalidateIndexFile()) return false;
   index["version"] = 2;
   JsonArray files = index["files"].to<JsonArray>();
-  const String path = String("/sd") + BEDROOM_ICON_DIR;
+  const String path = String("/sd") + deck::sdCustomIconDir();
   DIR* dir = opendir(path.c_str());
   if (dir) {
     int readError = 0;
@@ -3462,7 +3461,7 @@ static void handleBedroomIconList() {
       files.add<JsonObject>()["name"] = item["name"].as<String>();
   } else {
     // Keep the original name + size response for existing API clients.
-    File dir = deck::wallFs().open(BEDROOM_ICON_DIR);
+    File dir = deck::wallFs().open(deck::sdCustomIconDir());
     if (dir && dir.isDirectory()) {
       for (File file = dir.openNextFile(); file; file = dir.openNextFile()) {
         String name = file.name();
@@ -3513,17 +3512,13 @@ static void handleBedroomIconUpload() {
     else if (!bedroomIconName(server.arg("n"))) bedroomIconError = "use lowercase name_on.png or name_off.png";
     else if (up.name != "icon") bedroomIconError = "expected a PNG file named icon";
     else {
-      deck::wallFs().mkdir("/tactula");
-      deck::wallFs().mkdir("/tactula/icons");
-      if (!deck::weatherAssetName(server.arg("n"))) {
-        deck::wallFs().mkdir("/touchdeck");
-        deck::wallFs().mkdir("/touchdeck/icons");
-      }
-      const char* dir = deck::weatherAssetName(server.arg("n")) ? deck::WEATHER_ICON_DIR : BEDROOM_ICON_DIR;
+      deck::wallFs().mkdir(deck::sdLayout().root);
+      deck::wallFs().mkdir(deck::sdLayout().icons);
+      const char* dir = deck::weatherAssetName(server.arg("n")) ? deck::sdLayout().weather : deck::sdCustomIconDir();
       if (!deck::wallFs().exists(dir) && !deck::wallFs().mkdir(dir))
         bedroomIconError = "cannot create icon folder";
       if (!bedroomIconError.length()) {
-        bedroomIconUpload = deck::wallFs().open(BEDROOM_ICON_TEMP, "w");
+        bedroomIconUpload = deck::wallFs().open(deck::sdLayout().iconUpload, "w");
         if (!bedroomIconUpload) bedroomIconError = "cannot create temporary icon file";
       }
     }
@@ -3570,7 +3565,7 @@ static void handleBedroomIconFinish() {
     deck::wallFs().remove(backup);
     const bool existed = deck::wallFs().exists(dest);
     if (existed && !deck::wallFs().rename(dest, backup)) err = "could not back up existing icon";
-    if (!err.length() && !deck::wallFs().rename(BEDROOM_ICON_TEMP, dest)) {
+    if (!err.length() && !deck::wallFs().rename(deck::sdLayout().iconUpload, dest)) {
       if (existed) deck::wallFs().rename(backup, dest);
       err = "could not save icon";
     }
@@ -3674,6 +3669,8 @@ static void handleWallsStatus() {
   doc["sd"]["mounted"] = deck::wallOnSd();
   doc["sd"]["error"] = deck::wallSdError();
   doc["sd"]["mode"] = deck::wallSdMode();
+  doc["sd"]["root"] = deck::sdLayout().root;
+  doc["sd"]["migration"] = deck::sdMigrationStatus();
   doc["sd"]["sdmmcError"] = deck::wallSdmmcError();
   doc["sd"]["log"] = deck::wallSdLog();
   doc["sd"]["format"] = deck::wallSdFormatResult();

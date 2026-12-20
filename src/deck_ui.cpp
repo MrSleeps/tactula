@@ -2199,9 +2199,6 @@ static void loadBootConfig() {
 // --- Public API ----------------------------------------------------------------------
 bool deckBegin(uint8_t rotation) {
   if (!panelBegin(rotation)) return false;
-#if !defined(BOARD_IS_JC8012P4A1C)
-  loadBootConfig();
-#endif
   lv_init();
 #if defined(TACTULA_TTF_UI) && TACTULA_TTF_UI
   deckTextFontInit();
@@ -2237,10 +2234,30 @@ void deckShowBootSplash(const char* status) {
 }
 #endif
 
+void deckShowMigrationProgress(const bootmigration::Event& event) {
+  if (!s_disp) return;
+  // Avoid one display flush per file, but always render stages and outcomes.
+  static uint32_t lastUpdate = 0;
+  static const char* lastDetail = nullptr;
+  const uint32_t now = millis();
+  if (event.state == bootmigration::State::Progress && event.total && event.done &&
+      event.done < event.total && lastDetail == event.detail && now - lastUpdate < 120) return;
+  lastUpdate = now;
+  lastDetail = event.detail;
+  setScreenState(SCREEN_MIGRATION);
+  sysScreenSync(SCREEN_MIGRATION);
+  sysMigrationStatus(event);
+  lv_timer_handler();
+  lv_refr_now(s_disp);
+  updateBacklightControl();
+}
+
 void deckLoadDashboard() {
 #if defined(BOARD_IS_JC8012P4A1C)
   deckShowBootSplash("Reading dashboard layout...");
+#endif
   loadBootConfig();
+#if defined(BOARD_IS_JC8012P4A1C)
   deckShowBootSplash("Loading icons...");
 #endif
   String err;

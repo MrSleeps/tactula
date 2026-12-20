@@ -5,6 +5,7 @@
 
 #include <Arduino.h>
 #include "display_ui.h"
+#include "boot_migration.h"
 
 namespace deck {
 
@@ -14,6 +15,7 @@ void sysScreenSync(ScreenState state);
 #if defined(BOARD_IS_JC8012P4A1C)
 void sysSplashStatus(const char* status);
 #endif
+void sysMigrationStatus(const bootmigration::Event& event);
 // Rebuild the screen that is up (new logical size, or a fresh OTA attempt).
 void sysScreenRelayout();
 // Firmware update screen. total 0 = size unknown.

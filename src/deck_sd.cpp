@@ -52,7 +52,11 @@ namespace deck {
 namespace {
 
 bool s_mounted = false;
+sdmmc_card_t* s_card = nullptr;
+bool s_storageFinished = false;
 bool s_weatherAssetsMigrated = false;
+bool s_legacySdRoot = false, s_legacyCustom = false;
+const char* s_sdMigration = "";
 std::atomic<bool> s_companionCache{false};
 const char* s_error = "";  // why an enabled card is not mounted
 const char* s_mode = "";   // bus the card mounted on
@@ -512,16 +516,40 @@ sdmmc_card_t* mountCard() {
   return card;
 }
 
+// The earlier beta could create a new root containing only the weather pack.
+// Check that exact shape before attempting to consolidate both roots.
+bool sdContainsOnlyDirectory(const char* path, const char* allowed) {
+  const String folder = String("/sd") + path;
+  DIR* dir = opendir(folder.c_str());
+  if (!dir) return false;
+  bool ok = true;
+  while (true) {
+    errno = 0;
+    const auto* entry = readdir(dir);
+    if (!entry) { if (errno) ok = false; break; }
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+    if (strcmp(entry->d_name, allowed)) { ok = false; break; }
+    if (entry->d_type == DT_UNKNOWN) {
+      struct stat info {};
+      if (stat((folder + "/" + entry->d_name).c_str(), &info) || !S_ISDIR(info.st_mode)) {
+        ok = false; break;
+      }
+    } else if (entry->d_type != DT_DIR) { ok = false; break; }
+  }
+  closedir(dir);
+  return ok;
+}
+
 // Run before the display starts using SD assets. Rename only regular files
 // matching the reserved weather pack names, never overwrite a destination.
 // The marker is written only after a complete scan and successful moves.
-void migrateWeatherAssets() {
-  const char* marker = "/tactula/icons/weather/.layout-v1";
+void migrateWeatherAssets(const bootmigration::Progress* progress = nullptr) {
+  const String marker = String(sdLayout().weather) + "/.layout-v1";
   if (s_fs.exists(marker)) { s_weatherAssetsMigrated = true; return; }
-  if ((!s_fs.exists("/tactula") && !s_fs.mkdir("/tactula")) ||
-      (!s_fs.exists("/tactula/icons") && !s_fs.mkdir("/tactula/icons")) ||
-      (!s_fs.exists(WEATHER_ICON_DIR) && !s_fs.mkdir(WEATHER_ICON_DIR))) return;
-  const String folder = String("/sd") + CUSTOM_ICON_DIR;
+  if ((!s_fs.exists(sdLayout().icons) && !s_fs.mkdir(sdLayout().icons)) ||
+      (!s_fs.exists(sdLayout().weather) && !s_fs.mkdir(sdLayout().weather))) return;
+  if (progress) progress->update("Checking weather assets...");
+  const String folder = String("/sd") + sdCustomIconDir();
   DIR* dir = opendir(folder.c_str());
   if (!dir && errno != ENOENT) return;
   // Collect names before renaming; FAT directory iteration may be disturbed
@@ -546,30 +574,107 @@ void migrateWeatherAssets() {
     }
     closedir(dir);
   }
-  unsigned moved = 0;
+  unsigned moved = 0, processed = 0;
+  if (progress) progress->update("Organising weather assets...", 0, names.size());
   for (const String& name : names) {
-    const String oldPath = String(CUSTOM_ICON_DIR) + "/" + name;
+    const String oldPath = String(sdCustomIconDir()) + "/" + name;
     const String newPath = iconStoragePath(name);
     if (watched) esp_task_wdt_reset();
-    if (s_fs.exists(newPath)) continue; // retain any conflicting legacy file
-    if (s_fs.rename(oldPath, newPath)) ++moved;
-    else ok = false;
+    // Destination already present: keep both files, never overwrite.
+    if (!s_fs.exists(newPath)) {
+      if (s_fs.rename(oldPath, newPath) && s_fs.exists(newPath) && !s_fs.exists(oldPath)) ++moved;
+      else ok = false;
+    }
+    ++processed;
+    if (progress) progress->update("Organising weather assets...", processed, names.size());
     delay(1);
   }
   if (ok) {
     File file = s_fs.open(marker, "w");
     if (file) {
       file.close();
-      s_weatherAssetsMigrated = true;
+      s_weatherAssetsMigrated = s_fs.exists(marker);
     }
   }
   debugSerial.printf("Deck: weather asset migration moved=%u complete=%d\n", moved, s_weatherAssetsMigrated);
 }
 
+bool sdLayoutMigrationNeeded() {
+  if (s_fs.exists(kTouchdeckSd.root) || s_fs.exists(kTactulaSd.legacyCustom)) return true;
+  // Existing custom art without the weather completion marker needs a scan.
+  // A blank card is ordinary initialisation, not a migration.
+  return s_fs.exists(kTactulaSd.custom) &&
+         !s_fs.exists(String(kTactulaSd.weather) + "/.layout-v1");
+}
+
+void chooseSdLayout() {
+  s_legacySdRoot = s_fs.exists(kTouchdeckSd.root);
+  s_legacyCustom = s_fs.exists(sdLayout().legacyCustom) ||
+      (s_legacySdRoot && !s_fs.exists(sdLayout().custom));
+}
+
+bool applySdLayoutMigration(const bootmigration::Progress& progress) {
+  // Invalidate any earlier weather completion marker before moving a legacy
+  // directory. Otherwise an interruption immediately after a root/custom
+  // rename could cause the next boot to miss newly arrived weather files.
+  if (s_fs.exists(kTouchdeckSd.root) || s_fs.exists(kTactulaSd.legacyCustom)) {
+    const SdLayout* layouts[] = {&kTouchdeckSd, &kTactulaSd};
+    for (const auto* layout : layouts) {
+      const String marker = String(layout->weather) + "/.layout-v1";
+      if (s_fs.exists(marker) && (!s_fs.remove(marker) || s_fs.exists(marker))) {
+        s_sdMigration = "SD migration could not reset its weather completion marker";
+        return false;
+      }
+    }
+  }
+  progress.update("Migrating storage directories...", 0, 3);
+  const bool rootReady = migrateSdRoot(s_fs, sdContainsOnlyDirectory);
+  chooseSdLayout();
+  if (!rootReady || s_legacySdRoot || !s_fs.exists(kTactulaSd.root)) {
+    s_sdMigration = "Legacy SD root retained; migration blocked by a conflict or filesystem error";
+    return false;
+  }
+  progress.update("Organising custom icons...", 1, 3);
+  const bool customReady = migrateCustomIcons(s_fs, sdLayout());
+  chooseSdLayout();
+  if (!customReady || s_legacyCustom) {
+    s_sdMigration = "Legacy custom icon folder retained; migration blocked by a conflict or filesystem error";
+    return false;
+  }
+  // Derived cache only: safe to rebuild if its old name cannot be changed.
+  const String prior = String(sdLayout().root) + "/.bedroom-icons.json";
+  if (s_fs.exists(prior) && !s_fs.exists(sdLayout().iconIndex))
+    s_fs.rename(prior, sdLayout().iconIndex);
+  progress.update("Checking weather assets...", 2, 3);
+  migrateWeatherAssets(&progress);
+  if (!s_weatherAssetsMigrated) {
+    s_sdMigration = "Weather asset migration incomplete; retained legacy files";
+    return false;
+  }
+  return true;
+}
+
+bool verifySdLayoutMigration() {
+  return !s_fs.exists(kTouchdeckSd.root) && s_fs.exists(kTactulaSd.root) &&
+         !s_fs.exists(kTactulaSd.legacyCustom) &&
+         s_weatherAssetsMigrated &&
+         s_fs.exists(String(kTactulaSd.weather) + "/.layout-v1");
+}
+
+// Add additional SD migrations here in dependency order; other storage
+// owners can use the same runner after their respective mounts.
+const bootmigration::Task s_sdMigrations[] = {
+  {"sd-layout-v1", "Migrating storage", sdLayoutMigrationNeeded,
+   applySdLayoutMigration, verifySdLayoutMigration, nullptr}
+};
+
 }  // namespace
 
 bool wallOnSd() { return s_mounted; }
-bool weatherAssetsMigrated() { return s_weatherAssetsMigrated; }
+bool weatherAssetsMigrated() { return s_weatherAssetsMigrated && !s_legacySdRoot && !s_legacyCustom; }
+const SdLayout& sdLayout() { return s_legacySdRoot ? kTouchdeckSd : kTactulaSd; }
+const char* sdCustomIconDir() { return s_legacyCustom ? sdLayout().legacyCustom : sdLayout().custom; }
+const char* sdMigrationStatus() { return s_sdMigration; }
 const char* wallSdError() { return s_error; }
 const char* wallSdMode() { return s_mode; }
 const char* wallSdmmcError() { return s_sdmmcError; }
@@ -589,19 +694,18 @@ fs::FS& wallFs() {
   deckFsReady();
   return LittleFS;
 }
-const char* wallRoot() { return s_mounted ? "/touchdeck/wall" : "/wall"; }
+const char* wallRoot() { return s_mounted ? sdLayout().wall : "/wall"; }
 const char* wallTemp(bool daily) {
-  return s_mounted ? (daily ? "/touchdeck/wall/daily.up" : "/touchdeck/wall/upload.up")
+  return s_mounted ? (daily ? sdLayout().wallDailyUpload : sdLayout().wallUpload)
                    : (daily ? "/wall/daily.up" : "/wall.up");
 }
 
 const char* wallDir(bool portrait, bool daily) {
   if (daily && s_companionCache.load())
-    return s_mounted ? (portrait ? "/touchdeck/wall/cp" : "/touchdeck/wall/cl")
+    return s_mounted ? sdLayout().wallCompanion[portrait]
                      : (portrait ? "/wall/cp" : "/wall/cl");
   if (s_mounted)
-    return daily ? (portrait ? "/touchdeck/wall/dp" : "/touchdeck/wall/dl")
-                 : (portrait ? "/touchdeck/wall/p" : "/touchdeck/wall/l");
+    return daily ? sdLayout().wallDaily[portrait] : sdLayout().wallOwn[portrait];
   return daily ? (portrait ? "/wall/dp" : "/wall/dl") : (portrait ? "/wall/p" : "/wall/l");
 }
 
@@ -649,7 +753,24 @@ void wallStorageBegin() {
   if (!card) return;
   s_impl->mountpoint("/sd");
   s_mounted = true;
-  bool ok = (s_fs.exists("/touchdeck") || s_fs.mkdir("/touchdeck")) &&
+  s_card = card;
+  // No migration or asset indexing until the panel is ready. Preserve the
+  // old path selection in the interim, including on the headless fallback.
+  chooseSdLayout();
+}
+
+void wallStorageFinish(bootmigration::Observer observer) {
+  if (!s_mounted || s_storageFinished) return;
+  s_storageFinished = true;
+  const auto result = bootmigration::runGuarded(s_sdMigrations,
+      sizeof(s_sdMigrations) / sizeof(s_sdMigrations[0]), observer);
+  if (result == bootmigration::Outcome::Deferred)
+    s_sdMigration = "SD migration deferred after a panic or watchdog reset; restart when ready to retry";
+  if (result == bootmigration::Outcome::Failed && !*s_sdMigration)
+    s_sdMigration = "SD migration verification incomplete; retained available files";
+  if (*s_sdMigration) debugSerial.printf("Deck: %s\n", s_sdMigration);
+  debugSerial.printf("Deck: SD root=%s custom=%s\n", sdLayout().root, sdCustomIconDir());
+  bool ok = (s_fs.exists(sdLayout().root) || s_fs.mkdir(sdLayout().root)) &&
             (s_fs.exists(wallRoot()) || s_fs.mkdir(wallRoot()));
   for (int p = 0; p < 2; p++)
     for (int d = 0; d < 2; d++) ok &= s_fs.exists(wallDir(p, d)) || s_fs.mkdir(wallDir(p, d));
@@ -658,12 +779,17 @@ void wallStorageBegin() {
     debugSerial.println("Deck: SD gallery directories unavailable");
     s_mounted = false;
     s_impl->mountpoint(nullptr);
-    esp_vfs_fat_sdcard_unmount("/sd", card);
+    esp_vfs_fat_sdcard_unmount("/sd", s_card);
+    s_card = nullptr;
     if (!strcmp(s_mode, "SPI")) spi_bus_free(SPI3_HOST);
     s_mode = "";
     return;
   }
-  migrateWeatherAssets();
+  // Blank cards or already migrated cards initialise/read the marker
+  // quietly. Do not retry a failed migration within this same boot.
+  if (result == bootmigration::Outcome::None) migrateWeatherAssets();
+  if (!s_weatherAssetsMigrated && !*s_sdMigration)
+    s_sdMigration = "Weather asset migration incomplete; retained legacy files";
   wallRebuildIndex();
   debugSerial.println("Deck: SD galleries mounted");
 }

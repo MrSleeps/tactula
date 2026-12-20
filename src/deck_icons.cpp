@@ -44,7 +44,7 @@ Sized s_brandFonts[MAX_FONTS] = {};
 lv_fs_drv_t s_brandDrv;
 bool s_brandReg = false;
 constexpr uint32_t BRAND_BASE = 0x100000;
-const char* const BRAND_PENDING = "/touchdeck/icons/cbi.pending";
+
 
 struct BrandData {
   char* names = nullptr;
@@ -428,8 +428,8 @@ bool removeIfPresent(const char* path) {
 
 // A journal makes the two file renames recoverable as a pair after a restart.
 bool recoverBrand(String& err) {
-  if (!wallFs().exists(BRAND_PENDING)) return true;
-  File journal = wallFs().open(BRAND_PENDING, "r");
+  if (!wallFs().exists(sdLayout().brandPending)) return true;
+  File journal = wallFs().open(sdLayout().brandPending, "r");
   const int flags = journal ? journal.read() : -1;
   journal.close();
   if (flags < 0 || flags > 3) { err = "cannot read brand install journal"; return false; }
@@ -442,7 +442,7 @@ bool recoverBrand(String& err) {
     else if (!(flags & (1 << i))) ok = removeIfPresent(paths[i]);
     if (!ok) { err = "cannot restore previous brand files"; return false; }
   }
-  if (!wallFs().remove(BRAND_PENDING)) { err = "cannot clear brand install journal"; return false; }
+  if (!wallFs().remove(sdLayout().brandPending)) { err = "cannot clear brand install journal"; return false; }
   return true;
 }
 
@@ -581,8 +581,8 @@ size_t iconsCount() { return s_count; }
 size_t iconsFileSize() { return s_size; }
 uint32_t iconsFileCrc32() { return s_crc32; }
 
-const char* brandFontPath() { return "/touchdeck/icons/cbi.otf"; }
-const char* brandNamesPath() { return "/touchdeck/icons/cbi.names"; }
+const char* brandFontPath() { return sdLayout().brandFont; }
+const char* brandNamesPath() { return sdLayout().brandNames; }
 bool brandReady() { return s_brand.offsets != nullptr; }
 size_t brandCount() { return s_brand.count; }
 size_t brandFileSize() { return s_brand.size; }
@@ -615,11 +615,11 @@ bool brandInstall(const char* font, const char* names, String& err) {
     }
     if (wallFs().exists(paths[i])) flags |= 1 << i;
   }
-  File journal = wallFs().open(BRAND_PENDING, "w");
+  File journal = wallFs().open(sdLayout().brandPending, "w");
   const bool written = journal && journal.write(&flags, 1) == 1;
   journal.close();
   if (!written) {
-    wallFs().remove(BRAND_PENDING);
+    wallFs().remove(sdLayout().brandPending);
     err = "cannot create brand install journal";
     return false;
   }
@@ -628,7 +628,7 @@ bool brandInstall(const char* font, const char* names, String& err) {
     if (flags & (1 << i)) ok = wallFs().rename(paths[i], String(paths[i]) + ".bak");
     if (ok) ok = wallFs().rename(uploads[i], paths[i]);
   }
-  if (ok) ok = wallFs().remove(BRAND_PENDING);
+  if (ok) ok = wallFs().remove(sdLayout().brandPending);
   if (!ok) {
     err = "cannot store brand files";
     String recovery;
@@ -721,7 +721,7 @@ const lv_font_t* iconFont(int px, uint32_t cp) {
 #endif
   if (cp < BRAND_BASE) return mdi;
   // Brand sizes open only where a brand icon is shown: each one holds a file on the card.
-  lv_font_t* brand = brandReady() ? sizedFont(s_brandFonts, "B:/touchdeck/icons/cbi.otf", px) : nullptr;
+  lv_font_t* brand = brandReady() ? sizedFont(s_brandFonts, sdLayout().brandFontLvgl, px) : nullptr;
   if (!brand) return nullptr;
   if (!mdi) return brand;
   mdi->fallback = brand;

@@ -1712,6 +1712,9 @@
   }
   $("extensionTraceRefresh").addEventListener("click",refreshExtensionTrace);
   function updateOverviewStatusWarnings(s) {
+    const crash = typeof s.last_crash === "string" && s.last_crash ? s.last_crash : "No crash recorded.";
+    const output = $("lastCrashOutput");
+    if (output && output.textContent !== crash) output.textContent = crash;
     updateExtensionTraceStatus(s);
     updateOverviewRecovery(s.native_autostart_recovery);
     updateDmaRecovery(s);
@@ -2113,7 +2116,7 @@
       } catch (e) {
         throw new Error("The selected file is not valid JSON");
       }
-      if (!parsed || parsed.format !== "touchdeck-config")
+      if (!parsed || !["tactula-config", "touchdeck-config"].includes(parsed.format))
         throw new Error("This is not a tactula-compatible configuration backup");
       if (!confirm("Restore this configuration and restart the device? WiFi credentials will be preserved."))
         return;
@@ -2707,7 +2710,9 @@
             sd.own.join(" landscape / ") +
             " portrait; Daily: " +
             sd.daily.join(" landscape / ") +
-            " portrait");
+            " portrait" +
+            (sd.root ? "\nStorage root: " + sd.root : "") +
+            (sd.migration ? "\n" + sd.migration : ""));
     } catch (e) {
       $("sdState").textContent = "Unable to check microSD card: " + e.message;
     }

@@ -557,7 +557,7 @@ int nativeWakeModelRead(void* bytes,size_t capacity,uint32_t* settings){
   }
   if(current->activeEvent!=TACTULA_NATIVE_START&&current->activeEvent!=TACTULA_NATIVE_ACTION&&current->activeEvent!=TACTULA_NATIVE_TICK)return -1;
   if(!wallOnSd()&&!deckFsReady())return -1;
-  File f=wallFs().open(wallOnSd()?"/touchdeck/wake-model.tflite":"/wake-model.tflite","r");
+  File f=wallFs().open(wallOnSd()?sdLayout().wakeModel:"/wake-model.tflite","r");
   if(!f)return -1;
   size_t size=f.size();
   if(size<8||size>256*1024){f.close();return -1;}

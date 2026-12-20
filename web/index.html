@@ -477,6 +477,10 @@
                 <pre id="debugLogsOutput" tabindex="0" aria-label="Device log output"
                   style="height: min(56vh, 520px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere"></pre>
               </div>
+              <div class="card">
+                <h2 class="card-title">Last recorded crash</h2>
+                <pre id="lastCrashOutput" class="field-hint" tabindex="0" style="white-space:pre-wrap;overflow-wrap:anywhere">No crash recorded.</pre>
+              </div>
               <div class="card hidden" id="p4DiagnosticsCard">
                 <h2 class="card-title">P4 display diagnostics</h2>
                 <p class="maintenance-copy">Compare DMA faults without changing the display or restarting. Silent stops P4 diagnostic reports, not unrelated firmware logs. Modes and counters are temporary and reset on reboot.</p>
@@ -550,7 +554,7 @@
                 <p class="maintenance-copy">
                   Upload transparent PNG icons straight to the microSD card, without removing it.
                   Use lowercase filenames such as <code>netflix_on.png</code> and <code>netflix_off.png</code>.
-                  Icons are shared across tactula variants; existing files remain in <code>/touchdeck/icons/bedroom/</code> for compatibility.
+                  Icons are shared across tactula variants and normally stored in <code>/tactula/icons/custom/</code>. Existing cards are migrated automatically when possible.
                 </p>
                 <p id="bedroomIconsStatus" class="field-hint" role="status" style="margin-bottom: 10px">Checking microSD card...</p>
                 <div class="maintenance-actions">

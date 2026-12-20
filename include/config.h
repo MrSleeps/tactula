@@ -4,7 +4,7 @@
 // =============================================================================
 //  Firmware version
 // =============================================================================
-#define FW_VERSION          "3.0.0-beta.10"
+#define FW_VERSION          "3.0.0-beta.11"
 #define PRODUCT_NAME        "tactula"
 
 // Board variant - reported to the portal and the OTA page.
@@ -36,6 +36,8 @@
 // =============================================================================
 // The original "bedroomdeck" NVS settings are migrated once on boot.
 // The old namespace is retained as a fallback until migration succeeds.
+// Stable on-flash ABI: do not change this to the product name. It contains
+// Wi-Fi credentials and the settings-overlay migration marker.
 #define NVS_NAMESPACE       "touchdeck"
 #define NVS_NAMESPACE_LEGACY "bedroomdeck"
 

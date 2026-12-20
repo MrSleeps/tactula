@@ -5,8 +5,6 @@
 #include "deck_sd.h"
 
 namespace deck {
-constexpr char CUSTOM_ICON_DIR[] = "/touchdeck/icons/bedroom";
-constexpr char WEATHER_ICON_DIR[] = "/tactula/icons/weather";
 bool weatherAssetsMigrated();
 
 inline bool weatherAssetName(const String& name) {
@@ -24,7 +22,7 @@ inline bool weatherAssetName(const String& name) {
 }
 
 inline String iconStoragePath(const String& name) {
-  return String(weatherAssetName(name) ? WEATHER_ICON_DIR : CUSTOM_ICON_DIR) + "/" + name;
+  return String(weatherAssetName(name) ? sdLayout().weather : sdCustomIconDir()) + "/" + name;
 }
 
 // An incomplete migration must never break a previously installed pack.
@@ -32,8 +30,10 @@ inline String iconStoragePath(const String& name) {
 inline String iconReadPath(const String& name) {
   const String path = iconStoragePath(name);
   if (weatherAssetName(name) && !weatherAssetsMigrated() && !wallFs().exists(path)) {
-    const String legacy = String(CUSTOM_ICON_DIR) + "/" + name;
+    const String legacy = String(sdCustomIconDir()) + "/" + name;
     if (wallFs().exists(legacy)) return legacy;
+    const String other = String(kTactulaSd.weather) + "/" + name;
+    if (other != path && wallFs().exists(other)) return other;
   }
   return path;
 }

@@ -3,11 +3,11 @@
 
 #include <Arduino.h>
 
-// Last panic: reason, PC and backtrace caught by the panic hook, kept in RTC
-// memory across the reboot and then in NVS. Decode with addr2line against the
-// ELF whose sha256 prefix the line names.
+// Last panic: reason, PC, backtrace, ELF SHA-256 and available RISC-V
+// exception registers captured by the panic hook. Kept in RTC memory
+// across reboot, then archived to LittleFS during normal startup.
 
-// Early in setup(): store a fresh record and install the hook.
+// Early in setup(): recover a fresh record and install the hook.
 void crashLogBegin();
 // Called before display initialization; no flash writes from panic context.
 void crashLogStorageBegin();

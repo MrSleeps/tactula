@@ -1,5 +1,6 @@
 #include "debug_log.h"
 #include "crash_log.h"
+#include "crash_registers.h"
 #include "config.h"
 #include <Preferences.h>
 #include <LittleFS.h>
@@ -14,7 +15,8 @@
 namespace {
 
 constexpr uint32_t LEGACY_CRASH_MAGIC = 0x43524153;
-constexpr uint32_t CRASH_MAGIC = 0x43524154;  // includes the crashing image's full ELF identity
+constexpr uint32_t ELF_CRASH_MAGIC = 0x43524154;  // includes full ELF identity
+constexpr uint32_t CRASH_MAGIC = 0x43524155;      // also includes saved exception registers
 constexpr unsigned CRASH_DEPTH = 16;
 
 struct CrashRecord {
@@ -26,6 +28,7 @@ struct CrashRecord {
   uint8_t depth;
   uint32_t backtrace[CRASH_DEPTH];
   char elf[65]; // appended: the legacy record prefix remains readable
+  CrashRegisters registers; // append-only, valid for CRASH_MAGIC records
 };
 RTC_NOINIT_ATTR CrashRecord s_rec;
 // Prepared during normal boot, before registering the panic handler.
@@ -105,6 +108,7 @@ void onPanic(arduino_panic_info_t* info, void*) {
   for (unsigned i = 0; i < s_rec.depth; i++) s_rec.backtrace[i] = info->backtrace[i];
   s_rec.corrupt = info->backtrace_corrupt;
   s_rec.more = info->backtrace_continues || info->backtrace_len > CRASH_DEPTH;
+  captureCrashRegisters(s_rec.registers, info->core);
   s_rec.magic = CRASH_MAGIC;
 }
 
@@ -134,11 +138,12 @@ const String& lastExtensionCrashTrace(){return s_traceLast;}
 void crashLogBegin() {
   Preferences prefs;
   // RTC memory holds garbage after power-on.
-  if ((s_rec.magic == CRASH_MAGIC || s_rec.magic == LEGACY_CRASH_MAGIC) &&
+  if ((s_rec.magic == CRASH_MAGIC || s_rec.magic == ELF_CRASH_MAGIC ||
+       s_rec.magic == LEGACY_CRASH_MAGIC) &&
       esp_reset_reason() != ESP_RST_POWERON) {
     // Old records did not store their own identity. Never substitute the
     // recovering firmware's hash: OTA rollback can change the running image.
-    bool validElf = s_rec.magic == CRASH_MAGIC && s_rec.elf[64] == 0;
+    bool validElf = (s_rec.magic == CRASH_MAGIC || s_rec.magic == ELF_CRASH_MAGIC) && s_rec.elf[64] == 0;
     for (unsigned i = 0; validElf && i < 64; ++i) {
       const char ch = s_rec.elf[i];
       validElf = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
@@ -148,14 +153,31 @@ void crashLogBegin() {
     if(trace.magic==TRACE_MAGIC)collectTrace();
 #endif
     char line[400];
-    int len = snprintf(line, sizeof(line), "elf %s core %d %s pc 0x%08lx bt", sha, s_rec.core,
+    int len = snprintf(line, sizeof(line), "elf %s core %d %.47s pc 0x%08lx bt", sha, s_rec.core,
                        s_rec.reason, (unsigned long)s_rec.pc);
     for (unsigned i = 0; i < s_rec.depth && i < CRASH_DEPTH && len < (int)sizeof(line) - 12; i++)
       len += snprintf(line + len, sizeof(line) - len, " 0x%08lx", (unsigned long)s_rec.backtrace[i]);
     if (len < (int)sizeof(line) - 12)
       snprintf(line + len, sizeof(line) - len, "%s", s_rec.corrupt ? " |corrupt" : s_rec.more ? " ..." : "");
     s_last = line;
-    debugSerial.printf("Last crash: %s\n", line);
+    // Format only after reboot: the panic handler stores numeric words only.
+    if (s_rec.magic == CRASH_MAGIC && s_rec.registers.valid == 1) {
+      const auto& r = s_rec.registers;
+      char registers[192];
+      snprintf(registers, sizeof(registers),
+        "\nRISC-V frame: MEPC=0x%08lx MCAUSE=0x%08lx MTVAL=0x%08lx MSTATUS=0x%08lx"
+        " RA=0x%08lx SP=0x%08lx A0=0x%08lx A4=0x%08lx A5=0x%08lx",
+        (unsigned long)r.mepc, (unsigned long)r.mcause, (unsigned long)r.mtval,
+        (unsigned long)r.mstatus, (unsigned long)r.ra, (unsigned long)r.sp,
+        (unsigned long)r.a0, (unsigned long)r.a4, (unsigned long)r.a5);
+      s_last += registers;
+    }
+#if defined(CONFIG_IDF_TARGET_ARCH_RISCV) && CONFIG_IDF_TARGET_ARCH_RISCV
+    else if (s_rec.magic == CRASH_MAGIC) {
+      s_last += "\nRISC-V frame: unavailable";
+    }
+#endif
+    debugSerial.printf("Last crash: %s\n", s_last.c_str());
     s_newCrash = true;
   } else if (prefs.begin(NVS_NAMESPACE, true)) {
     if (prefs.isKey("crash")) s_last = prefs.getString("crash", "");
@@ -180,7 +202,7 @@ void crashLogBegin() {
 
 static bool readCrashFile(const char* path, String& value) {
   File file = LittleFS.open(path, "r");
-  if (!file || !file.size() || file.size() > 512) return false;
+  if (!file || !file.size() || file.size() > 768) return false;
   const size_t length = file.size();
   value = file.readString();
   file.close();

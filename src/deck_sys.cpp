@@ -43,6 +43,11 @@ lv_obj_t* s_otaBar = nullptr;
 lv_obj_t* s_otaInfo = nullptr;
 lv_obj_t* s_otaNote = nullptr;
 int s_otaLastPct = -1;
+lv_obj_t* s_migrationTitle = nullptr;
+lv_obj_t* s_migrationDetail = nullptr;
+lv_obj_t* s_migrationCount = nullptr;
+lv_obj_t* s_migrationBar = nullptr;
+lv_obj_t* s_migrationNote = nullptr;
 
 lv_obj_t* box(lv_obj_t* parent, lv_flex_flow_t flow, int gap) {
   lv_obj_t* o = lv_obj_create(parent);
@@ -107,6 +112,26 @@ void buildSplash(lv_obj_t* col, bool largeScreen) {
     s_splashDots[i] = dot;
   }
   s_splashTimer = lv_timer_create(pulseSplash, largeScreen ? 140 : 220, nullptr);
+}
+
+void buildMigration(lv_obj_t* col, bool largeScreen, int w) {
+  logoMark(col, largeScreen ? 42 : 24);
+  text(col, PRODUCT_NAME, deckui::deckTextFont(largeScreen ? 40 : 20), C_TITLE);
+  gap(col, largeScreen ? 12 : 4);
+  s_migrationTitle = text(col, "Migrating your device", deckui::deckTextFont(largeScreen ? 28 : 20), C_TITLE);
+  s_migrationDetail = text(col, "Preparing migration...", deckui::deckTextFont(largeScreen ? 20 : 14), C_TEXT);
+  lv_obj_set_width(s_migrationDetail, w - 32);
+  lv_label_set_long_mode(s_migrationDetail, LV_LABEL_LONG_MODE_WRAP);
+  s_migrationBar = lv_bar_create(col);
+  lv_obj_set_size(s_migrationBar, largeScreen ? w / 2 : w - 64, largeScreen ? 10 : 6);
+  lv_obj_set_style_bg_color(s_migrationBar, lv_color_hex(C_CHIP), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(s_migrationBar, lv_color_hex(C_BLUE), LV_PART_INDICATOR);
+  lv_bar_set_range(s_migrationBar, 0, 100);
+  lv_obj_add_flag(s_migrationBar, LV_OBJ_FLAG_HIDDEN);
+  s_migrationCount = text(col, "", deckui::deckTextFont(14), C_DIM);
+  s_migrationNote = text(col, "Please keep your device powered on.", deckui::deckTextFont(14), C_DIM);
+  lv_obj_set_width(s_migrationNote, w - 32);
+  lv_label_set_long_mode(s_migrationNote, LV_LABEL_LONG_MODE_WRAP);
 }
 
 void buildConnected(lv_obj_t* col, bool largeScreen) {
@@ -194,6 +219,7 @@ void destroy() {
   if (s_root) lv_obj_delete(s_root);
   s_root = nullptr;
   s_otaTitle = s_otaPct = s_otaBar = s_otaInfo = s_otaNote = nullptr;
+  s_migrationTitle = s_migrationDetail = s_migrationCount = s_migrationBar = s_migrationNote = nullptr;
 }
 
 void build(ScreenState st) {
@@ -216,6 +242,7 @@ void build(ScreenState st) {
 
   switch (st) {
     case SCREEN_SPLASH: buildSplash(s_root, largeScreen); break;
+    case SCREEN_MIGRATION: buildMigration(s_root, largeScreen, w); break;
     case SCREEN_CONNECTING_WIFI: tactula_setup::buildConnecting(s_root, wifiSSID, largeScreen); break;
     case SCREEN_WIFI_CONNECTED: buildConnected(s_root, largeScreen); break;
     case SCREEN_AP_MODE: buildApSetup(s_root, w > h); break;
@@ -238,6 +265,27 @@ void sysSplashStatus(const char* status) {
   if (s_splashStatus) lv_label_set_text(s_splashStatus, status);
 }
 #endif
+
+void sysMigrationStatus(const bootmigration::Event& event) {
+  if (!s_migrationTitle) return;
+  using bootmigration::State;
+  lv_label_set_text(s_migrationTitle, event.title);
+  lv_label_set_text(s_migrationDetail, event.detail);
+  lv_obj_set_style_text_color(s_migrationDetail,
+      lv_color_hex(event.state == State::Failed ? C_RED : event.state == State::Complete ? C_TEAL : C_TEXT), 0);
+  if (event.total && event.state == State::Progress) {
+    lv_obj_remove_flag(s_migrationBar, LV_OBJ_FLAG_HIDDEN);
+    lv_bar_set_value(s_migrationBar, (int)(100ULL * event.done / event.total), LV_ANIM_OFF);
+    lv_label_set_text_fmt(s_migrationCount, "%u / %u", event.done, event.total);
+  } else {
+    lv_obj_add_flag(s_migrationBar, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(s_migrationCount, "");
+  }
+  lv_label_set_text(s_migrationNote, event.state == State::Failed
+      ? "Continuing with available storage. See Storage in the web portal."
+      : event.state == State::Complete ? "Continuing startup..."
+      : "Please keep your device powered on.");
+}
 
 void sysScreenRelayout() { s_rebuild = s_shown != SCREEN_DECK; }
 

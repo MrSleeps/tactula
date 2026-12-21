@@ -59,7 +59,15 @@ constexpr const char* DIR="/native-modules";
 constexpr size_t MAX_WIDGETS=16, MAX_ENTITIES=16;
 // Calendar work is capped globally, including workers from unloaded modules.
 std::atomic<unsigned> calendarWorkers{0};
-struct NativeOption {String widget,key,label,values,initial;};
+struct NativeOption {
+  String widget,key,label,values,initial;
+  uint8_t entityLimit=0;
+  bool reserves(const String& candidate) const {
+    if(candidate==key)return true;
+    for(unsigned i=0;i<entityLimit;++i)if(candidate==key+String(i))return true;
+    return false;
+  }
+};
 struct NativeWidget { String key,title,icon,value,secondaryTitle,secondary; int progress=-1; bool hasProgress=false, customRender=false, persistentRender=false; uint8_t width=2,height=1; uint16_t frameMs=0; bool detail=false; String detailOptions; };
 struct SelectedWidget { String selection,key,value,secondaryTitle,secondary; int progress=-1; };
 // Worker owns a shared reference, never a pointer into module executable/data.
@@ -348,6 +356,10 @@ struct Instance {
   std::vector<NativeField> fields;
   std::vector<NativeOption> widgetOptions;
   String activeOptions,activeWidget;
+  // Parse the list's bounded option object lazily, once per native callback.
+  // No per-widget image or entity-list cache survives the callback.
+  JsonDocument activeListOptions;
+  bool activeListParsed=false,activeListValid=false;
   std::vector<NativeCard> cards;
   String activeCard;
   JsonDocument livePage;
@@ -1404,7 +1416,7 @@ int Instance::exchangeCall(uint32_t op) {
       x.width=TACTULA_CAP_HA|TACTULA_CAP_CAMERA|TACTULA_CAP_HTTP|
         TACTULA_CAP_MQTT|TACTULA_CAP_TLS|TACTULA_CAP_JPEG|
         TACTULA_CAP_WEB_PAGE|TACTULA_CAP_NOTIFICATION|TACTULA_CAP_TOGGLE|
-        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR;
+        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR|TACTULA_CAP_WIDGET_ENTITY_LIST;
       if(heap_caps_get_total_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT))x.width|=TACTULA_CAP_PSRAM;
       return 0;
     }
@@ -1444,12 +1456,40 @@ int Instance::exchangeCall(uint32_t op) {
     if(activeEvent!=TACTULA_NATIVE_START||widgetOptions.size()>=32||!slug(x.widget)||!slug(x.entity)||!x.title[0]||!x.secondary[0])return -1;
     bool registered=false;for(size_t i=0;i<widgetCount;++i)if(widgets[i].key==x.widget)registered=true;
     if(!registered)return -1;
-    for(const auto& o:widgetOptions)if(o.widget==x.widget&&o.key==x.entity)return -1;
+    for(const auto& o:widgetOptions)if(o.widget==x.widget&&o.reserves(x.entity))return -1;
     widgetOptions.push_back({x.widget,x.entity,x.title,x.secondary,x.value});return 0;
+  }
+  if(op==TACTULA_X_WIDGET_ENTITY_LIST){
+    if(activeEvent!=TACTULA_NATIVE_START||!settingIsEntity||!selectionLimit||
+       widgetOptions.size()>=32||!slug(x.widget)||!slug(x.entity)||strlen(x.entity)>30||
+       !x.title[0]||x.width<1||x.width>8)return -1;
+    bool registered=false;for(size_t i=0;i<widgetCount;++i)if(widgets[i].key==x.widget)registered=true;
+    if(!registered)return -1;
+    const NativeOption list{x.widget,x.entity,x.title,settingIntegration,String(),static_cast<uint8_t>(x.width)};
+    for(const auto& o:widgetOptions)if(o.widget==x.widget&&(o.entityLimit||list.reserves(o.key)))return -1;
+    widgetOptions.push_back(list);return 0;
+  }
+  if(op==TACTULA_X_WIDGET_ENTITY_AT){
+    if(activeEvent!=TACTULA_NATIVE_RENDER&&activeEvent!=TACTULA_NATIVE_ACTION)return -1;
+    x.value[0]=0;
+    for(const auto& o:widgetOptions)if(o.widget==activeWidget&&o.entityLimit&&o.key==x.entity){
+      if(x.selection_index>=o.entityLimit)return -1;
+      if(!activeOptions.length())return 0;
+      if(!activeListParsed){
+        activeListParsed=true;
+        activeListValid=!deserializeJson(activeListOptions,activeOptions)&&activeListOptions.is<JsonObject>();
+      }
+      if(!activeListValid)return -1;
+      const String key=o.key+String(x.selection_index);
+      const char* candidate=activeListOptions[key].as<const char*>();
+      if(!candidate||!*candidate)return 0;
+      if(strlen(candidate)>=64||!validEntity(candidate)||!String(candidate).startsWith(o.values+"."))return -1;
+      strlcpy(x.value,candidate,sizeof(x.value));return 0;
+    }return -1;
   }
   if(op==TACTULA_X_WIDGET_OPTION_READ){
     if(activeEvent!=TACTULA_NATIVE_RENDER&&activeEvent!=TACTULA_NATIVE_ACTION)return -1;
-    for(const auto& o:widgetOptions)if(o.widget==activeWidget&&o.key==x.entity){
+    for(const auto& o:widgetOptions)if(o.widget==activeWidget&&!o.entityLimit&&o.key==x.entity){
       JsonDocument d;String value=o.initial;
       if(activeOptions.length()&&!deserializeJson(d,activeOptions)){
         String candidate=d[o.key]|"";
@@ -1875,6 +1915,7 @@ int Instance::invoke(uint32_t event,const char* widget,const char* selection,lv_
     nativeHaPump(ha);
   }
   int result=esp_elf_request(&elf,0,1,args);
+  if(activeListParsed){activeListOptions.clear();activeListParsed=activeListValid=false;}
   activeRoot=nullptr;activePhase=0;activeOptions="";activeWidget="";
   inCall=false; exchange=nullptr; activeEvent=0; current=nullptr; nativeHaSelect(nullptr); nativeRuntimeSelect(nullptr); ++calls;
   return result;
@@ -1974,8 +2015,18 @@ void Instance::appendWidgets(JsonArray registry) {
       w["module_id"]=id; if(menuSection=="homeassistant")w["category"]="Home Assistant"; else if(menuSection=="media")w["category"]="Media"; else if(menuTitle.length())w["category"]=menuTitle; w["name"]=item.title; w["icon"]=item.icon; w["version"]="0.1.0";
       w["default_width"]=item.width; w["default_height"]=item.height; w["kind"]="native";
       w["entity"]="Native module"; w["resizable"]=true;
-      JsonArray opts=w["options"].to<JsonArray>();for(const auto& o:widgetOptions)if(o.widget==item.key){JsonObject f=opts.add<JsonObject>();f["key"]=o.key;f["label"]=o.label;f["values"]=o.values;f["default"]=o.initial;}
-      if(selectionLimit){JsonObject setting=w["setting"].to<JsonObject>();setting["kind"]=settingIsEntity?"ha_entity":"ha_device";setting["label"]=settingLabel;setting["default"]=moduleDefault(*this);setting["inherits_default"]=inheritsDefault(*this);setting["limit"]=selectionLimit;}
+      bool hasEntityList=false;
+      JsonArray opts=w["options"].to<JsonArray>();
+      for(const auto& o:widgetOptions)if(o.widget==item.key){
+        if(o.entityLimit){
+          JsonObject list=w["entity_list"].to<JsonObject>();
+          list["key"]=o.key;list["label"]=o.label;list["domain"]=o.values;list["limit"]=o.entityLimit;
+          hasEntityList=true;
+        }else{
+          JsonObject f=opts.add<JsonObject>();f["key"]=o.key;f["label"]=o.label;f["values"]=o.values;f["default"]=o.initial;
+        }
+      }
+      if(selectionLimit&&!hasEntityList){JsonObject setting=w["setting"].to<JsonObject>();setting["kind"]=settingIsEntity?"ha_entity":"ha_device";setting["label"]=settingLabel;setting["default"]=moduleDefault(*this);setting["inherits_default"]=inheritsDefault(*this);setting["limit"]=selectionLimit;}
     }
     return;
   }

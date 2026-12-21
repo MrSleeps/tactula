@@ -1427,7 +1427,7 @@
       const r=window.tactulaModuleWidgets?await window.tactulaModuleWidgets(force):await api("/api/modules/widgets",{cache:"no-store"});
       moduleRegistryAvailable=Array.isArray(r?.widgets);
       moduleWidgets=moduleRegistryAvailable?r.widgets:[];
-      const ids=[...new Set(moduleWidgets.filter(hasModuleSelector).map(w=>w.module_id))];
+      const ids=[...new Set(moduleWidgets.filter(w=>hasModuleSelector(w)||w.entity_list).map(w=>w.module_id))];
       await Promise.allSettled(ids.map(id=>discoverModuleOptions(id,force)));
     } catch(e) { moduleRegistryAvailable=false; moduleWidgets=[]; }
   }
@@ -1442,7 +1442,7 @@
     const moduleEntry=w=>item('data-add-module-widget="'+esc(w.id)+'"',w.name,"▣");
     const isBambuWidget=w=>w.module_id==="bambu";
     const isMediaWidget=w=>!isBambuWidget(w)&&(w.category==="Media"||w.module_id==="media-player");
-    const isHaWidget=w=>!isBambuWidget(w)&&!isMediaWidget(w)&&(w.category==="Home Assistant"||w.setting?.kind==="ha_entity");
+    const isHaWidget=w=>!isBambuWidget(w)&&!isMediaWidget(w)&&(w.category==="Home Assistant"||w.setting?.kind==="ha_entity"||w.entity_list);
     const haBuiltins=[["dkAddTile","Entity tile"],...(legacyClimate?[["dkAddClimate","Climate controls"]]:[]),...(legacyMedia?[["dkAddHaMedia","Media controls"]]:[]),["dkAddTemperature","Temperature"]];
     html+=menu("Home Assistant",haBuiltins.map(([id,name])=>entry(id,name)).join("")+moduleWidgets.filter(isHaWidget).map(moduleEntry).join(""));
     const mediaWidgets=moduleWidgets.filter(isMediaWidget);
@@ -1491,7 +1491,67 @@
     const initial=w.setting.default||(options.length===1?options[0].value:"");
     if(initial){t.moduleSelection=initial;setDirty(true);}
   }
+  // An ordered list uses the existing bounded string-options format. Keep
+  // each tile's choices on that tile, never in extension-wide settings.
+  function moduleEntityList(t,w){
+    const list=w?.entity_list;
+    if(!list)return [];
+    const ids=[];
+    for(let i=0;i<list.limit;i++){
+      const v=t.moduleOptions?.[list.key+i];
+      if(validListEntity(v,list)&&!ids.includes(v))ids.push(v);
+    }
+    return ids;
+  }
+  function validListEntity(value,list){
+    return typeof value==="string"&&value.length<=63&&value.startsWith(list.domain+".")&&/^[a-z0-9_]+\.[a-z0-9_]+$/.test(value);
+  }
+  function moduleEntityListOptions(t,w,ids){
+    const list=w.entity_list, options={...t.moduleOptions};
+    for(let i=0;i<list.limit;i++)delete options[list.key+i];
+    ids.forEach((value,i)=>options[list.key+i]=value);
+    return options;
+  }
+  function storeModuleEntityList(t,w,ids){
+    const list=w?.entity_list;
+    if(!list||ids.length>list.limit||new Set(ids).size!==ids.length||!ids.every(v=>validListEntity(v,list)))return false;
+    const options=moduleEntityListOptions(t,w,ids);
+    // Reserve room for the longest possible registered scalar choice as well,
+    // so editing the interval afterwards cannot invalidate the saved layout.
+    const budget={...options};
+    for(const o of w.options||[]){
+      const choices=o.values==="@color"?["#ffffff","auto"]:String(o.values).split("|");
+      budget[o.key]=[budget[o.key]||"",o.default||"",...choices].reduce((a,b)=>JSON.stringify(a).length>=JSON.stringify(b).length?a:b,"");
+    }
+    if(new TextEncoder().encode(JSON.stringify(budget)).length>512){
+      deckToast("These entity IDs exceed the widget's saved option size limit.",true);
+      return false;
+    }
+    t.moduleOptions=options;
+    if(t.moduleSelection!==undefined)t.moduleSelection="";
+    setDirty(true);
+    return true;
+  }
+  function moduleEntityListSetting(t,i,w){
+    const list=w.entity_list,ids=moduleEntityList(t,w);
+    const choices=(moduleOptions.get(w.module_id)||[]).filter(o=>validListEntity(o.value,list));
+    const noun=list.domain==="camera"?"camera":"entity", label=list.label;
+    const rows=ids.map((value,index)=>{
+      const name=choices.find(o=>o.value===value)?.label||value+" (saved)";
+      return '<div class="dk-module-controls"><span style="flex:1;overflow-wrap:anywhere">'+esc(name)+'</span>'+
+        '<button type="button" class="btn" aria-label="Move '+esc(name)+' up" data-module-list-move="'+i+'" data-list-index="'+index+'" data-list-dir="-1"'+(index===0?' disabled':'')+'>↑</button>'+
+        '<button type="button" class="btn" aria-label="Move '+esc(name)+' down" data-module-list-move="'+i+'" data-list-index="'+index+'" data-list-dir="1"'+(index===ids.length-1?' disabled':'')+'>↓</button>'+
+        '<button type="button" class="btn" aria-label="Remove '+esc(name)+'" data-module-list-remove="'+i+'" data-list-index="'+index+'">×</button></div>';
+    }).join("");
+    const available=choices.filter(o=>!ids.includes(o.value));
+    const add=ids.length<list.limit&&available.length?
+      '<select aria-label="Add '+noun+'" data-module-list-add="'+i+'"><option value="">Add '+noun+'…</option>'+available.map(o=>'<option value="'+esc(o.value)+'">'+esc(o.label)+'</option>').join("")+'</select>':
+      '<span>'+esc(ids.length>=list.limit?"Maximum "+list.limit+" selected":choices.length?"All discovered "+noun+"s selected":"No "+noun+"s discovered")+'</span>';
+    return '<div class="dk-module-setting"><label>'+esc(label)+' ('+ids.length+'/'+list.limit+')</label>'+rows+
+      '<div class="dk-module-controls">'+add+'<button type="button" class="btn" data-module-discover="'+i+'">Refresh '+noun+'s</button></div></div>';
+  }
   function moduleSetting(t,i,w) {
+    if(w?.entity_list)return moduleEntityListSetting(t,i,w);
     if(!hasModuleSelector(w))return "";
     const news=w.module_id==="news";
     const noun=news?"news feeds":w.setting.kind==="ha_entity"?"entities":"devices", single=news?"news feed":w.setting.kind==="ha_entity"?"entity":"device";
@@ -2823,6 +2883,25 @@
     el.querySelectorAll("[data-module-color-white]").forEach(x=>x.onclick=()=>{const tile=p.tiles[+x.dataset.moduleColorWhite];tile.moduleOptions??={};tile.moduleOptions[x.dataset.optionKey]="#ffffff";setDirty(true);renderPage();});
     el.querySelectorAll("[data-module-color-auto]").forEach(x=>x.onclick=()=>{const tile=p.tiles[+x.dataset.moduleColorAuto];tile.moduleOptions??={};delete tile.moduleOptions[x.dataset.optionKey];setDirty(true);renderPage();});
     el.querySelectorAll("[data-module-option]").forEach(x=>x.onchange=()=>{const tile=p.tiles[+x.dataset.moduleOption];tile.moduleOptions??={};tile.moduleOptions[x.dataset.optionKey]=x.value;setDirty(true);renderPage();});
+    el.querySelectorAll("[data-module-list-add]").forEach(x=>x.onchange=()=>{
+      const t=p.tiles[+x.dataset.moduleListAdd],w=moduleWidget(t);
+      if(w?.entity_list&&x.value)storeModuleEntityList(t,w,[...moduleEntityList(t,w),x.value]);
+      renderPage();
+    });
+    el.querySelectorAll("[data-module-list-remove]").forEach(x=>x.onclick=()=>{
+      const t=p.tiles[+x.dataset.moduleListRemove],w=moduleWidget(t);
+      if(!w?.entity_list)return;
+      const ids=moduleEntityList(t,w);ids.splice(+x.dataset.listIndex,1);
+      storeModuleEntityList(t,w,ids);renderPage();
+    });
+    el.querySelectorAll("[data-module-list-move]").forEach(x=>x.onclick=()=>{
+      const t=p.tiles[+x.dataset.moduleListMove],w=moduleWidget(t);
+      if(!w?.entity_list)return;
+      const ids=moduleEntityList(t,w),from=+x.dataset.listIndex,to=from+(+x.dataset.listDir);
+      if(from<0||from>=ids.length||to<0||to>=ids.length)return;
+      [ids[from],ids[to]]=[ids[to],ids[from]];
+      storeModuleEntityList(t,w,ids);renderPage();
+    });
     el.querySelectorAll("[data-module-selection]").forEach(x=>{
       const store=()=>{const tile=p.tiles[+x.dataset.moduleSelection];if(tile&&tile.moduleSelection!==x.value){tile.moduleSelection=x.value;setDirty(true);}};
       x.oninput=store;
@@ -2833,7 +2912,7 @@
       x.disabled=true;x.textContent="Discovering…";
       try {
         const options=await discoverModuleOptions(w.module_id,true);
-        if(!options.length)alert("No devices found. Check Home Assistant and that the printer is online.");
+        if(!options.length)alert(w.entity_list?"No entities found. Check Home Assistant.":"No devices found. Check Home Assistant and that the printer is online.");
       }catch(e){alert(e.message||"Discovery failed");}
       renderPage();
     });
@@ -4664,10 +4743,14 @@
       const expected=JSON.parse(body);
       loadedReturnPage = expected.pageReturn?.returnPage || "";
       for(const p of expected.pages)for(const t of p.tiles){
-        if(t.type!=="module"||t.moduleSelection===undefined)continue;
+        if(t.type!=="module")continue;
+        const w=moduleWidget(t);
+        if(t.moduleSelection===undefined&&!w?.entity_list)continue;
         const actual=saved?.deck?.pages?.find(q=>q.id===p.id)?.tiles?.find(q=>q.id===t.id);
-        if(!actual||actual.moduleSelection!==t.moduleSelection)
+        if(!actual||(t.moduleSelection!==undefined&&actual.moduleSelection!==t.moduleSelection))
           throw new Error("Saved entity did not match for "+(t.label||t.moduleWidget||t.id));
+        if(w?.entity_list&&JSON.stringify(moduleEntityList(t,w))!==JSON.stringify(moduleEntityList(actual,w)))
+          throw new Error("Saved entity list did not match for "+(t.label||t.moduleWidget||t.id));
       }
       setDirty(JSON.stringify(deck)!==body);
       deckToast(result.message || "Deck saved");

@@ -58,6 +58,10 @@ void deckFrameJson(JsonObject out);
 void deckBedroomIconsChanged(const String& name);
 // Render pending LVGL changes now, from inside a long web handler (OTA).
 void deckRefreshNow();
+// Dedicated OTA screen updates on the LVGL owner. No normal dashboard ticks.
+void deckBeginForegroundOta();
+void deckDrawForegroundOta();
+void deckEndForegroundOta();
 // Rotation changed in the portal: re-layout everything at the new size.
 void deckApplyRotation(uint8_t rotation);
 // Switch the display theme;

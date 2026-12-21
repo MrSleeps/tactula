@@ -6,12 +6,13 @@ Tactula turns a supported ESP32 touchscreen into a customisable local Home Assis
 
 **[Download firmware](https://firmware.mrsleeps.uk/tactula/)** · **[Website and documentation](https://tactula.mrsleeps.uk/)** · **[GitHub Releases](https://github.com/MrSleeps/tactula/releases)**
 
-## Tactula 3.0
+## Tactula 3.1
 
 - A single board-specific firmware, with installable extensions rather than separate Standard/Bambu editions.
 - Redesigned web dashboard editor: page thumbnails, searchable widget library, editable canvas and properties panel.
 - Signed extension catalogue with compatibility checks, updates and recovery controls.
 - Calendar, Music Assistant, climate, media, Weather Plus, Bambu, News, Clock Studio and Voice Assist extensions where compatible.
+- New support for ordered Home Assistant entity lists in individual widgets, used by the optional Cameras extension for rotating snapshots.
 - Verified startup storage migration, separated custom and weather artwork, and retained settings.
 - Local Home Assistant control, MQTT discovery, optional Companion galleries and device diagnostics.
 

@@ -82,6 +82,7 @@ Examples of extensions in the [official catalogue](https://github.com/MrSleeps/t
 | News | News widgets |
 | Calendar | Calendar agenda widgets for Home Assistant calendar entities |
 | Music Assistant | Music Assistant player, presets, library search and queue controls |
+| Cameras (requires 3.1.0+) | Home Assistant camera snapshots, expanded views and automatic camera cycles |
 | Voice Assist | Home Assistant voice control on supported microphone-equipped hardware |
 
 The catalogue is the source of truth for released extensions. If an extension isn't listed or is marked incompatible, it may not be available for your board yet. Extension capacity and availability depend on your board; available memory may limit how many you can run together, particularly on the S3.
@@ -96,7 +97,7 @@ The **Developer** tab is for manually installing compatible ELF builds. Most use
 
 ## 5. Make the dashboard yours
 
-Open **Pages & tiles** to use the redesigned Dashboard editor. Select a page from the visual thumbnails, use the searchable Widget library to add a tile, and drag or resize it on the canvas. Select a widget to edit its entity, label, icon, colours and other options in Properties; select Page for grid, name and visibility settings. Choose Landscape or Portrait in the preview and use **Save to device** when finished. Extension widgets appear when their extension is running. The device renderer may look different from the structural editor preview.
+Open **Pages & tiles** to use the redesigned Dashboard editor. Select a page from the visual thumbnails, use the searchable Widget library to add a tile, and drag or resize it on the canvas. Select a widget to edit its entity, label, icon, colours and other options in Properties; select Page for grid, name and visibility settings. Choose Landscape or Portrait in the preview and use **Save to device** when finished. Extension widgets appear when their extension is running. From v3.1, compatible widgets can also show an ordered entity list in Properties instead of a single entity picker. For example, Camera cycle lets you add, remove and reorder the cameras separately for each widget. Save the page to store those choices. The device renderer may look different from the structural editor preview.
 
 - Swipe left/right between page columns and up/down within a column.
 - Long press a control to open its detail card, where supported.

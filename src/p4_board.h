@@ -34,6 +34,11 @@ void setBacklight(uint8_t level);  // Tactula brightness, 0–255
 // Waveshare-only development trial, called from the main display loop.
 void pollPanelSleepTrial();
 void pollDmaHealth(); // Waveshare: detect a stopped reload channel even while idle.
+#if defined(BOARD_IS_WAVESHARE_7B)
+// Task context only. Returns false when live reload is not in use.
+bool lockOtaFlash();
+void unlockOtaFlash();
+#endif
 uint32_t waveshareHandoffTimeouts();
 bool waveshareUnderrunProbe();
 uint32_t waveshareReloadSlowBands();

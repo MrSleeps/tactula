@@ -931,6 +931,58 @@ void mqttCompanionDecision(const char* decision) {
   s_pairShown = false;
 }
 
+static void fillFirmwareState(MqttSnapshot& snap) {
+  // Native Home Assistant update entity, no YAML or custom component needed.
+  const auto fw = firmwareUpdate::snapshot();
+  const bool offer = fw.checksEnabled && fw.available && fw.version[0];
+  snap.updateVersion = offer ? String(fw.version) : String(FW_VERSION);
+  snap.haInstall = fw.allowHaUpdates && offer;
+#if defined(TACTULA_DEV_UPDATE_SIMULATION) && TACTULA_DEV_UPDATE_SIMULATION
+  snap.haInstall = false;
+#endif
+  JsonDocument update(psramJson());
+  update["installed_version"] = FW_VERSION;
+  update["latest_version"] = snap.updateVersion;
+  update["release_url"] = offer ? String("https://github.com/MrSleeps/tactula/releases/tag/") + fw.version :
+      String("https://github.com/MrSleeps/tactula/releases");
+  update["in_progress"] = fw.remoteInstalling;
+  if (fw.remoteInstalling && fw.totalBytes) {
+    const unsigned percent = fw.staged ? 100 : (unsigned)((uint64_t)fw.downloadedBytes * 100 / fw.totalBytes);
+    update["update_percentage"] = std::min(percent, 100U);
+  } else update["update_percentage"] = nullptr;
+  update["release_summary"] = fw.error[0] ? String(fw.error) :
+      offer ? String("Verified compatible Tactula firmware available.") :
+      String("No newer verified compatible firmware currently offered.");
+  if (!update.overflowed()) {
+    String json;
+    serializeJson(update, json);
+    snap.state[MQ_FIRMWARE] = json;
+  }
+}
+
+void mqttForegroundOtaTick() {
+  if (!s_started || !s_lock || !s_settings.enabled) return;
+  static uint32_t last = 0;
+  const uint32_t now = millis();
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  s_commands.clear(); // do not replay stale restart/voice/control commands after OTA
+  xSemaphoreGive(s_lock);
+  if (last && now - last < 250) return;
+  last = now;
+  MqttSnapshot fw;
+  fillFirmwareState(fw);
+  xSemaphoreTake(s_lock, portMAX_DELAY);
+  if (fw.state[MQ_FIRMWARE].length() &&
+      (s_snapshot.state[MQ_FIRMWARE] != fw.state[MQ_FIRMWARE] ||
+       s_snapshot.haInstall != fw.haInstall || s_snapshot.updateVersion != fw.updateVersion)) {
+    s_snapshot.state[MQ_FIRMWARE] = fw.state[MQ_FIRMWARE];
+    s_snapshot.haInstall = fw.haInstall;
+    s_snapshot.updateVersion = fw.updateVersion;
+    ++s_snapshotVersion;
+  }
+  xSemaphoreGive(s_lock);
+}
+
 void mqttTick() {
   if (!s_started || !s_lock) return;
   if (s_restartAt && (int32_t)(millis() - s_restartAt) >= 0) ESP.restart();
@@ -1009,8 +1061,14 @@ void mqttTick() {
     if (cmd.object == MQ_RESTART) {
       if (cmd.payload == "PRESS" && !s_restartAt) s_restartAt = millis() + 500;
     } else if (cmd.object == MQ_FIRMWARE) {
-      if (!firmwareUpdate::requestInstallFromHa(cmd.payload.c_str()))
+      if (s_restartAt || !firmwareUpdate::requestInstallFromHa(cmd.payload.c_str()))
         debugSerial.println("OTA: ignored unavailable or unauthorised MQTT install request");
+      else {
+        // The next main-loop pass enters exclusive OTA mode. Do not execute
+        // another queued command or collect a normal dashboard snapshot.
+        mqttForegroundOtaTick();
+        return;
+      }
     } else if(cmd.object==MQ_VOICE_SPEAK){
       JsonDocument doc(psramJson());const time_t now=time(nullptr);
       if(deserializeJson(doc,cmd.payload)||!doc.is<JsonObject>()||!doc["text"].is<const char*>()||!doc["sent_at"].is<uint32_t>()||now<1700000000)continue;
@@ -1063,28 +1121,7 @@ void mqttTick() {
   snap.hostname = netSettings.hostname;
   snap.ip = WiFi.localIP().toString();
   snap.state[MQ_IP] = snap.ip;
-  // Native Home Assistant update entity, no YAML or custom component needed.
-  const auto fw = firmwareUpdate::snapshot();
-  const bool offer = fw.checksEnabled && fw.available && fw.version[0];
-  snap.updateVersion = offer ? String(fw.version) : String(FW_VERSION);
-  snap.haInstall = fw.allowHaUpdates && offer;
-#if defined(TACTULA_DEV_UPDATE_SIMULATION) && TACTULA_DEV_UPDATE_SIMULATION
-  snap.haInstall = false;
-#endif
-  JsonDocument update(psramJson());
-  update["installed_version"] = FW_VERSION;
-  update["latest_version"] = snap.updateVersion;
-  update["release_url"] = offer ? String("https://github.com/MrSleeps/tactula/releases/tag/") + fw.version :
-      String("https://github.com/MrSleeps/tactula/releases");
-  update["in_progress"] = fw.remoteInstalling;
-  if (fw.remoteInstalling && fw.totalBytes) {
-    const unsigned percent = fw.staged ? 100 : (unsigned)((uint64_t)fw.downloadedBytes * 100 / fw.totalBytes);
-    update["update_percentage"] = std::min(percent, 100U);
-  } else update["update_percentage"] = nullptr;
-  update["release_summary"] = fw.error[0] ? String(fw.error) :
-      offer ? String("Verified compatible Tactula firmware available.") :
-      String("No newer verified compatible firmware currently offered.");
-  if (!update.overflowed()) serializeJson(update, snap.state[MQ_FIRMWARE]);
+  fillFirmwareState(snap);
   if (!lastRssi || now - lastRssi >= 60000) {
     lastRssi = now | 1;
     rssi = WiFi.status() == WL_CONNECTED ? String(WiFi.RSSI()) : String("0");

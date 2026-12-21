@@ -65,6 +65,7 @@
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
 #include "firmware_board_guard.h"
+#include "ota_flash_guard.h"
 #include <WiFi.h>
 #include <time.h>
 #include <algorithm>
@@ -4200,7 +4201,7 @@ static void handleOtaUpload() {
       return;
     }
     const auto verified = firmwareUpdate::snapshot();
-    if (verified.downloading || verified.staged) {
+    if (verified.remoteInstalling || verified.downloading || verified.staged) {
       otaFail(verified.staged
           ? "A verified firmware update is already staged; reboot or clear it first"
           : "A verified firmware download is already in progress");
@@ -4236,7 +4237,7 @@ static void handleOtaUpload() {
                        running->label, static_cast<unsigned long>(running->address),
                        partition->label, static_cast<unsigned long>(partition->address),
                        static_cast<unsigned long>(partition->size));
-    if (!Update.begin(partition->size)) {
+    if (!otaFlash::run([&]{ return Update.begin(partition->size); })) {
       otaFail("OTA begin failed: " + String(Update.errorString()));
       return;
     }
@@ -4260,22 +4261,22 @@ static void handleOtaUpload() {
       if (otaImageHeaderBytes < sizeof(otaImageHeader)) return;
 
       if (const char* error = firmwareBoard::validate(otaImageHeader, sizeof(otaImageHeader))) {
-        Update.abort();
+        otaFlash::run([&]{ return Update.abort(); });
         otaFail(error);
         return;
       }
-      if (Update.write(otaImageHeader, sizeof(otaImageHeader)) != sizeof(otaImageHeader)) {
+      if (otaFlash::run([&]{ return Update.write(otaImageHeader, sizeof(otaImageHeader)); }) != sizeof(otaImageHeader)) {
         const String err = Update.errorString();
-        Update.abort();
+        otaFlash::run([&]{ return Update.abort(); });
         otaFail(err);
         return;
       }
       otaFirstChunk = false;
     }
     const size_t remaining = upload.currentSize - consumed;
-    if (remaining && Update.write(upload.buf + consumed, remaining) != remaining) {
+    if (remaining && otaFlash::run([&]{ return Update.write(upload.buf + consumed, remaining); }) != remaining) {
       const String err = Update.errorString();
-      Update.abort();
+      otaFlash::run([&]{ return Update.abort(); });
       otaFail(err);
       return;
     }
@@ -4284,11 +4285,11 @@ static void handleOtaUpload() {
   } else if (upload.status == UPLOAD_FILE_END) {
     if (!otaInProgress) return;
     if (otaFirstChunk) {
-      Update.abort();
+      otaFlash::run([&]{ return Update.abort(); });
       otaFail("Firmware image header missing or incomplete");
       return;
     }
-    if (Update.end(true)) {
+    if (otaFlash::run([&]{ return Update.end(true); })) {
       debugSerial.printf("OTA: success, %u bytes\n", upload.totalSize);
       otaInProgress = false;
       otaSucceeded = true;
@@ -4299,7 +4300,7 @@ static void handleOtaUpload() {
     }
 
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    Update.abort();
+    otaFlash::run([&]{ return Update.abort(); });
     otaFail("Upload aborted");
   }
 }

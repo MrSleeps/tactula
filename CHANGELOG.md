@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.1.0
+
+- Added ordered Home Assistant entity lists to the Dashboard editor. Compatible extension widgets can select multiple entities directly in their Properties panel, add or remove entries and change their display order.
+- Each widget saves its own list and options with its dashboard layout. Single-entity widgets and existing layouts remain supported.
+- The native extension SDK now exposes the list for the active widget, with capability detection for older firmware. The existing ABI and saved layout format are unchanged.
+- Added the foundation for the separately installable Cameras 1.0.0 extension: single-camera snapshots, expanded views and Camera cycle widgets with independent camera lists and intervals, tap-to-skip and one-second best-effort snapshot preloading.
+
+Cameras 1.0.0 requires Tactula 3.1.0 or newer and must be installed separately through Extensions when available in the signed catalogue. It uses Home Assistant camera entities, including compatible entities provided by Frigate; it does not stream live video or provide Frigate-specific controls. See [extension setup](docs/EXTENSIONS.md#cameras) and [v3 upgrade instructions](docs/V3_GUIDE.md).
+
 ## v3.0.0
 
 - Board-specific unified firmware for Guition S3, Guition P4 and Waveshare 7B. Install optional native extensions from the signed catalogue; old edition-specific mirror paths remain compatible.

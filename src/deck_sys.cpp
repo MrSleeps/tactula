@@ -307,6 +307,10 @@ void sysOtaProgress(uint32_t done, uint32_t total) {
   lv_label_set_text(s_otaInfo, buf);
 }
 
+void sysOtaStatus(const char* message) {
+  if (s_otaInfo) lv_label_set_text(s_otaInfo, message);
+}
+
 void sysOtaResult(bool ok, const char* message) {
   if (!s_otaBar) return;
   const uint32_t color = ok ? C_TEAL : C_RED;

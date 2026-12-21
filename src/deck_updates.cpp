@@ -9,7 +9,15 @@
 #include "firmware_mirror_ca.h"
 #include "config.h"
 #include "firmware_board_guard.h"
+#include "ota_flash_guard.h"
 #include "web_server.h"
+#include "display_ui.h"
+#include "deck_ui.h"
+#include "deck_sys.h"
+#include "deck_mqtt.h"
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+#include "deck_extensions.h"
+#endif
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -63,6 +71,13 @@ bool manualDownloadRequested = false;
 bool downloadRunning = false;
 bool installRequested = false;
 bool remoteInstallRequested = false;
+// Keep the foreground session latched until the result is displayed, even
+// if the worker has already cleared remoteInstallRequested on failure.
+bool foregroundRequested = false; // protected by mux
+bool foregroundVisible = false;   // loop-task only
+ScreenState foregroundPrevious = SCREEN_DECK;
+uint32_t foregroundFailedAt = 0;
+uint32_t foregroundLastDraw = 0;
 bool touchConfirmationRequested = false;
 uint32_t webConfirmationUntil = 0;
 constexpr uint32_t WEB_CONFIRM_MS = 120000;
@@ -608,15 +623,28 @@ bool requestInstallFromHa(const char* version) {
 #if defined(TACTULA_DEV_UPDATE_SIMULATION) && TACTULA_DEV_UPDATE_SIMULATION
   return false;
 #endif
-  if (!version || webOtaBusy()) return false;
+  if (!version || webOtaBusy() || getScreenState() != SCREEN_DECK) return false;
+#if defined(BOARD_IS_JC8012P4A1C)
+  if (deckScanoutHoldActive()) return false;
+#endif
+#if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
+  // Don't strand an extension installer awaiting its loop-owned commit.
+  if (deck::extensionBusy() || deck::extensionTransitioning()) return false;
+#endif
+  const auto* active = esp_ota_get_running_partition();
+  esp_ota_img_states_t imageState;
+  if (active && esp_ota_get_state_partition(active, &imageState) == ESP_OK &&
+      imageState == ESP_OTA_IMG_PENDING_VERIFY) return false;
   portENTER_CRITICAL(&mux);
   const bool ok = status.allowHaUpdates && status.checksEnabled &&
       status.available && !running && !installRequested &&
-      !remoteInstallRequested && approvedSize && approvedDigest[0] &&
+      !remoteInstallRequested && !foregroundRequested && approvedSize && approvedDigest[0] &&
       strcmp(version, status.version) == 0 &&
       (!status.staged || stagedPartition != nullptr);
   if (ok) {
     remoteInstallRequested = true;
+    foregroundRequested = true;
+    status.error[0] = 0;
     touchConfirmationRequested = false;
     webConfirmationUntil = 0;
     status.promptOnStage = false;
@@ -709,6 +737,8 @@ void downloadUpdate() {
     return;
   }
   const uint32_t headersReceived = millis();
+  debugSerial.printf("[Tactula OTA] HTTPS ready, stack minimum=%u B\n",
+      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
   esp_ota_handle_t otaHandle = 0;
   bool otaStarted = false;
   uint32_t eraseMs = 0;
@@ -757,9 +787,12 @@ void downloadUpdate() {
         failure = firmwareBoard::validate(boardPrefix, sizeof(boardPrefix));
         if (failure) break;
         // Preserve the existing inactive image if the downloaded board is wrong.
+        debugSerial.println("[Tactula OTA] Beginning inactive partition erase");
         const uint32_t eraseStarted = millis();
-        const esp_err_t beginResult = esp_ota_begin(target, expected, &otaHandle);
+        const esp_err_t beginResult = otaFlash::run([&]{ return esp_ota_begin(target, expected, &otaHandle); });
         eraseMs = millis() - eraseStarted;
+        debugSerial.printf("[Tactula OTA] Flash erase returned after %lu ms, stack minimum=%u B\n",
+            (unsigned long)eraseMs, (unsigned)uxTaskGetStackHighWaterMark(nullptr));
         if (beginResult != ESP_OK) {
           debugSerial.printf("[Tactula OTA] Cannot initialise inactive OTA partition: %s\n",
                             esp_err_to_name(beginResult));
@@ -767,11 +800,11 @@ void downloadUpdate() {
           break;
         }
         otaStarted = true;
-        writeResult = esp_ota_write(otaHandle, boardPrefix, sizeof(boardPrefix));
+        writeResult = otaFlash::run([&]{ return esp_ota_write(otaHandle, boardPrefix, sizeof(boardPrefix)); });
       }
     }
     if (writeResult == ESP_OK && static_cast<size_t>(count) > consumed)
-      writeResult = esp_ota_write(otaHandle, buffer + consumed, count - consumed);
+      writeResult = otaFlash::run([&]{ return esp_ota_write(otaHandle, buffer + consumed, count - consumed); });
     if (writeResult != ESP_OK) {
       debugSerial.printf("[Tactula OTA] Flash write failed: %s\n", esp_err_to_name(writeResult));
       failure = "Firmware flash write failed";
@@ -805,13 +838,13 @@ void downloadUpdate() {
   if (!failure && total != expected) failure = "Firmware download incomplete";
   if (!failure && strcmp(observed, digest) != 0) failure = "Firmware SHA-256 mismatch";
   if (failure) {
-    if (otaStarted) esp_ota_abort(otaHandle);
+    if (otaStarted) otaFlash::run([&]{ return esp_ota_abort(otaHandle); });
     fail(failure);
     return;
   }
   // esp_ota_end also validates the ESP application image. It does NOT
   // change the next boot partition; only the explicit install path may do that.
-  if (esp_ota_end(otaHandle) != ESP_OK) {
+  if (otaFlash::run([&]{ return esp_ota_end(otaHandle); }) != ESP_OK) {
     fail("ESP firmware image validation failed");
     return;
   }
@@ -824,7 +857,13 @@ void downloadUpdate() {
 }
 
 void downloadTask(void*) {
+  debugSerial.printf("[Tactula OTA] worker core=%d stack free=%u B\n",
+      (int)xPortGetCoreID(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  logDmaHeap("OTA before download");
   downloadUpdate();
+  debugSerial.printf("[Tactula OTA] worker minimum stack free=%u B\n",
+      (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  logDmaHeap("OTA after download");
   portENTER_CRITICAL(&mux);
   downloadRunning = false;
   portEXIT_CRITICAL(&mux);
@@ -835,17 +874,26 @@ void tick() {
 #if defined(TACTULA_DEV_UPDATE_SIMULATION) && TACTULA_DEV_UPDATE_SIMULATION
   return;
 #endif
-  if (WiFi.status() != WL_CONNECTED) return;
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  // A verified, already staged image can be activated offline; an explicit
+  // remote request that loses Wi-Fi before starting must fail, not hang.
+  if (!connected && !foregroundVisible) return;
   if (webOtaBusy()) return;
   bool start = false;
   bool explicitCheck = false;
   bool startDownload = false;
   bool activate = false;
+  bool activateRemote = false;
   const esp_partition_t* bootTarget = nullptr;
   portENTER_CRITICAL(&mux);
+  if (!connected && remoteInstallRequested && !downloadRunning && !status.staged) {
+    remoteInstallRequested = false;
+    downloadRequested = false;
+    snprintf(status.error, sizeof(status.error), "Wi-Fi disconnected before firmware download");
+  }
   // Prefer a pending verified download over another network check. It also
   // avoids recreating a TLS connection while the download is waiting to start.
-  if (!running && !downloadRunning && !downloadRequested && !remoteInstallRequested &&
+  if (connected && !foregroundRequested && !running && !downloadRunning && !downloadRequested && !remoteInstallRequested &&
       (requested || (status.checksEnabled && (int32_t)(millis() - nextAttempt) >= 0))) {
     explicitCheck = requested;
     requested = false;
@@ -854,7 +902,8 @@ void tick() {
     start = true;
     nextAttempt = millis() + RETRY_MS;
   }
-  if (downloadRequested && !downloadRunning && !running &&
+  if (connected && downloadRequested && !downloadRunning && !running &&
+      (!foregroundRequested || (foregroundVisible && remoteInstallRequested)) &&
       status.available && !status.staged) {
     downloadRequested = false;
     downloadRunning = true;
@@ -866,9 +915,10 @@ void tick() {
     startDownload = true;
   }
   if ((installRequested || (remoteInstallRequested && status.allowHaUpdates && status.checksEnabled && status.available)) &&
-      status.staged && !status.downloading && !downloadRunning && !running && stagedPartition) {
+      status.staged && !status.downloading && !downloadRunning && !running && stagedPartition &&
+      (!remoteInstallRequested || foregroundVisible)) {
     installRequested = false;
-    remoteInstallRequested = false;
+    activateRemote = remoteInstallRequested;
     activate = true;
     bootTarget = stagedPartition;
   }
@@ -876,8 +926,14 @@ void tick() {
   if (activate) {
     // A failed boot partition switch never starts a reboot. Include the
     // ESP-IDF error name/code instead of hiding the reason from the UI.
-    const esp_err_t result = esp_ota_set_boot_partition(bootTarget);
+    const esp_err_t result = otaFlash::run([&]{ return esp_ota_set_boot_partition(bootTarget); });
     if (result == ESP_OK) {
+      if (activateRemote && foregroundVisible) {
+        deck::sysOtaResult(true, "");
+        deckDrawForegroundOta();
+        // Allow the success frame to reach the display before shutdown.
+        delay(750);
+      }
       ESP.restart();
     } else {
       char reason[sizeof(status.error)];
@@ -914,5 +970,68 @@ void tick() {
       portEXIT_CRITICAL(&mux);
     }
   }
+}
+
+bool foregroundActive() {
+  portENTER_CRITICAL(&mux);
+  const bool active = foregroundRequested;
+  portEXIT_CRITICAL(&mux);
+  return active;
+}
+
+bool foregroundTick() {
+  bool pending, worker;
+  portENTER_CRITICAL(&mux);
+  pending = foregroundRequested;
+  worker = downloadRunning;
+  portEXIT_CRITICAL(&mux);
+  if (!pending) return false;
+  if (!foregroundVisible) {
+    foregroundPrevious = getScreenState();
+    foregroundVisible = true;
+    foregroundFailedAt = 0;
+    foregroundLastDraw = 0;
+    setScreenState(SCREEN_OTA_UPDATE);
+    deckBeginForegroundOta();
+    const auto initial = snapshot();
+    deck::sysOtaProgress(initial.staged ? initial.totalBytes : initial.downloadedBytes, initial.totalBytes);
+    deck::sysOtaStatus(initial.staged ? "Preparing to install" : "Connecting to firmware mirror");
+    deckDrawForegroundOta();
+    debugSerial.println("OTA: foreground Home Assistant installation started");
+  }
+
+  // Check failure before scheduling anything else. The worker may clear
+  // remoteInstalling on error just before returning; wait for its cleanup.
+  const auto before = snapshot();
+  if (!before.remoteInstalling && !worker) {
+    if (!foregroundFailedAt) {
+      foregroundFailedAt = millis() | 1U;
+      deck::sysOtaResult(false, before.error[0] ? before.error : "Firmware installation did not complete");
+      deckDrawForegroundOta();
+    }
+    mqttForegroundOtaTick();
+    if (int32_t(millis() - foregroundFailedAt) >= 4000) {
+      setScreenState(foregroundPrevious);
+      deckEndForegroundOta();
+      updateBacklightControl();
+      foregroundVisible = false;
+      portENTER_CRITICAL(&mux);
+      foregroundRequested = false;
+      portEXIT_CRITICAL(&mux);
+    }
+    return true;
+  }
+  const uint32_t now = millis();
+  if (!foregroundLastDraw || now - foregroundLastDraw >= 250) {
+    foregroundLastDraw = now ? now : 1U;
+    deck::sysOtaProgress(before.staged ? before.totalBytes : before.downloadedBytes, before.totalBytes);
+    if (before.staged) deck::sysOtaStatus("Installing verified firmware");
+    else if (!before.downloadedBytes) deck::sysOtaStatus("Connecting / preparing flash");
+    else if (before.downloadedBytes >= before.totalBytes) deck::sysOtaStatus("Verifying firmware");
+    deckDrawForegroundOta();
+  }
+  mqttForegroundOtaTick();
+  tick();
+  return true;
 }
 } // namespace firmwareUpdate

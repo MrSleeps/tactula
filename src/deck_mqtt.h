@@ -15,6 +15,8 @@ struct MqttSettings {
 // NVS and these entry points belong to the loop task.
 void mqttBegin();
 void mqttTick();
+// Publish only firmware state; discard commands during exclusive OTA. Loop task only.
+void mqttForegroundOtaTick();
 const MqttSettings& mqttSettings();
 bool mqttNormalize(MqttSettings& settings, String& error);
 bool mqttSaveSettings(const MqttSettings& settings);

@@ -27,6 +27,10 @@ struct State {
 };
 void begin();
 void tick();
+// Loop-task only. Returns true while explicit HA OTA owns the display/loop.
+bool foregroundTick();
+// True as soon as the loop accepts a remote install, through result dismissal.
+bool foregroundActive();
 void requestCheck();
 State snapshot();
 void setPreferences(bool checksEnabled, bool showBadge, bool autoDownload, bool allowBeta, bool allowTouchUpdates, bool allowHaUpdates, bool requireTouchPin);

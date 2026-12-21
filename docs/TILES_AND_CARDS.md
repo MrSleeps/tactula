@@ -137,6 +137,17 @@ if you only want to **read** current room temperature and not control heating.
 
 Dedicated controls for a Home Assistant `media_player.*` entity, including Music Assistant players and TVs. Depending on the entity and tile size, the tile can show artwork, title, artist, playback progress and volume. Open its detail card for larger controls; available actions depend on the player. Under Screen, enable the option to keep the display awake while the media popup is open if you want a now-playing display. See [Home Assistant media controls](../GUIDE.md#home-assistant-media-controls).
 
+### Camera and Camera cycle
+
+These widgets are supplied by the optional Cameras extension, which requires
+Tactula 3.1.0 or newer. Add a Camera widget and choose a Home Assistant
+`camera.*` entity in Properties. Tap the tile to open an expanded snapshot.
+For a rotating view, add Camera cycle instead: add up to eight cameras in
+Properties, reorder or remove them and choose the cycle interval. Each
+cycle keeps its own camera list; tapping it skips to the next camera.
+Snapshots refresh while the widget is visible. For setup, limitations and
+preloading behaviour, see [Cameras](EXTENSIONS.md#cameras).
+
 ### Navigation
 
 A simple icon-only tile linking to another Tactula page, useful for a home

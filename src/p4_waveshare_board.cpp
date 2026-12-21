@@ -551,6 +551,12 @@ std::atomic<bool> shown{false};
 uint32_t writes=0;
 std::atomic<uint32_t> frames{0};
 std::atomic<bool> reloadActive{false};
+// Priority-inheriting task mutex, never acquired by the refresh ISR. Allocate
+// before publishing reloadActive; there is no runtime mode switch.
+StaticSemaphore_t reloadFlashStorage;
+SemaphoreHandle_t reloadFlashGate=nullptr;
+std::atomic<uint32_t> otaFlashWaits{0},otaFlashWaiters{0},reloadFlashWaits{0};
+std::atomic<uint32_t> reloadTimeoutRetries{0};
 std::atomic<uint32_t> reloadCopyFailures{0};
 std::atomic<uint32_t> reloadSlowBands{0};
 void writeBacklight(uint8_t level){if(pwm)ledcWrite(32,(unsigned(level)*1023)/255);++writes;}
@@ -578,6 +584,10 @@ bool beginPanel(uint8_t, bool allocate){
    return false;
  }
  fb[0]=pixels;fb[1]=static_cast<uint16_t*>(second);
+ if(reloadRequested){
+   reloadFlashGate=xSemaphoreCreateMutexStatic(&reloadFlashStorage);
+   if(!reloadFlashGate)failReload("OTA flash gate setup failed",true);
+ }
  reloadActive.store(reloadRequested,std::memory_order_release);
  if(reloadRequested)debugSerial.printf("Waveshare DMA: hardware reload active channel=%d\n",reloadChannelId);
  if(allocate) staging=static_cast<uint16_t*>(heap_caps_aligned_calloc(64,1,deck::FRAME_BYTES,MALLOC_CAP_SPIRAM));
@@ -656,8 +666,28 @@ static bool settlePending(){
  }
  active=uint8_t(pending);pending=-1;shown.store(true);++frames;return true;
 }
+// The display and OTA tasks both use this gate only in normal task context.
+// Never hold it across logging, rendering/UI calls, networking or restart.
+bool lockOtaFlash(){
+ if(!reloadActive.load(std::memory_order_acquire))return false;
+ if(xSemaphoreTake(reloadFlashGate,0)!=pdTRUE){
+   otaFlashWaits.fetch_add(1,std::memory_order_relaxed);
+   otaFlashWaiters.fetch_add(1,std::memory_order_release);
+   const bool got=xSemaphoreTake(reloadFlashGate,portMAX_DELAY)==pdTRUE;
+   otaFlashWaiters.fetch_sub(1,std::memory_order_release);
+   if(!got)failReload("OTA flash gate wait failed");
+ }
+ return true;
+}
+void unlockOtaFlash(){xSemaphoreGive(reloadFlashGate);}
+
 static bool checkReloadRunning(){
- if(reloadRunning())return true;
+ // Do not sample a transient hardware state while an OTA flash call owns
+ // the gate. The copy checks again under the gate, and idle health retries.
+ if(xSemaphoreTake(reloadFlashGate,0)!=pdTRUE)return true;
+ const bool running=reloadRunning();
+ xSemaphoreGive(reloadFlashGate);
+ if(running)return true;
  failReload("reload channel stopped");
 }
 bool readyToDrawFrame(){prefetchKeep();return staging!=nullptr&&(reloadActive.load()?checkReloadRunning():settlePending());}
@@ -668,24 +698,34 @@ ScanoutTarget idleScanoutTarget(){
  return {fb[active^1],uint8_t(active^1)};
 }
 
-// Only the flush task writes framebuffer zero in trial mode. Framebuffer one
-// is a fully rendered native image; partial double-buffer flips are disabled.
-// Copy changed aligned bands behind the DMA read head (not an atomic flip).
-static bool copyReloadFrame(){
+// Only the flush task writes framebuffer zero in live mode. Framebuffer one
+// remains owned by that task until presentNativeScanout returns. Every retry
+// compares all bands again; no unflushed band is ever considered complete.
+enum class ReloadCopyResult { Complete, Timeout, ReadHeadTimeout, Stopped, InvalidBuffer, CacheFailure };
+constexpr unsigned RELOAD_COPY_MAX_ATTEMPTS=3;
+static ReloadCopyResult copyReloadFrame(){
  constexpr size_t bytes=deck::FRAME_BYTES, band=32768;
  static_assert(bytes%reloadAlignment==0 && band%reloadAlignment==0);
  auto* dst=reinterpret_cast<uint8_t*>(fb[0]);
  const auto* src=reinterpret_cast<const uint8_t*>(fb[1]);
- if(!dst || !src || (uintptr_t(dst)&(reloadAlignment-1)))return false;
+ if(!dst || !src || (uintptr_t(dst)&(reloadAlignment-1)) || (uintptr_t(src)&(reloadAlignment-1)))
+   return ReloadCopyResult::InvalidBuffer;
+ // The deadline starts AFTER acquiring the flash gate. A flash erase may
+ // legitimately take longer than 250 ms, but cannot interrupt this copy.
  const int64_t deadline=esp_timer_get_time()+250000;
  for(size_t off=0;off<bytes;off+=band){
-   if(!reloadRunning() || esp_timer_get_time()>=deadline)return false;
+   if(!reloadRunning())return ReloadCopyResult::Stopped;
+   if(esp_timer_get_time()>=deadline)return ReloadCopyResult::Timeout;
    const size_t n=std::min(band,bytes-off);
    if(memcmp(dst+off,src+off,n)==0)continue;
+   bool validHead=false;
    for(;;){
-     if(!reloadRunning() || esp_timer_get_time()>=deadline)return false;
+     if(!reloadRunning())return ReloadCopyResult::Stopped;
+     if(esp_timer_get_time()>=deadline)
+       return validHead?ReloadCopyResult::Timeout:ReloadCopyResult::ReadHeadTimeout;
      size_t pos=0;
      if(reloadPosition(pos)){
+       validHead=true;
        const size_t ahead=(pos+bytes-off)%bytes;
        if(ahead>=n+bytes/8 && ahead<=3*bytes/4)break;
      }
@@ -693,19 +733,51 @@ static bool copyReloadFrame(){
    }
    const int64_t started=esp_timer_get_time();
    memcpy(dst+off,src+off,n);
-   if(esp_cache_msync(dst+off,n,ESP_CACHE_MSYNC_FLAG_DIR_C2M)!=ESP_OK)return false;
+   if(esp_cache_msync(dst+off,n,ESP_CACHE_MSYNC_FLAG_DIR_C2M)!=ESP_OK)return ReloadCopyResult::CacheFailure;
    if(esp_timer_get_time()-started>3000)reloadSlowBands.fetch_add(1,std::memory_order_relaxed);
  }
  shown.store(true);++frames;
- return true;
+ return ReloadCopyResult::Complete;
+}
+static const char* copyFailureReason(ReloadCopyResult result){
+ switch(result){
+   case ReloadCopyResult::Timeout: return "framebuffer copy deadline exceeded";
+   case ReloadCopyResult::ReadHeadTimeout: return "DMA read head unavailable before deadline";
+   case ReloadCopyResult::Stopped: return "reload channel stopped during copy";
+   case ReloadCopyResult::InvalidBuffer: return "invalid reload framebuffer";
+   case ReloadCopyResult::CacheFailure: return "framebuffer cache writeback failed";
+   default: return "unexpected reload copy result";
+ }
 }
 bool presentNativeScanout(const ScanoutTarget& t,const NativeScanoutWrite& write){
  if(reloadActive.load()){
    if(t.index!=1 || t.pixels!=fb[1])return false;
-   if(copyReloadFrame())return true;
-   reloadCopyFailures.fetch_add(1,std::memory_order_relaxed);
-   // Never continue writing against a dead or unknown DMA read head.
-   failReload("framebuffer copy failed");
+   for(unsigned attempt=1;attempt<=RELOAD_COPY_MAX_ATTEMPTS;++attempt){
+     // Wait in task context, not in an ISR or a critical section. The OTA
+     // task releases the mutex before any UI work, so the flush task can
+     // safely wait here with its staging frame retained.
+     if(xSemaphoreTake(reloadFlashGate,0)!=pdTRUE){
+       reloadFlashWaits.fetch_add(1,std::memory_order_relaxed);
+       if(xSemaphoreTake(reloadFlashGate,portMAX_DELAY)!=pdTRUE)
+         failReload("framebuffer flash gate wait failed");
+     }
+     const auto result=copyReloadFrame();
+     xSemaphoreGive(reloadFlashGate);
+     // The flush task has higher priority than the OTA worker. Give a
+     // queued writer a scheduling opportunity before another frame.
+     if(otaFlashWaiters.load(std::memory_order_acquire))vTaskDelay(1);
+     if(result==ReloadCopyResult::Complete)return true;
+     const bool retryable=result==ReloadCopyResult::Timeout || result==ReloadCopyResult::ReadHeadTimeout;
+     if(!retryable || attempt==RELOAD_COPY_MAX_ATTEMPTS){
+       reloadCopyFailures.fetch_add(1,std::memory_order_relaxed);
+       failReload(copyFailureReason(result));
+     }
+     reloadTimeoutRetries.fetch_add(1,std::memory_order_relaxed);
+     debugSerial.printf("Waveshare DMA: %s; retry %u/%u\n",copyFailureReason(result),attempt+1,RELOAD_COPY_MAX_ATTEMPTS);
+     // Give a waiting OTA writer a chance to acquire the released mutex.
+     vTaskDelay(1);
+   }
+   return false; // all exhausted paths above panic; never acknowledge a partial frame
  }
  if(!settlePending()||!t.pixels||t.index!=(active^1)||t.pixels!=fb[t.index])return false;
  // The IDF DPI driver recognises the framebuffer base pointer and switches
@@ -763,6 +835,15 @@ uint32_t scanoutUnderruns(){
  if(timeouts!=reportedTimeouts){
    reportedTimeouts=timeouts;
    debugSerial.printf("Waveshare DSI framebuffer handoff timeouts: %lu\n",(unsigned long)reportedTimeouts);
+ }
+ static uint32_t reportedOtaWaits=0,reportedCopyWaits=0,reportedRetries=0;
+ const uint32_t waits=otaFlashWaits.load(std::memory_order_relaxed);
+ const uint32_t copyWaits=reloadFlashWaits.load(std::memory_order_relaxed);
+ const uint32_t retries=reloadTimeoutRetries.load(std::memory_order_relaxed);
+ if(waits!=reportedOtaWaits || copyWaits!=reportedCopyWaits || retries!=reportedRetries){
+   reportedOtaWaits=waits;reportedCopyWaits=copyWaits;reportedRetries=retries;
+   debugSerial.printf("Waveshare DMA: OTA flash waits=%lu, framebuffer flash waits=%lu, copy timeout retries=%lu\n",
+                      (unsigned long)waits,(unsigned long)copyWaits,(unsigned long)retries);
  }
  return observedUnderruns();
 }
@@ -824,7 +905,7 @@ void pollDmaHealth(){
  if(now-last<500U)return;
  last=now;
  // A stopped DMA channel is fatal even on a static dashboard.
- if(!reloadRunning())failReload("reload channel stopped");
+ (void)checkReloadRunning();
 }
 bool readTouch(TouchSample& sample){
  uint8_t status=0,point[8];

@@ -21,6 +21,7 @@ void sysScreenRelayout();
 // Firmware update screen. total 0 = size unknown.
 void sysOtaProgress(uint32_t done, uint32_t total);
 void sysOtaResult(bool ok, const char* message);
+void sysOtaStatus(const char* message);
 
 }  // namespace deck
 

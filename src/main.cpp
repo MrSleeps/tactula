@@ -27,6 +27,7 @@
 #include "deck_updates.h"
 #include "tls_psram.h"
 #include <esp_ota_ops.h>
+#include "ota_flash_guard.h"
 #if defined(BOARD_IS_JC8012P4A1C)
 #include "p4_board.h"
 #include <driver/usb_serial_jtag.h>
@@ -347,6 +348,13 @@ void loop() {
     logHeap("runtime");
     logMemoryBreakdown("runtime");
   }
+  // Explicit HA install is a foreground maintenance operation, like a
+  // multipart web upload. Keep only OTA progress/MQTT state and the watchdog
+  // running on the loop; do not start new portal, extension or wallpaper jobs.
+  if (firmwareUpdate::foregroundTick()) {
+    delay(5);
+    return;
+  }
   p4Trace::run(p4Trace::Stage::Wifi, [] { handleWiFi(); });
   p4Trace::run(p4Trace::Stage::Web, [] { handleWebServer(); });
   p4Trace::run(p4Trace::Stage::Ota, [] { firmwareUpdate::tick(); });
@@ -367,6 +375,8 @@ void loop() {
   // After the backlight: the LED reads the level the panel just settled on.
   ledTick();
   displayTick();
+  // An MQTT request may have been accepted by this very display tick.
+  if (firmwareUpdate::foregroundActive()) return;
 #if defined(TACTULA_MODULE_EXPERIMENT) && TACTULA_MODULE_EXPERIMENT
   p4Trace::run(p4Trace::Stage::Extensions, [] { deck::modulesTick(); });
 #endif
@@ -388,7 +398,7 @@ void loop() {
   // If this bootloader supports OTA rollback, keep the just-booted image
   // provisional until the normal application loop remains healthy for 60s.
   if (sOtaBootValidationPending && millis() >= 60000) {
-    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+    if (otaFlash::run([]{ return esp_ota_mark_app_valid_cancel_rollback(); }) == ESP_OK) {
       debugSerial.println("OTA: new firmware verified after healthy runtime");
       sOtaBootValidationPending = false;
     }

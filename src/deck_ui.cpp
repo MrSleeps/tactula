@@ -2636,7 +2636,7 @@ void deckTick() {
   if (compOwnsScreen()) return;  // LVGL stays frozen during a drag or slide
 
   p4Trace::run(p4Trace::Stage::Mqtt, [&] { mqttTick(); });
-  if (compOwnsScreen()) return;
+  if (firmwareUpdate::foregroundActive() || compOwnsScreen()) return;
   if (!renderOnly) notificationTick(!systemScreen && !s_dashboardLocked && !s_firmwareConfirm && !s_ed.root &&
       !touchIsDown() && compMode() == COMP_NONE && !sh.owned);
 
@@ -2705,6 +2705,38 @@ void deckBedroomIconsChanged(const String& name) {
 
 void deckRefreshNow() {
   if (s_disp && !compOwnsScreen()) lv_timer_handler();
+}
+
+void deckBeginForegroundOta() {
+  if (!s_disp) return;
+  // Stop touch gestures/compositor before constructing the opaque system layer.
+  portENTER_CRITICAL(&s_mux);
+  sh.swipeEnabled = false;
+  portEXIT_CRITICAL(&s_mux);
+  stopGestures();
+  hidePanelNow();
+  closeModal();
+  edClose();
+  if (s_firmwareConfirm) closeFirmwareConfirm(nullptr);
+  touchSuppressUntilRelease();
+  for (int i = 0; i < s_count; ++i) s_pages[i].stale = true;
+  qpMarkStale();
+  sysScreenRelayout();
+  sysScreenSync(SCREEN_OTA_UPDATE);
+}
+
+void deckDrawForegroundOta() {
+  // Refresh the visible OTA screen; don't dispatch arbitrary LVGL timers,
+  // input callbacks, wallpaper or widget code while flash is being written.
+  if (s_disp) lv_refr_now(s_disp);
+  updateBacklightControl();
+}
+
+void deckEndForegroundOta() {
+  if (!s_disp) return;
+  touchSuppressUntilRelease();
+  sysScreenSync(getScreenState());
+  lv_obj_invalidate(lv_screen_active());
 }
 
 void deckApplyRotation(uint8_t rotation) {

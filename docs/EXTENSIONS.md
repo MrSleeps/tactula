@@ -46,6 +46,18 @@ Install Calendar and add an agenda widget in **Pages & tiles**. Select Home Assi
 
 Install Music Assistant and choose a compatible default player. Add its widgets to the dashboard. Use player, presets, queue and library search controls as supported by the active Music Assistant connection; playback and artwork availability depend on the configured providers and player. [Music Assistant user guide](https://github.com/MrSleeps/tactula-Extensions/blob/main/source/music-assistant-v1.0.0/modules/music-assistant/USER_GUIDE.md).
 
+## Cameras
+
+**Requires Tactula 3.1.0 or newer.** Install Cameras from Extensions > Discover when it is available for your board and make sure it is running. Your cameras must already be integrated with Home Assistant as `camera.*` entities. No separate Frigate connection or camera credentials are needed.
+
+- **Camera:** In **Pages & tiles**, add a Camera widget and choose one camera in Properties. Snapshots refresh while the widget is visible; tap it to open a larger view.
+- **Camera cycle:** Add the Camera cycle widget. In its Properties, use **Add camera** to choose up to eight cameras, use the arrows to change their order and remove entries you do not want. Choose a 5, 10, 15, 30 or 60 second interval (default 10 seconds). Save the page to the device. Each widget has its own list and interval, so you can have different cycles on different pages.
+- Tap a cycle widget to advance immediately. It tries to preload the next picture one second before switching. A slow request may keep the current picture visible for up to two extra seconds, then show the usual loading state. Failed cameras are skipped.
+
+Pictures preserve a 16:9 aspect ratio; wider or taller sources may be centre-cropped. Cameras uses refreshed JPEG snapshots rather than live video, and compatible Frigate cameras work just like other Home Assistant cameras. Frigate recording history, detections and controls are not included. If snapshots are unavailable, check that Home Assistant can show the camera image and that the Tactula Home Assistant connection is working.
+
+If you tested the earlier development build with a shared camera list, reselect the cameras in each cycle widget. Normal Camera selections are unchanged. The signed catalogue indicates availability for your board and firmware.
+
 ## Updates, removal and recovery
 
 The signed catalogue does not expire. Tactula checks for updates and revocations in the background; use the manual catalogue check if you want to see a newly published release immediately. A check is not an automatic extension upgrade. Open Discover and choose Update for the extension you want to upgrade.

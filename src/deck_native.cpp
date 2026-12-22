@@ -350,6 +350,7 @@ struct Instance {
   std::atomic<bool> voiceStop{false},voiceExited{true},voiceFault{false};
   std::atomic<uint32_t> voiceFrames{0},voiceStackFree{0};
   String installedId,id,title,icon,entity,value,config;
+  String globalWidget; char globalText[25]{}; uint32_t globalCount=0;
   NativeWidget widgets[MAX_WIDGETS];
   size_t widgetCount=0;
   String settingLabel,settingIntegration,menuSection,menuTitle;
@@ -365,6 +366,9 @@ struct Instance {
   JsonDocument livePage;
   JsonDocument connections;
   bool webActionDone=false;
+  bool mqttCommandsEnabled=false;
+  struct MqttCommand { String action,text; uint32_t number,received; };
+  std::vector<MqttCommand> mqttCommands;
   JsonDocument fieldValues;
   size_t selectionLimit=0;
   bool settingIsEntity=false;
@@ -491,6 +495,11 @@ bool validFieldValue(const NativeField& f,const String& value){
     }return false;
   }
   if(f.kind=="checkbox")return value=="0"||value=="1";
+  if(f.kind=="media_player")return !value.length()||(value.length()<64&&value.startsWith("media_player.")&&validEntity(value.c_str()));
+  if(f.kind=="sound"){
+    for(size_t i=0;i<value.length();++i)if(static_cast<unsigned char>(value[i])<32)return false;
+    return true;
+  }
   return f.kind=="text"||f.kind=="password";
 }
 String settingsPath(const String& id) { return String("/native-settings-")+id+".json"; }
@@ -1416,7 +1425,10 @@ int Instance::exchangeCall(uint32_t op) {
       x.width=TACTULA_CAP_HA|TACTULA_CAP_CAMERA|TACTULA_CAP_HTTP|
         TACTULA_CAP_MQTT|TACTULA_CAP_TLS|TACTULA_CAP_JPEG|
         TACTULA_CAP_WEB_PAGE|TACTULA_CAP_NOTIFICATION|TACTULA_CAP_TOGGLE|
-        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR|TACTULA_CAP_WIDGET_ENTITY_LIST;
+        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR|TACTULA_CAP_WIDGET_ENTITY_LIST|TACTULA_CAP_NOTIFICATION_SOUND|TACTULA_CAP_MQTT_COMMAND|TACTULA_CAP_NOTIFICATION_OUTPUT|TACTULA_CAP_GLOBAL_STATUS;
+#if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
+      x.width|=TACTULA_CAP_LOCAL_SOUND_OUTPUT;
+#endif
       if(heap_caps_get_total_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT))x.width|=TACTULA_CAP_PSRAM;
       return 0;
     }
@@ -1438,12 +1450,50 @@ int Instance::exchangeCall(uint32_t op) {
     if(create&&x.width&&bindNativeClick(activeRoot,x.width))return -1;
     return 0;
   }
-  if(op==TACTULA_X_NOTIFICATION){
+  if(op==TACTULA_X_GLOBAL_STATUS){
+    if(activeEvent==TACTULA_NATIVE_START){
+      if(globalWidget.length())return -1;
+      for(size_t i=0;i<widgetCount;++i)if(widgets[i].key==x.widget&&widgets[i].persistentRender){
+        globalWidget=x.widget;return 0;
+      }
+      return -1;
+    }
+    if((activeEvent!=TACTULA_NATIVE_TICK&&activeEvent!=TACTULA_NATIVE_ACTION)||
+       !globalWidget.length()||globalWidget!=x.widget||strlen(x.value)>24||x.width>99||
+       (x.width&&!x.value[0]))return -1;
+    globalCount=x.width;strlcpy(globalText,x.value,sizeof(globalText));return 0;
+  }
+  if(op==TACTULA_X_MQTT_COMMAND){
+    if(activeEvent==TACTULA_NATIVE_START){mqttCommandsEnabled=true;return 0;}
+    if(activeEvent!=TACTULA_NATIVE_TICK||!mqttCommandsEnabled)return -1;
+    while(!mqttCommands.empty()){
+      auto cmd=std::move(mqttCommands.front());mqttCommands.erase(mqttCommands.begin());
+      if(millis()-cmd.received>=15000)continue;
+      strlcpy(x.widget,cmd.action.c_str(),sizeof(x.widget));
+      strlcpy(x.value,cmd.text.c_str(),sizeof(x.value));x.width=cmd.number;return 1;
+    }
+    return 0;
+  }
+  if(op==TACTULA_X_NOTIFICATION||op==TACTULA_X_NOTIFICATION_SOUND||op==TACTULA_X_NOTIFICATION_OUTPUT){
     if(activeEvent!=TACTULA_NATIVE_TICK&&activeEvent!=TACTULA_NATIVE_ACTION)return -1;
     if(!slug(x.widget)||!x.title[0]||!x.value[0])return -1;
     String severity=x.entity;
     if(severity!="info"&&severity!="warning"&&severity!="error")return -1;
-    JsonDocument doc;doc["id"]=id+"_"+x.widget;doc["title"]=x.title;doc["message"]=String(x.value)+(x.secondary[0]?String(" ")+x.secondary:"");doc["severity"]=severity;doc["persistent"]=x.has_progress!=0;
+    JsonDocument doc;doc["id"]=id+"_"+x.widget;doc["title"]=x.title;doc["message"]=String(x.value)+(op==TACTULA_X_NOTIFICATION&&x.secondary[0]?String(" ")+x.secondary:"");doc["severity"]=severity;doc["persistent"]=x.has_progress!=0;
+    if(op!=TACTULA_X_NOTIFICATION&&x.secondary[0]){
+      for(const char* p=x.secondary;*p;++p)if(static_cast<unsigned char>(*p)<32)return -1;
+      doc["sound"]=x.secondary;doc["chime"]=true;
+    }
+    if(op==TACTULA_X_NOTIFICATION_OUTPUT){
+      const String output=x.unit;
+      if(output!="local"&&output!="remote"&&output!="both"&&output!="silent")return -1;
+      if(!terminated(x.selection))return -1;
+      if(x.selection[0]&&(output=="remote"||output=="both")){
+        if(!String(x.selection).startsWith("media_player.")||!validEntity(x.selection))return -1;
+        doc["player"]=x.selection;
+      }
+      doc["sound_output"]=output;doc["chime"]=output!="silent";doc["tts"]=false;
+    }
     String payload,error;serializeJson(doc,payload);
     return deckReceiveNotification(payload,error)?0:-1;
   }
@@ -2458,6 +2508,13 @@ void nativeAutostartTick() {
     bootFinished=true;bootQueue.clear();
   }
 }
+// Called only on the MQTT owner loop, not the PubSubClient worker.
+bool nativeQueueMqttCommand(const String& id,const String& action,const String& text,uint32_t number){
+  if(id.length()>31||action.length()>31||text.length()>128||!slug(id.c_str())||!slug(action.c_str()))return false;
+  auto* m=find(id);
+  if(!m||!m->running||!m->mqttCommandsEnabled||m->mqttCommands.size()>=4)return false;
+  m->mqttCommands.push_back({action,text,number,millis()});return true;
+}
 void nativeTick() {
   nativeAutostartTick();
   // Audio inference is wholly off the UI loop. Handle worker failures
@@ -2675,6 +2732,28 @@ bool nativeRenderWidgetDetail(lv_obj_t* source,const String& widget,lv_obj_t* ti
       return m->render(key,entity,true,tile,width,height,w.detailOptions,true,true);
     }
     return false;
+  }
+  return false;
+}
+// One compact indicator at a time, deterministic slot order. Other modules
+// may opt in without special-casing Timers in firmware.
+bool nativeGlobalStatus(String& module,char (&text)[25],String* icon){
+  if(icon)*icon="";
+  for(auto* m:slots)if(m&&m->running&&m->globalCount&&m->globalWidget.length()){
+    module=m->id;strlcpy(text,m->globalText,sizeof(text));
+    if(icon)for(size_t i=0;i<m->widgetCount;++i)if(m->widgets[i].key==m->globalWidget){
+      *icon=m->widgets[i].icon;break;
+    }
+    return true;
+  }
+  module="";text[0]=0;return false;
+}
+bool nativeRenderGlobalDetail(const String& module,lv_obj_t* tile,int width,int height){
+  auto* m=find(module);
+  if(!m||!m->running||!m->globalWidget.length()||!m->globalCount||current)return false;
+  for(size_t i=0;i<m->widgetCount;++i)if(m->widgets[i].key==m->globalWidget&&m->widgets[i].persistentRender){
+    const auto& w=m->widgets[i];
+    return m->render(String("module:")+m->id+":"+w.key,String(),true,tile,width,height,w.detailOptions,true);
   }
   return false;
 }

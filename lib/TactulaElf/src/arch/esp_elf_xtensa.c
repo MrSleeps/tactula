@@ -103,11 +103,19 @@ int esp_elf_arch_relocate(esp_elf_t *elf, const elf32_rela_t *rela,
     switch (ELF_R_TYPE(rela->info)) {
     case R_XTENSA_RELATIVE:
         val = esp_elf_map_sym(elf, *where);
-        /* A nonzero linked address outside all mapped sections is not a
-         * valid runtime pointer. In particular, a compiler-generated array
-         * end address can lie outside the loader's strict section bounds.
-         * Reject the image instead of silently turning it into NULL. */
+        /* A compiler-generated array end pointer can equal the end of .bss.
+         * It is a legal comparison sentinel, not a dereferenceable address.
+         * Translate this exact boundary only in RELATIVE relocations, after
+         * strict interior mapping fails. Do not relax relocation destinations,
+         * symbol lookup, other section bounds or the RISC-V backend. */
         if (*where && !val) {
+            const esp_elf_sec_t *bss = &elf->sec[ELF_SEC_BSS];
+            if (bss->addr && bss->size && *where >= bss->v_addr &&
+                (uintptr_t)*where - bss->v_addr == bss->size &&
+                bss->size <= UINTPTR_MAX - bss->addr) {
+                *where = (uint32_t)(bss->addr + bss->size);
+                break;
+            }
             ESP_LOGE(TAG, "Unmapped relative relocation: target=0x%x offset=0x%x",
                      (unsigned)*where, (unsigned)rela->offset);
             return -EINVAL;

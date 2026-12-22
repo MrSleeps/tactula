@@ -63,7 +63,7 @@ bool deckReceiveNotification(const String& payload, String& error) {
   if (raw[0] == '{') {
     JsonDocument doc(psramJson());
     if (deserializeJson(doc, raw) || !doc.is<JsonObject>()) { error = "Invalid JSON"; return false; }
-    for (const char* key : {"id", "title", "message", "severity", "action", "style", "look", "icon", "color", "sound", "player"}) {
+    for (const char* key : {"id", "title", "message", "severity", "action", "style", "look", "icon", "color", "sound", "player", "sound_output"}) {
       if (!doc[key].isNull() && !doc[key].is<const char*>()) { error = String("Invalid ") + key; return false; }
     }
     id = doc["id"] | "";
@@ -111,6 +111,17 @@ bool deckReceiveNotification(const String& payload, String& error) {
     if (!doc["chime"].isNull()) {
       if (!doc["chime"].is<bool>()) { error = "Invalid chime"; return false; }
       opts.chimeOverride = doc["chime"].as<bool>() ? 1 : 0;
+    }
+    const String output = doc["sound_output"] | "";
+    if(output.length()){
+      if(output=="local")opts.soundOutput=1;
+      else if(output=="remote")opts.soundOutput=2;
+      else if(output=="both")opts.soundOutput=3;
+      else if(output=="silent")opts.soundOutput=0;
+      else {error="Invalid sound output";return false;}
+      // An explicit sound routing is chime-only; silent/night still win.
+      opts.speechOverride=0;
+      if(opts.chimeOverride<0)opts.chimeOverride=opts.soundOutput?1:0;
     }
     opts.sound = doc["sound"] | "";
     opts.player = doc["player"] | "";

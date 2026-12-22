@@ -1405,7 +1405,7 @@
     return grp("Visibility", h);
   }
   const pages = () => deck.pages;
-  const MAX_PAGES = 8; // firmware MAX_DECK_PAGES, counts every page in deck.json
+  let maxPages = 8; // fallback for older firmware; set by GET /api/deck
   let bambuAvailable = false, legacyClimate = true, legacyMedia = true;
   let moduleWidgets = [], moduleRegistryAvailable = false;
   const moduleOptions=new Map(), moduleDiscoveries=new Map();
@@ -2311,8 +2311,8 @@
       return '<button type="button" class="dk-page-thumb'+(i===cur?' on':'')+'" data-i="'+i+'" aria-pressed="'+(i===cur)+'"><span class="dk-mini" aria-hidden="true" style="grid-template-columns:repeat('+cols*2+',minmax(0,1fr));grid-template-rows:repeat('+rows*2+',minmax(0,1fr))">'+mini+'</span><span class="dk-thumb-name">'+(stackedAt(ps,i)?'↓ ':'')+esc(p.name||p.id)+'</span><span class="dk-thumb-count">'+p.tiles.length+' widget'+(p.tiles.length===1?'':'s')+(p.buttonOnly?' · linked':'')+'</span></button>';
     }).join("")+'<button type="button" class="dk-page-thumb dk-page-add" id="dkAddPage"><strong aria-hidden="true">+</strong><span>Add page</span></button>';
     strip.scrollLeft=scroll;
-    $("dkAddPage").disabled=ps.length>=MAX_PAGES;
-    $("dkAddPage").title=ps.length>=MAX_PAGES?"Maximum "+MAX_PAGES+" pages":"Add page";
+    $("dkAddPage").disabled=ps.length>=maxPages;
+    $("dkAddPage").title=ps.length>=maxPages?"Maximum "+maxPages+" pages":"Add page";
     $("dkTabs")
       .querySelectorAll("[data-i]")
       .forEach(
@@ -2327,7 +2327,7 @@
           }),
       );
     $("dkAddPage").onclick = () => {
-      if (ps.length>=MAX_PAGES) return;
+      if (ps.length>=maxPages) return;
       deck.pages.push({
         id: "p" + Date.now().toString(36),
         name: "New page",
@@ -2809,9 +2809,10 @@
     $("dkPRight").onclick = () => movePage(1);
     /* The copy is a plain page after this page's column: stacking, conditions and
      the previous page. */
-    $("dkPDup").disabled = deck.pages.length >= MAX_PAGES;
-    $("dkPDup").title = $("dkPDup").disabled ? "The deck holds at most " + MAX_PAGES + " pages" : "";
+    $("dkPDup").disabled = deck.pages.length >= maxPages;
+    $("dkPDup").title = $("dkPDup").disabled ? "The deck holds at most " + maxPages + " pages" : "";
     $("dkPDup").onclick = () => {
+      if (deck.pages.length >= maxPages) return;
       const copy = JSON.parse(JSON.stringify(p));
       ["group", "when", "auto", "buttonOnly"].forEach((k) => delete copy[k]);
       copy.id = "p" + Date.now().toString(36);
@@ -4731,6 +4732,7 @@
         if (target && !deck.pages.some(p => p.id === target && !p.buttonOnly)) target = "";
         deck.pageReturn = {returnMinutes: nav.returnMinutes, returnPage: target};
       }
+      if (deck.pages.length > maxPages) throw new Error("Maximum " + maxPages + " pages");
       const body=JSON.stringify(deck);
       const result = await api("/api/deck", {
         method: "POST",
@@ -4772,6 +4774,7 @@
   async function initDeck() {
     try {
       const r = await api("/api/deck",{cache:"no-store"});
+      maxPages = Number.isInteger(r.max_pages) && r.max_pages > 0 ? r.max_pages : 8;
       maxGridCols = Number(r.grid_max_cols) || 6;
       maxGridRows = Number(r.grid_max_rows) || 6;
       landscapeWidth = Number(r.display_landscape_width) || 480;

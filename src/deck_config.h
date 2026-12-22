@@ -85,12 +85,12 @@
 
 #include <Arduino.h>
 #include <vector>
+#include "deck_page_capacity.h"
 
 namespace deck {
 
 constexpr int ORIENT_LANDSCAPE = 0;
 constexpr int ORIENT_PORTRAIT = 1;
-constexpr int MAX_DECK_PAGES = 8;
 constexpr int MAX_PAGE_TILES = 24;
 
 enum TileType : uint8_t { TILE_ACTION = 0, TILE_TOGGLE, TILE_SENSOR, TILE_SLIDER, TILE_CLOCK, TILE_CLIMATE, TILE_HA_MEDIA, TILE_NAV, TILE_BAMBU, TILE_GROUP, TILE_WEATHER_CLOCK, TILE_TEXT };

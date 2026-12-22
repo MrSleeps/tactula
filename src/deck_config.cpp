@@ -1,6 +1,7 @@
 // Guition deck configuration loader. See deck_config.h for the schema.
 #include "debug_log.h"
 #include "deck_config.h"
+#include <utility>
 #include "config.h"
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
 #include "deck_office_bambu.h"
@@ -321,6 +322,7 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
     if (err) *err = "too many pages (max " + String(MAX_DECK_PAGES) + ")";
     return false;
   }
+  cfg.pages.reserve(pages.size());
   for (JsonVariantConst pv : pages) {
     // Keep saved Bambu layouts in deck.json when the printer is disabled or
     // when switching to a non-Bambu image. They are simply not rendered then.
@@ -797,7 +799,7 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
         child.textColor = parent->textColor;
       }
     }
-    cfg.pages.push_back(p);
+    cfg.pages.push_back(std::move(p));
   }
 #if defined(TOUCHDECK_FEATURE_BAMBU) && TOUCHDECK_FEATURE_BAMBU
   // The default printer screen is a generated overlay, never written to
@@ -894,7 +896,7 @@ bool deckConfigParse(const char* json, size_t len, DeckConfig& out, String* err)
     if (err) *err = "Keep at least one always-visible normal page for button-only navigation";
     return false;
   }
-  out = cfg;
+  out = std::move(cfg);
   return true;
 }
 
@@ -1146,7 +1148,7 @@ bool deckConfigStore(const String& text, DeckConfig& out, String& err) {
     err = "cannot replace the saved layout";
     return false;
   }
-  out = cfg;
+  out = std::move(cfg);
   return true;
 }
 

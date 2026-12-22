@@ -26,6 +26,8 @@ bool nativeWebAction(const String&,const String&,const String&,String&);
 bool nativeResumeAutostart(String& error);
 // Owner-task status only; no inventory scan or allocation.
 bool nativeAutostartRecovery();
+// Loop owner only; opt-in extensions drain at most four bounded commands.
+bool nativeQueueMqttCommand(const String& id,const String& action,const String& text,uint32_t number);
 void nativeTick();
 enum class NativeWidgetState : uint8_t { Starting, Missing, Stopped, Failed, Recovery, WidgetUnavailable };
 NativeWidgetState nativeWidgetState(const String& key);
@@ -51,6 +53,9 @@ bool nativeRenderDetail(const String& entity,lv_obj_t* tile,int width,int height
 // Explicit detail: the target is a persistent widget of the source tile's module.
 bool nativeRenderWidgetDetail(lv_obj_t* source,const String& widget,lv_obj_t* tile,int width,int height);
 bool nativeDetailAlive(lv_obj_t* tile,lv_obj_t* source=nullptr);
+// Global status is owner-loop only. Render is limited to a registered widget.
+bool nativeGlobalStatus(String& module,char (&text)[25],String* icon=nullptr);
+bool nativeRenderGlobalDetail(const String& module,lv_obj_t* tile,int width,int height);
 bool nativeRender(const String& key,const String& selection,bool selected,lv_obj_t* tile,int width,int height,const String& options=String());
 bool nativeSelectionOptions(const String& module,String& json,String& error);
 void nativeWidgets(JsonArray widgets);

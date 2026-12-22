@@ -48,6 +48,7 @@ lv_obj_t* s_modalScrim = nullptr;
 lv_obj_t* s_modalCard = nullptr;
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 static lv_obj_t* s_nativeDetailBody=nullptr;
+static bool s_nativeGlobalDetail=false;
 #endif
 static Countdown s_countdown;
 struct DeckNotification {
@@ -730,7 +731,7 @@ void refreshWeatherCards(const HaEntity* e) {
 
 void closeModal() {
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
-  s_nativeDetailBody=nullptr;
+  s_nativeDetailBody=nullptr;s_nativeGlobalDetail=false;
 #endif
   if (s_notificationCard && !s_notificationHistoryCard && !s_notifications.empty()) {
     auto& n = s_notifications.front();
@@ -975,6 +976,9 @@ static void notificationSound(DeckNotification& n) {
   if (n.sounded) return;
   n.sounded = true;
   if (n.options.silent || (presenceSettings.notifyQuiet && nightBrightnessActive())) return;
+  const bool explicitOutput=n.options.soundOutput>=0;
+  [[maybe_unused]] const bool localOutput=explicitOutput?(n.options.soundOutput&1)!=0:presenceSettings.notifyLocal;
+  const bool remoteOutput=explicitOutput?(n.options.soundOutput&2)!=0:presenceSettings.notifyRemote;
   const bool wantSpeech = n.options.speechOverride >= 0 ? n.options.speechOverride == 1 : presenceSettings.notifySpeechMode != 0;
   const bool wantChime = n.options.chimeOverride >= 0 ? n.options.chimeOverride == 1 :
       presenceSettings.notifySound && (presenceSettings.notifySpeechMode != 1 || n.options.sound.length());
@@ -982,13 +986,13 @@ static void notificationSound(DeckNotification& n) {
   const bool remote = n.options.sound.startsWith("media-source://") || n.options.sound.startsWith("http://") || n.options.sound.startsWith("https://");
   NotificationSpeechJob job;
   job.chimePlayer = n.options.player.length() ? n.options.player :
-      presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
+      !explicitOutput&&presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
   job.player = n.options.player.length() ? n.options.player :
       audioSettings.ttsPlayer.length() ? audioSettings.ttsPlayer : job.chimePlayer;
   job.provider = audioSettings.ttsProvider;
   job.language = audioSettings.ttsLanguage; job.voice = audioSettings.ttsVoice; job.cache = audioSettings.ttsCache;
-#if !defined(BOARD_IS_JC8012P4A1C)
-  if (wantChime && presenceSettings.notifyLocal && (!custom || !remote) && !n.options.player.length() &&
+#if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
+  if (wantChime && localOutput && (!custom || !remote) && (explicitOutput || !n.options.player.length()) &&
       audioSettings.enabled && !(audioSettings.nightMute && nightBrightnessActive())) {
     job.localFile = custom ? n.options.sound : presenceSettings.notifyLocalFile;
     job.local = true; job.localDuration = 1000;
@@ -1000,7 +1004,7 @@ static void notificationSound(DeckNotification& n) {
   }
 #endif
   String media = custom ? n.options.sound : presenceSettings.notifyMedia;
-  if (wantChime && audioSettings.remoteEnabled && presenceSettings.notifyRemote && job.chimePlayer.length() && media.length()) {
+  if (wantChime && audioSettings.remoteEnabled && remoteOutput && job.chimePlayer.length() && media.length()) {
     job.url = audioRemoteUrl(media);
     if (!job.url.length() && custom && presenceSettings.notifyMedia != media) {
       media = presenceSettings.notifyMedia;
@@ -1131,7 +1135,7 @@ static void openNotificationCard(bool history) {
   } else {
     auto& n = s_notifications.front();
     s_notifyVisibleSeq = n.seq; s_notifyOpened = millis();
-    entry(n,n.persistent ? "Persistent" : "");
+    entry(n,"");
     if (s_notifications.size()>1) {
       const String waiting=String(s_notifications.size()-1)+" waiting";
       label(content,waiting.c_str(),y,innerW,bodyFont,C_DIM);
@@ -1247,6 +1251,9 @@ void notificationTick(bool canShow) {
 
 // Calm: the detail card shrinks back into its tile; confirm cards just close.
 void onModalScrim(lv_event_t*) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(s_nativeGlobalDetail){closeModal();return;}
+#endif
   if (s_notificationCard) {
     if (s_notificationHistoryCard) closeModal();
     return;
@@ -1954,12 +1961,15 @@ static void styleDetailSurface(lv_obj_t* c,bool sheet,bool compact,bool fullScre
   }
 }
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
-static bool openNativeDetail(int tileIdx,const String& widget=String()) {
-  const bool explicitWidget=widget.length()!=0;
-  const auto& d=*s_tiles[tileIdx].def;
-  const bool mediaSwitch=d.sub=="__module_widget"&&d.text=="module:media-player:player";
-  const String entity=mediaSwitch?deck::nativeMediaPlayerSelection(d.moduleSelection):(d.sub=="__module_widget"?d.moduleSelection:d.entity);
-  if(d.http.enabled||(!explicitWidget&&!deck::nativeDetailAvailable(entity)))return false;
+static bool openNativeDetail(int tileIdx,const String& widget=String(),const String& globalModule=String()) {
+  const bool global=globalModule.length()!=0,explicitWidget=widget.length()!=0;
+  bool mediaSwitch=false;String entity;
+  if(!global){
+    const auto& d=*s_tiles[tileIdx].def;
+    mediaSwitch=d.sub=="__module_widget"&&d.text=="module:media-player:player";
+    entity=mediaSwitch?deck::nativeMediaPlayerSelection(d.moduleSelection):(d.sub=="__module_widget"?d.moduleSelection:d.entity);
+    if(d.http.enabled||(!explicitWidget&&!deck::nativeDetailAvailable(entity)))return false;
+  }
   const int w=logicalW(),h=logicalH();
   const bool sheet=themeUsesModernLayout(s_theme);
   const bool large=std::min(w,h)>=800;
@@ -1992,21 +2002,27 @@ static bool openNativeDetail(int tileIdx,const String& widget=String()) {
   lv_obj_add_event_cb(close,onModalScrim,LV_EVENT_SHORT_CLICKED,nullptr);
   auto* body=lv_obj_create(c);lv_obj_remove_style_all(body);
   lv_obj_remove_flag(body,static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE));
-  const int bw=cw-2*pad,bh=ch-2*pad;
-  lv_obj_set_pos(body,pad,pad);lv_obj_set_size(body,bw,bh);
+  const int bodyTop=global?bar+pad:pad;
+  const int bw=cw-2*pad,bh=ch-bodyTop-pad;
+  lv_obj_set_pos(body,pad,bodyTop);lv_obj_set_size(body,bw,bh);
   lv_obj_move_foreground(close);
-  const bool rendered=explicitWidget?
+  const bool rendered=global?deck::nativeRenderGlobalDetail(globalModule,body,bw,bh):explicitWidget?
     deck::nativeRenderWidgetDetail(s_tiles[tileIdx].obj,widget,body,bw,bh):
     deck::nativeRenderDetail(entity,body,bw,bh,mediaSwitch);
   if(!rendered){closeModal();return false;}
-  s_nativeDetailBody=body;s_modalTile=tileIdx;setModalOpen(true);
+  s_nativeDetailBody=body;s_nativeGlobalDetail=global;s_modalTile=tileIdx;setModalOpen(true);
   if(sheet){
     lv_anim_t anim;lv_anim_init(&anim);lv_anim_set_var(&anim,c);
     lv_anim_set_exec_cb(&anim,notificationSlideY);
     lv_anim_set_values(&anim,h,h-ch);lv_anim_set_duration(&anim,180);
     lv_anim_start(&anim);
-  }else fxCardOpen(c,tileIdx);
+  }else if(!global)fxCardOpen(c,tileIdx);
   return true;
+}
+bool openNativeGlobalDetail(const String& module){
+  if(!module.length()||modalShown()||s_ed.root||s_qp.open||frameActive()||
+     dashboardIsLocked()||getScreenState()!=SCREEN_DECK||compOwnsScreen()||compMode()!=COMP_NONE)return false;
+  cleanPage();return openNativeDetail(-1,String(),module);
 }
 bool openNativeWidgetDetail(int tileIdx,const String& widget){
   if(!widget.length()||modalShown()||s_ed.root||s_qp.open||frameActive()||
@@ -2018,9 +2034,10 @@ bool openNativeWidgetDetail(int tileIdx,const String& widget){
 }
 void nativeDetailTick(){
   if(!s_nativeDetailBody)return;
-  if(!modalTileOk()||s_tiles[s_modalTile].off||s_tiles[s_modalTile].page!=sh.active||
-     dashboardIsLocked()||!tilePinAccess(s_tiles[s_modalTile],false)||
-     !deck::nativeDetailAlive(s_nativeDetailBody,s_tiles[s_modalTile].obj)){
+  if(dashboardIsLocked()||(s_nativeGlobalDetail?
+     !deck::nativeDetailAlive(s_nativeDetailBody):
+     !modalTileOk()||s_tiles[s_modalTile].off||s_tiles[s_modalTile].page!=sh.active||
+     !tilePinAccess(s_tiles[s_modalTile],false)||!deck::nativeDetailAlive(s_nativeDetailBody,s_tiles[s_modalTile].obj))){
     closeModal();return;
   }
   const bool action=deck::nativeActionPending(s_nativeDetailBody);

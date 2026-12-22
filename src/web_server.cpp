@@ -521,7 +521,7 @@ static const char* CONFIG_BACKUP_FORMAT = "tactula-config";
 static const char* LEGACY_CONFIG_BACKUP_FORMAT = "touchdeck-config";
 static const uint8_t CONFIG_BACKUP_SCHEMA = 1;
 // The deck layout rides along, so this is far more than the settings alone.
-static const size_t CONFIG_IMPORT_MAX_BYTES = 96 * 1024;
+static const size_t CONFIG_IMPORT_MAX_BYTES = 96u * 1024u * deck::MAX_DECK_PAGES / deck::LEGACY_DECK_PAGES;
 
 static void handleConfigExport() {
   JsonDocument doc(psramJson());
@@ -2669,6 +2669,8 @@ static void handleDeckGet() {
   out += deckHeaderVisible() ? "true" : "false";
   out += ",\"rotation\":";
   out += String(dispSettings.rotation);
+  out += ",\"max_pages\":";
+  out += String(deck::MAX_DECK_PAGES);
  #if defined(BOARD_IS_WAVESHARE_7B)
   out += ",\"grid_max_cols\":8,\"grid_max_rows\":6,\"display_landscape_width\":1024,\"display_landscape_height\":600";
 #elif defined(BOARD_IS_JC8012P4A1C)

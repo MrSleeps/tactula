@@ -71,10 +71,10 @@ constexpr uint32_t SNAP_SPACING_MS = 40;
 constexpr uint32_t CINEMATIC_PAGE_SNAP_MS = 1500;
 constexpr uint32_t CINEMATIC_SNAP_SPACING_MS = 450;
 uint32_t s_snapshotUnderruns = 0;
+#endif
 // All fields below are protected by s_mux (the gesture ownership lock).
 static uint32_t s_directEpoch = 0;
 static int s_directOrigin = -1, s_directTarget = -1;
-#endif
 constexpr uint32_t PANEL_SNAP_MS = 5000;  // a stale panel image waits at most this long behind busy pages
 constexpr uint32_t STATS_MS = 10000;
 constexpr uint32_t SLIDE_MS = 280;
@@ -233,6 +233,46 @@ std::vector<TileRt> s_tiles;
 // A web upload/delete can happen while a gesture is active. Refresh when idle.
 static std::vector<String> s_changedTilePngs;
 int s_count = 0;
+
+bool expandedPageCache() { return expandedDeck(s_cfg.pages.size()); }
+
+// Called on the UI loop only, once navigation columns have been built.
+bool pageCacheWanted(int page) {
+  const int a = sh.active;
+  if (a < 0 || a >= s_count) return false;
+  const int c = sh.col[a];
+  return pageCacheContains(page, a,
+      c > 0 ? sh.colCur[c - 1] : -1,
+      c + 1 < sh.nCols ? sh.colCur[c + 1] : -1,
+      a > 0 && sh.col[a - 1] == c ? a - 1 : -1,
+      a + 1 < s_count && sh.col[a + 1] == c ? a + 1 : -1);
+}
+
+static void scheduleExpandedGlass() {
+  if (!expandedPageCache() || !themeUsesWallpaper(s_theme) || themeUsesModernLayout(s_theme)) return;
+  for (int i = 0; i < s_count; ++i) {
+    Page& p = s_pages[i];
+    if (!pageCacheWanted(i)) p.wallBake = false;
+    else if (!p.glass && wallSharp()) p.wallBake = true;
+  }
+}
+
+static void trimExpandedGlass() {
+  if (!expandedPageCache()) return;
+  for (int i = 0; i < s_count; ++i) {
+    Page& p = s_pages[i];
+    if (pageCacheWanted(i) || !p.glass) continue;
+    // A glass buffer is an LVGL background, not a compositor source.
+    // Detach it before freeing it; snapshots are evicted separately.
+    lv_obj_set_style_bg_image_src(p.root, wallSharp(), 0);
+    lv_image_cache_drop(p.glass);
+    lv_draw_buf_destroy(p.glass);
+    p.glass = nullptr;
+    p.glassKey.clear();
+    p.stale = true;
+    p.wallBake = false;
+  }
+}
 uint32_t s_gen = 1;
 uint32_t s_lastSnapMs = 0;
 uint32_t s_panelSnapMs = 0;
@@ -334,6 +374,9 @@ static bool homeTapArea(int x, int y) {
     return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
   };
   if (contains(page.updateBadge)) return false;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if (contains(page.globalBadge)) return false;
+#endif
   if (contains(page.title)) return true;
   if (!contains(page.grid)) return false;
   for (const auto& tile : s_tiles)
@@ -1017,6 +1060,84 @@ static void layoutVoiceHeader(Page& p,bool force=false) {
 }
 #endif
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+static void globalHeaderClick(lv_event_t*){
+  String module;char text[25]{};
+  if(deck::nativeGlobalStatus(module,text))openNativeGlobalDetail(module);
+}
+static void layoutGlobalHeader(Page& p,bool visible,const char* text,const String& icon=String()){
+  visible=visible&&s_header;
+  if(!visible){
+    if(!p.globalBadge||lv_obj_has_flag(p.globalBadge,LV_OBJ_FLAG_HIDDEN))return;
+    showObj(p.globalBadge,false);
+    int width=0;
+#if defined(BOARD_IS_WAVESHARE_7B)
+    width=p.voiceTitleWidth;
+#endif
+    lv_label_set_long_mode(p.title,width?LV_LABEL_LONG_MODE_DOTS:LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(p.title,width?width:LV_SIZE_CONTENT);
+    lv_obj_set_height(p.title,width?HEADER_H-5:LV_SIZE_CONTENT);
+    p.stale=true;return;
+  }
+  bool changed=false;
+  if(!p.globalBadge){
+    p.globalBadge=lv_button_create(p.root);
+    lv_obj_remove_style_all(p.globalBadge);
+    lv_obj_remove_flag(p.globalBadge,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(p.globalBadge,lv_color_hex(C_PANEL),0);
+    lv_obj_set_style_bg_opa(p.globalBadge,LV_OPA_COVER,0);
+    lv_obj_set_style_radius(p.globalBadge,7,0);
+    auto* label=lv_label_create(p.globalBadge);
+    lv_obj_set_style_text_font(label,deckTextFont(logicalW()>=800?14:12),0);
+    lv_obj_set_style_text_color(label,lv_color_hex(C_TITLE),0);
+    lv_obj_remove_flag(label,LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_long_mode(label,LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_center(label);
+    auto* glyph=lv_label_create(p.globalBadge);
+    lv_obj_remove_flag(glyph,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(p.globalBadge,globalHeaderClick,LV_EVENT_SHORT_CLICKED,nullptr);
+    changed=true;
+  }
+  if(lv_obj_has_flag(p.globalBadge,LV_OBJ_FLAG_HIDDEN)){showObj(p.globalBadge,true);changed=true;}
+  int right=p.hasClockTile?32:82;
+#if defined(BOARD_IS_WAVESHARE_7B)
+  right+=28*p.voiceHeaderCount;
+#endif
+  if(p.updateBadge&&!lv_obj_has_flag(p.updateBadge,LV_OBJ_FLAG_HIDDEN))right+=36;
+  int width=std::max(64,std::min(logicalW()>=800?152:136,logicalW()-right-48));
+  lv_obj_set_size(p.globalBadge,width,HEADER_H-2);
+  lv_obj_align(p.globalBadge,LV_ALIGN_TOP_RIGHT,-right,1);
+  auto* label=lv_obj_get_child(p.globalBadge,0);
+  auto* glyph=lv_obj_get_child(p.globalBadge,1);
+  // The registered widget supplies its icon, just like other header controls.
+  // Refresh it only on a new/changed badge; never mix MDI and text fonts.
+  static String lastIcon;
+  if(changed||icon!=lastIcon){
+    setHeaderIcon(glyph,icon.c_str(),"",C_TITLE);
+    lastIcon=icon;changed=true;
+  }
+  const int iconWidth=lv_label_get_text(glyph)[0]?26:0;
+  showObj(glyph,iconWidth!=0);
+  lv_obj_align(glyph,LV_ALIGN_LEFT_MID,6,0);
+  lv_obj_set_width(label,width-6-iconWidth);
+  lv_obj_align(label,LV_ALIGN_CENTER,iconWidth/2,0);
+  lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+  if(strcmp(lv_label_get_text(label),text)){lv_label_set_text(label,text);changed=true;}
+  lv_label_set_long_mode(p.title,LV_LABEL_LONG_MODE_DOTS);
+  lv_obj_set_width(p.title,std::max(1,logicalW()-right-width-18));
+  lv_obj_set_height(p.title,HEADER_H-5);
+  if(changed)p.stale=true;
+}
+static void syncGlobalHeader(){
+  String module,icon;char text[25]{};
+  const bool active=deck::nativeGlobalStatus(module,text,&icon);
+  // Only the visible page gets a live countdown. Avoid invalidating every
+  // page snapshot or allocating every header on a 32-page dashboard.
+  for(int i=0;i<s_count;++i)if(s_pages[i].title)
+    layoutGlobalHeader(s_pages[i],active&&i==sh.active,text,icon);
+}
+#endif
+
 // Shows or hides a tiles page's top bar; the grid takes the freed height.
 void layoutHeader(Page& p) {
   if (!p.grid) return;
@@ -1041,6 +1162,9 @@ void layoutHeader(Page& p) {
   if (p.updateBadge) lv_obj_align(p.updateBadge, LV_ALIGN_TOP_RIGHT, p.hasClockTile ? -31 : -81, 0);
 #if defined(BOARD_IS_WAVESHARE_7B)
   layoutVoiceHeader(p,true);
+#endif
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(!s_header)layoutGlobalHeader(p,false,"");
 #endif
   const int top = s_header ? HEADER_H : 0;
   lv_obj_set_pos(p.grid, 0, top);
@@ -1261,6 +1385,7 @@ void addTilesPage(const PageDef& def) {
   // gesture targets. Allocate those on demand after the dashboard is built.
   if (!themeUsesModernLayout(s_theme))
 #endif
+  if (!expandedPageCache())
     p.snap = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, 0);
   p.stale = true;
   s_count++;
@@ -1351,6 +1476,9 @@ void buildPages() {
   s_tiles.clear();
   s_zonesDirty = true;
   s_tiles.reserve(64);
+  // Avoid holding a legacy set of up to eight full-screen Glass buffers
+  // while constructing the larger widget tree.
+  if (expandedPageCache()) clearGlassCache();
   whenApply();
   int keep = -1;
   for (const PageDef& pd : s_cfg.pages) {
@@ -1410,6 +1538,7 @@ void buildPages() {
   if (themeUsesWallpaper(s_theme) && !themeUsesModernLayout(s_theme)) {
     for (int i = 0; i < s_count; i++) {
       Page& p = s_pages[i];
+      if (expandedPageCache() && !pageCacheWanted(i)) continue;
       std::vector<uint32_t> key = glassKey(p);
       if (key.empty()) continue;
       for (GlassCacheEntry& c : s_glassCache) {
@@ -1431,6 +1560,11 @@ void buildPages() {
   if (themeUsesWallpaper(s_theme) && !themeUsesModernLayout(s_theme)) {
     for (int i = 0; i < s_count; i++) {
       if (s_pages[i].glass) continue;
+      if (expandedPageCache() && i != active) {
+        lv_obj_set_style_bg_image_src(s_pages[i].root, wallSharp(), 0);
+        s_pages[i].wallBake = pageCacheWanted(i) && wallSharp();
+        continue;
+      }
 #if defined(BOARD_IS_JC8012P4A1C)
       if (i != active && wallSharp()) {
         // Keep the active page fast to update. The normal wallpaper tick
@@ -1442,6 +1576,7 @@ void buildPages() {
 #endif
       const uint32_t start = millis();
       if (bakeGlass(s_pages[i])) baked++;
+      else if (expandedPageCache()) lv_obj_set_style_bg_image_src(s_pages[i].root, wallSharp(), 0);
       bakeMs += millis() - start;
     }
   }
@@ -1573,6 +1708,7 @@ void switchTo(int page) {
   sh.colCur[sh.col[page]] = page;
   portEXIT_CRITICAL(&s_mux);
   setPager(page);
+  scheduleExpandedGlass();
   s_gen++;
   // New neighbours; cheap to re-take, and the page we left changed state.
   for (int i = 0; i < s_count; i++) s_pages[i].stale = true;
@@ -1595,10 +1731,8 @@ void stopGestures() {
   }
   portENTER_CRITICAL(&s_mux);
   for (int i = 0; i < MAX_PAGES; i++) sh.valid[i] = false;
-#if defined(BOARD_IS_JC8012P4A1C)
   ++s_directEpoch;
   s_directOrigin = s_directTarget = -1;
-#endif
   sh.panelValid = false;
   portEXIT_CRITICAL(&s_mux);
   vTaskDelay(2);
@@ -1647,8 +1781,11 @@ void refreshOneSnapshot() {
   const int order[4] = {c + 1 < sh.nCols ? sh.colCur[c + 1] : -1, c > 0 ? sh.colCur[c - 1] : -1,
                         a + 1 < s_count && sh.col[a + 1] == c ? a + 1 : -1,
                         a > 0 && sh.col[a - 1] == c ? a - 1 : -1};
+  const bool bounded = expandedPageCache()
 #if defined(BOARD_IS_JC8012P4A1C)
-  const bool bounded = themeUsesModernLayout(s_theme);
+      || themeUsesModernLayout(s_theme)
+#endif
+      ;
   if (bounded) {
     // The compositor may hold raw pointers to snapshots. Invalidate an
     // evicted entry under the same lock used by gesture acquisition, and
@@ -1673,18 +1810,15 @@ void refreshOneSnapshot() {
       }
     }
   }
-#endif
   // The shown page swipes from the live frame; only closing the panel slides
   // off its image (showPanel marks it), so then it goes first.
   auto due = [&](int p) {
     if (p < 0 || !s_pages[p].stale || s_pages[p].wallBake || (p == a && !s_qp.open)) return false;
-#if defined(BOARD_IS_JC8012P4A1C)
     if (bounded && p != a) {
       bool nearby = false;
       for (int k = 0; k < 4; ++k) nearby |= order[k] == p;
       if (!nearby) return false;
     }
-#endif
 #if defined(BOARD_IS_JC8012P4A1C)
     // Background pages with an existing image can wait before spending PSRAM bandwidth again.
     if (themeUsesModernLayout(s_theme) && p != a && sh.valid[p])
@@ -1712,8 +1846,11 @@ void refreshOneSnapshot() {
 
 bool snapPage(int pick) {
   Page& pg = s_pages[pick];
+  if (!pg.snap && (expandedPageCache()
 #if defined(BOARD_IS_JC8012P4A1C)
-  if (!pg.snap && themeUsesModernLayout(s_theme)) {
+      || themeUsesModernLayout(s_theme)
+#endif
+      )) {
     // Keep a failed allocation from being retried on every loop iteration.
     const uint32_t now = millis();
     static uint32_t retryAfter = 0;
@@ -1734,7 +1871,6 @@ bool snapPage(int pick) {
     }
     retryAfter = 0;
   }
-#endif
   if (!pg.snap) return false;
 
   portENTER_CRITICAL(&s_mux);
@@ -1783,6 +1919,7 @@ void tickWallpaper() {
                     !touchIsDown() && !s_qp.open && !s_modalCard && !s_ed.root &&
                     s_ed.pending == EditState::P_NONE && compMode() == COMP_NONE && !sh.owned;
   const bool idle = millis() - touchLastActivity() >= WALL_IDLE_MS;
+  if (safe) trimExpandedGlass();
   bool baking = false;
   for (int i = 0; i < s_count; i++) baking |= s_pages[i].wallBake;
   if (wallPoll(logicalW(), logicalH(), idle, safe && !baking)) {
@@ -1802,7 +1939,8 @@ void tickWallpaper() {
       }
       s_lastSnapMs = millis();
     } else {
-      for (int i = 0; i < s_count; i++) s_pages[i].wallBake = true;
+      for (int i = 0; i < s_count; i++)
+        s_pages[i].wallBake = !expandedPageCache() || pageCacheWanted(i);
       bakeWallpaperPage(sh.active);
     }
     qpMarkStale();
@@ -1810,6 +1948,10 @@ void tickWallpaper() {
     return;
   }
   if (!safe || !baking) return;
+  if (s_pages[sh.active].wallBake) {
+    bakeWallpaperPage(sh.active);
+    return;
+  }
   for (int i = 0; i < s_count; i++) {
     if (!s_pages[i].wallBake) continue;
     bakeWallpaperPage(i);
@@ -1875,6 +2017,9 @@ void updateHeaders() {
     layoutVoiceHeader(page);
 #endif
   }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  syncGlobalHeader();
+#endif
   const int wifi = WiFi.status() == WL_CONNECTED ? 1 : 0;
   if (wifi != s_lastWifi) {
     s_lastWifi = wifi;
@@ -2468,7 +2613,6 @@ void deckTick() {
   if (livePanel && getScreenState() == SCREEN_DECK && !frameActive() &&
       !s_modalCard && !s_ed.root && !s_firmwareConfirm && compMode() == COMP_NONE)
     showPanel(livePanel > 0);
-#if defined(BOARD_IS_JC8012P4A1C)
   // A swipe without a cached image still navigates on release. Never call
   // LVGL from the touch task; recheck ownership and the original page here.
   if (!touchIsDown() && compMode() == COMP_NONE) {
@@ -2482,7 +2626,6 @@ void deckTick() {
     if (direct >= 0 && getScreenState() == SCREEN_DECK && !frameActive() &&
         !s_ed.root && !modalShown()) switchTo(direct);
   }
-#endif
   // The input callback cancels the press. Clear its visual feedback here.
   if (touchTakeSwipeStarted()) fxCancelRipples();
   if (s_homeTapPending) {
@@ -3205,7 +3348,6 @@ bool uiTryBeginSwipe(int dir, bool vertical, Src& a, Src& b, int& startOff, int&
   return ok;
 }
 
-#if defined(BOARD_IS_JC8012P4A1C)
 bool uiUncachedSwipeTarget(int dir, bool vertical, int& origin, int& target, uint32_t& epoch) {
   bool ok = false;
   portENTER_CRITICAL(&s_mux);
@@ -3238,7 +3380,6 @@ void uiQueueUncachedSwipe(int origin, int target, uint32_t epoch) {
   }
   portEXIT_CRITICAL(&s_mux);
 }
-#endif
 
 void uiSwipeAborted() { releaseSwipe(); }
 

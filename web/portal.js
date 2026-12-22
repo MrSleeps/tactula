@@ -3821,6 +3821,18 @@
     if((menu.fields||[]).some(f=>f.kind==="weather_entity"||f.kind==="ha_entity")){
       try{entityChoices=(await getNativeOptions(id)).options||[];}catch(e){showToast(e.message,true);}
     }
+    let playerChoices=[];
+    if((menu.fields||[]).some(f=>f.kind==="media_player")){
+      try{const d=await getJson("/api/ha/entities");playerChoices=(d.entities||[]).filter(e=>typeof e.id==="string"&&e.id.startsWith("media_player."));}catch(e){}
+    }
+    let soundChoices=[];
+    if((menu.fields||[]).some(f=>f.kind==="sound")){
+      try{
+        const d=await getJson("/api/audio?t="+Date.now());
+        soundChoices=[...(d.files||[]).filter(f=>!f.error).map(f=>({value:f.name,label:f.name})),
+          ...(d.companion||[]).filter(f=>typeof f.url==="string").map(f=>({value:f.url,label:"Companion: "+f.name}))];
+      }catch(e){/* Manual media URI entry remains available. */}
+    }
     const scopeSelect=document.createElement("select");
     if(menu.device_selector&&((!menu.entity_policy&&!(menu.fields||[]).some(f=>f.kind==="weather_entity"))||(menu.fields||[]).some(f=>f.per_device))){
       const selectorCard=document.createElement("div");selectorCard.className="card";card.insertBefore(selectorCard,controls);
@@ -3869,7 +3881,25 @@
             auto.onclick=()=>choose("auto");white.onclick=()=>choose("#ffffff");
             const line=document.createElement("div");line.style.cssText="display:flex;gap:8px;align-items:center;flex-wrap:wrap";line.append(picker,auto,white);row.append(line);sync();
           }else if(f.kind==="checkbox")input.checked=value==="1";else input.value=f.kind==="password"?"":value;
-          row.append(input);inputs.push([f,input]);
+          row.append(input);
+          if(f.kind==="media_player"){
+            input.placeholder="Use Audio default player";input.maxLength=63;
+            const list=document.createElement("datalist");list.id=input.id+"-choices";
+            for(const player of playerChoices)list.append(new Option(player.name||player.id,player.id));
+            input.setAttribute("list",list.id);row.append(list);
+            const help=document.createElement("p");help.className="field-hint";help.textContent="Choose a Home Assistant media player or enter its entity ID. Used only for Home Assistant or both outputs.";row.append(help);
+          }
+          if(f.kind==="sound"){
+            input.placeholder="Use notification default, or enter a media URI";
+            const picker=document.createElement("select");
+            picker.add(new Option("Choose uploaded or Companion sound…",""));
+            for(const sound of soundChoices)if(sound.value&&sound.value.length<=128)picker.add(new Option(sound.label,sound.value));
+            if([...picker.options].some(o=>o.value===value))picker.value=value;
+            picker.onchange=()=>{if(picker.value)input.value=picker.value;};
+            const help=document.createElement("p");help.className="field-hint";help.textContent="Upload WAVs in Audio, select a Companion sound, or enter an HA media-source/HTTP(S) URI. Clear the field to inherit the notification sound.";
+            row.append(picker,help);
+          }
+          inputs.push([f,input]);
         }
       }
       async function refreshLive(){

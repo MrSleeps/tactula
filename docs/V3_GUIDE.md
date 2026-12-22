@@ -99,6 +99,8 @@ The **Developer** tab is for manually installing compatible ELF builds. Most use
 
 Open **Pages & tiles** to use the redesigned Dashboard editor. Select a page from the visual thumbnails, use the searchable Widget library to add a tile, and drag or resize it on the canvas. Select a widget to edit its entity, label, icon, colours and other options in Properties; select Page for grid, name and visibility settings. Choose Landscape or Portrait in the preview and use **Save to device** when finished. Extension widgets appear when their extension is running. From v3.1, compatible widgets can also show an ordered entity list in Properties instead of a single entity picker. For example, Camera cycle lets you add, remove and reorder the cameras separately for each widget. Save the page to store those choices. The device renderer may look different from the structural editor preview.
 
+On firmware with expanded page capacity, ESP32-S3 devices support up to **16 pages** and ESP32-P4 devices up to **32 pages** (including linked pages and any printer starter pages). The editor reads the limit from the device. Larger dashboards allocate animation and Glass backgrounds on demand, so a swipe to an uncached page may jump directly rather than animate. Widget complexity, artwork and running extensions still affect available memory. Existing layouts do not need migration. Back up the dashboard before downgrading: older firmware cannot load a layout above its own page limit, but does not erase it.
+
 - Swipe left/right between page columns and up/down within a column.
 - Long press a control to open its detail card, where supported.
 - Long press an empty part of the screen to edit the current page.
@@ -115,7 +117,7 @@ Open Companion's **Devices** page, select **Pair** next to your screen and compa
 
 Companion can manage shared wallpapers, photo frame galleries, device-specific crops and sounds. To send photos to a screen, create a gallery, assign it to the device, then choose **Tactula Companion** as the wallpaper source in the screen's portal. Independent wallpaper and photo frame galleries need microSD storage.
 
-To copy a dashboard, use **Devices > Copy layout** in Companion. Both devices must be online and paired. Install any required extensions on the destination first; the copy replaces its pages and tiles but preserves device-specific settings, wallpapers and pairing. A layout must fit the destination's supported grid. Read the [Companion instructions](https://github.com/MrSleeps/Tactula-Home-Assistant-Companion-App#copying-a-dashboard-to-another-device) before copying between versions.
+To copy a dashboard, use **Devices > Copy layout** in Companion. Both devices must be online and paired. Install any required extensions on the destination first; the copy replaces its pages and tiles but preserves device-specific settings, wallpapers and pairing. A layout must fit the destination's supported grid and page limit. For example, reduce a 32-page P4 layout to 16 pages before copying to an updated S3, or to eight pages before copying to older firmware. Read the [Companion instructions](https://github.com/MrSleeps/Tactula-Home-Assistant-Companion-App#copying-a-dashboard-to-another-device) before copying between versions.
 
 ## 7. Voice Assist (Waveshare 7B)
 

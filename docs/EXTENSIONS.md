@@ -58,6 +58,14 @@ Pictures preserve a 16:9 aspect ratio; wider or taller sources may be centre-cro
 
 If you tested the earlier development build with a shared camera list, reselect the cameras in each cycle widget. Normal Camera selections are unchanged. The signed catalogue indicates availability for your board and firmware.
 
+## Advanced Timers
+
+When Advanced Timers is available in the catalogue, install it and add **Advanced Timers** (a large tile) and **Next Timer** (a compact summary) in Pages & tiles. The extension supports six independent local countdowns, configurable names and preset durations, custom durations, pause/resume, restart, cancel and add one minute. Local timers continue when you switch pages and do not need Home Assistant. They are cleared on reboot or extension stop. The manager displays occupied timer cards and centres creation controls when no timers exist.
+
+Configure completion alerts and optional one-shot audio under **Notifications**. For a shared timer, add the optional **Home Assistant Timer** widget and select an existing `timer.*` helper. HA manages its state and completion automations. In the web portal under **Personalise & connect > Advanced Timers**, the optional **Select Home Assistant timer** field sets a default for HA timer widgets. Local widgets do not require selecting an entity. For development builds in Firmware Builder, select the module ID `advanced-timers`.
+
+The original [clock-tile countdown](COUNTDOWN_TIMER.md) and its repeating alarm settings remain unchanged.
+
 ## Updates, removal and recovery
 
 The signed catalogue does not expire. Tactula checks for updates and revocations in the background; use the manual catalogue check if you want to see a newly published release immediately. A check is not an automatic extension upgrade. Open Discover and choose Update for the extension you want to upgrade.
@@ -69,3 +77,6 @@ If recovery mode suppresses autostart, review modules and disable any suspected 
 The Developer tab is intended for testing manually built ELF files. Use the official catalogue for normal installations. Native extensions execute as firmware code; do not install binaries from untrusted sources.
 
 [Back to the V3 guide](V3_GUIDE.md)
+
+
+

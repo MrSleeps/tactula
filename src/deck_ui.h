@@ -122,12 +122,10 @@ namespace deck {
 bool uiTryBeginSwipe(int dir, bool vertical, Src& a, Src& b, int& startOff, int& idxA);
 // The compositor refused the drag after a uiTryBegin*() call succeeded.
 void uiSwipeAborted();
-#if defined(BOARD_IS_JC8012P4A1C)
 // Capture a missing-snapshot destination and queue a direct jump on release.
 // The loop task alone performs LVGL navigation.
 bool uiUncachedSwipeTarget(int dir, bool vertical, int& origin, int& target, uint32_t& epoch);
 void uiQueueUncachedSwipe(int origin, int target, uint32_t epoch);
-#endif
 // Touch task: true when a swipe on the pages is never a tap, even with no
 // page that way (pages shown, no panel, card or editor over them).
 bool uiSwipeOwnsTouch();

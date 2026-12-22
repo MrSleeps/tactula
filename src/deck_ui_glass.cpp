@@ -197,7 +197,16 @@ bool bakeGlass(Page& p, const lv_area_t* only) {
   const lv_image_dsc_t* sharp = wallSharp();
   if (!sharp || !p.root || !p.grid) return false;
   const int w = sharp->header.w, h = sharp->header.h;
-  if (!p.glass) p.glass = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, 0);
+  if (!p.glass && expandedPageCache()) {
+    if (!pageCacheWanted(int(&p - s_pages))) return false;
+    const size_t bytes = size_t(w) * h * 2;
+    constexpr uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    // Leave room for the band buffer, widgets and background services.
+    if (heap_caps_get_largest_free_block(caps) < bytes + 4096 ||
+        heap_caps_get_free_size(caps) < bytes + 1024 * 1024) return false;
+  }
+  const bool newGlass = !p.glass;
+  if (newGlass) p.glass = lv_draw_buf_create(w, h, LV_COLOR_FORMAT_RGB565, 0);
   if (!p.glass) return false;
   const int xa = part ? LV_MAX(only->x1, 0) : 0, xb = part ? LV_MIN(only->x2, w - 1) : w - 1;
   const int ya = part ? LV_MAX(only->y1, 0) : 0, yb = part ? LV_MIN(only->y2, h - 1) : h - 1;
@@ -210,7 +219,10 @@ bool bakeGlass(Page& p, const lv_area_t* only) {
   // Align the canvas with the stored blur bands, including on partial bakes.
   constexpr int BAND = WALL_BLUR_BAND_ROWS;
   lv_draw_buf_t* top = lv_draw_buf_create(w, BAND, LV_COLOR_FORMAT_ARGB8888, 0);
-  if (!top) return false;
+  if (!top) {
+    if (newGlass) { lv_draw_buf_destroy(p.glass); p.glass = nullptr; }
+    return false;
+  }
   std::vector<uint32_t> key = glassKey(p);
   lv_obj_t* cv = lv_canvas_create(p.root);
   lv_obj_add_flag(cv, LV_OBJ_FLAG_HIDDEN);

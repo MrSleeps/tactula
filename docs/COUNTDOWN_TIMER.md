@@ -1,5 +1,7 @@
 # Countdown timer
 
+For multiple simultaneous named countdowns, see the optional [Advanced Timers extension](EXTENSIONS.md#advanced-timers). The built-in clock-tile countdown below remains independent.
+
 
 ![timer-running on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/timer-running-p4.jpg)
 
@@ -11,3 +13,5 @@ Under **Time > Countdown timer alarm**, choose local output on S3 (speaker enabl
 Paired Companion sounds can be selected in the Time page dropdown. The portal fetches the signed catalogue in bounded pages using the existing paired delivery endpoint; custom URLs remain supported. Companion delivery must be enabled. A stale active player state delays replay by at most ten additional seconds, then the measured duration remains the fallback. Debug logs show the saved repeat option, duration and replay attempts.
 
 The Audio page manages uploaded WAV sounds on S3 and P4. Select a local WAV under Time for S3 speaker playback, or choose an uploaded WAV, Companion sound or media URL for remote playback. Device-hosted WAV playback uses a temporary LAN HTTP URL. WAV duration is read by the audio parser and Companion supplies measured duration for its shared sounds.
+
+

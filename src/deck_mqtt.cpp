@@ -1,5 +1,9 @@
 // Home Assistant discovery: network I/O on one worker, UI and NVS on the loop.
 #include "deck_mqtt.h"
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "deck_native.h"
+#endif
+#include "deck_page_capacity.h"
 #include "deck_panel.h"
 #include "deck_companion_crypto.h"
 #include "deck_updates.h"
@@ -25,7 +29,7 @@ namespace {
 const char* const OBJECTS[] = {"screen", "page", "night", "touch", "message", "led", "rssi", "ip", "restart", "night_brightness", "firmware", "screen_brightness", "internal_speaker", "microphone", "continuous_conversation", "volume", "microphone_gain", "microphone_boost", "microphone_source"};
 const char* const COMPONENTS[] = {"light", "select", "switch", "binary_sensor", "notify", "light", "sensor", "sensor", "button", "number", "update", "number", "switch", "switch", "switch", "number", "select", "number", "select"};
 const char* const NAMES[] = {"Screen", "Page", "Night", "Touch", "Message", "LED", "RSSI", "IP", "Restart", "Night Brightness", "Firmware", "Screen Brightness", "Internal speaker", "Microphone", "Continuous conversation", "Volume", "Microphone gain", "Microphone boost", "Microphone source"};
-struct Command { MqttObject object; String payload; uint32_t generation; };
+struct Command { MqttObject object; String payload; uint32_t generation; String extension{}; };
 MqttSettings s_settings, s_workerSettings;
 MqttSnapshot s_snapshot;
 // Active panel geometry, captured on the loop and copied under s_lock.
@@ -117,11 +121,11 @@ class MqttInput : public Stream {
   uint8_t* const bounded;
   void begin(const std::vector<String>& names) {
     pages = &names;
-    matches = (1U << names.size()) - 1;
+    matches = deck::pageMatchMask(names.size());
     length = 0;
   }
   size_t write(uint8_t c) override {
-    for (size_t i = 0; pages && i < pages->size(); i++) {
+    for (size_t i = 0; pages && i < pages->size() && i < 32; i++) {
       const String& name = (*pages)[i];
       if (length >= name.length() || (uint8_t)name[length] != c) matches &= ~(1U << i);
     }
@@ -130,7 +134,7 @@ class MqttInput : public Stream {
     return 1;
   }
   int page() const {
-    for (size_t i = 0; pages && i < pages->size(); i++)
+    for (size_t i = 0; pages && i < pages->size() && i < 32; i++)
       if ((matches & (1U << i)) && (*pages)[i].length() == length) return (int)i;
     return -1;
   }
@@ -499,6 +503,17 @@ void task(void* arg) {
       }
       return;
     }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    const String extensionPrefix=base+"/extensions/";
+    if(incoming.startsWith(extensionPrefix)&&incoming.endsWith("/set")){
+      const String id=incoming.substring(extensionPrefix.length(),incoming.length()-4);
+      if(!id.length()||id.length()>31||id.indexOf('/')>=0||!length||length>512||memchr(input.bounded,0,length))return;
+      String body;if(!body.concat((const char*)input.bounded,length))return;
+      xSemaphoreTake(s_lock,portMAX_DELAY);
+      if(s_workerSettings.enabled&&generation==s_generation&&s_commands.size()<8)s_commands.push_back({MQ_EXTENSION_COMMAND,body,generation,id});
+      xSemaphoreGive(s_lock);return;
+    }
+#endif
     if(incoming==base+"/voice/speak"){
       if(!snap.voice||!length||length>MqttInput::capacity||memchr(input.bounded,0,length))return;
       String body;if(!body.concat((const char*)input.bounded,length))return;
@@ -612,6 +627,9 @@ void task(void* arg) {
       if (ok) ok = mqtt.subscribe(installTopic.c_str());
       if (ok) ok = mqtt.subscribe(companionRequest.c_str());
       if (ok) ok = mqtt.subscribe((base+"/voice/speak").c_str());
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      if (ok) ok = mqtt.subscribe((base+"/extensions/+/set").c_str());
+#endif
       if (ok) ok = mqtt.subscribe((cfg.prefix + "/status").c_str());
       for (int i = 0; i < MQ_COUNT && ok; i++)
         if (commandObject(i)) ok = mqtt.subscribe((base + "/" + OBJECTS[i] + "/set").c_str());
@@ -1052,7 +1070,7 @@ void mqttTick() {
     const bool uiReady=mqttUiReady();
     xSemaphoreTake(s_lock, portMAX_DELAY);
     // Voice privacy and volume controls do not depend on LVGL ownership.
-    auto it=uiReady?s_commands.begin():std::find_if(s_commands.begin(),s_commands.end(),[](const Command& c){return voiceObject(c.object)||c.object==MQ_VOLUME||c.object==MQ_VOICE_SPEAK;});
+    auto it=uiReady?s_commands.begin():std::find_if(s_commands.begin(),s_commands.end(),[](const Command& c){return voiceObject(c.object)||c.object==MQ_VOLUME||c.object==MQ_VOICE_SPEAK||c.object==MQ_EXTENSION_COMMAND;});
     const bool have=it!=s_commands.end();
     if(have){cmd=*it;s_commands.erase(it);}
     xSemaphoreGive(s_lock);
@@ -1069,6 +1087,22 @@ void mqttTick() {
         mqttForegroundOtaTick();
         return;
       }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    } else if(cmd.object==MQ_EXTENSION_COMMAND){
+      JsonDocument doc(psramJson());const time_t now=time(nullptr);
+      if(deserializeJson(doc,cmd.payload)||!doc.is<JsonObject>()||!doc["action"].is<const char*>()||
+         !doc["sent_at"].is<uint32_t>()||now<1700000000)continue;
+      const int64_t age=int64_t(now)-int64_t(doc["sent_at"].as<uint32_t>());
+      if(age < -5 || age >= 15)continue;
+      if((!doc["text"].isNull()&&!doc["text"].is<const char*>())||
+         (!doc["number"].isNull()&&!doc["number"].is<uint32_t>()))continue;
+      const JsonString action=doc["action"].as<JsonString>();
+      const JsonString value=doc["text"].as<JsonString>();
+      if(action.size()>31||action.size()!=strlen(action.c_str())||
+         (!value.isNull()&&(value.size()>128||value.size()!=strlen(value.c_str()))))continue;
+      if(!deck::nativeQueueMqttCommand(cmd.extension,action.c_str(),value.isNull()?"":value.c_str(),doc["number"]|uint32_t(0)))
+        debugSerial.println("Extension MQTT: unavailable or queue full");
+#endif
     } else if(cmd.object==MQ_VOICE_SPEAK){
       JsonDocument doc(psramJson());const time_t now=time(nullptr);
       if(deserializeJson(doc,cmd.payload)||!doc.is<JsonObject>()||!doc["text"].is<const char*>()||!doc["sent_at"].is<uint32_t>()||now<1700000000)continue;

@@ -54,6 +54,9 @@ struct Page {
   int voiceTitleWidth;
 #endif
   lv_obj_t* updateBadge;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  lv_obj_t* globalBadge; // lazily created only on visited pages
+#endif
   bool hasClockTile;  // a visible, placed clock tile replaces the header clock
   lv_obj_t* grid;
   lv_draw_buf_t* snap;
@@ -393,6 +396,7 @@ void closeModal();
 void refreshModal();
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 void nativeDetailTick();
+bool openNativeGlobalDetail(const String& module);
 bool openNativeWidgetDetail(int tileIdx,const String& widget);
 #endif
 void openModal(int tileIdx);
@@ -405,6 +409,7 @@ struct NotificationOptions {
   String icon, sound, player, speech;
   int8_t speechOverride = -1; // inherit, off, on
   int8_t chimeOverride = -1;
+  int8_t soundOutput = -1; // inherit=-1, silent=0, local=1, remote=2, both=3
   uint32_t color = 0xFFFFFFFFu;
 };
 bool notificationReceive(const String& id, const String& title, const String& message,
@@ -537,6 +542,8 @@ void fxCardPicFree();
 // deck_ui_glass.cpp
 std::vector<uint32_t> glassKey(Page& p);
 void autoTextPage(Page& p);
+bool expandedPageCache();
+bool pageCacheWanted(int page);
 bool bakeGlass(Page& p, const lv_area_t* only = nullptr);
 
 // deck_ui_edit.cpp

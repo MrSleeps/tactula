@@ -142,10 +142,8 @@ void touchTask(void*) {
   bool noSwipe = false;
   uint32_t lastMs = 0;
   Drag drag = {};
-#if defined(BOARD_IS_JC8012P4A1C)
   int directOrigin = -1, directTarget = -1;
   uint32_t directEpoch = 0;
-#endif
   Sample samples[NSAMPLES];
   int nsamples = 0;
 
@@ -212,13 +210,11 @@ void touchTask(void*) {
               state = G_WAIT;
             }
           }
-#if defined(BOARD_IS_JC8012P4A1C)
           else if (uiUncachedSwipeTarget(d, false, directOrigin, directTarget, directEpoch)) {
             state = G_DIRECT;
             const int range = logicalW();
             drag = {false, false, d > 0 ? 0 : range, d > 0 ? range : 0, range, d > 0 ? 0 : range, (int8_t)d};
           }
-#endif
           else {
             state = uiSwipeOwnsTouch() ? G_EAT : G_PASS;
           }
@@ -259,13 +255,11 @@ void touchTask(void*) {
                 state = G_WAIT;
               }
             }
-#if defined(BOARD_IS_JC8012P4A1C)
             else if (uiUncachedSwipeTarget(d, true, directOrigin, directTarget, directEpoch)) {
               state = G_DIRECT;
               const int range = logicalH();
               drag = {true, false, d > 0 ? 0 : range, d > 0 ? range : 0, range, d > 0 ? 0 : range, (int8_t)d};
             }
-#endif
             else if (uiSwipeOwnsTouch()) {
               state = G_EAT;
             }
@@ -328,9 +322,7 @@ void touchTask(void*) {
         if (dur < SLIDE_MIN_MS) dur = SLIDE_MIN_MS;
         if (dur > SLIDE_MAX_MS) dur = SLIDE_MAX_MS;
         if (state == G_DRAG) compRelease(target, dur, commit ? drag.landing : 0);
-#if defined(BOARD_IS_JC8012P4A1C)
         else if (commit && !s_suppress) uiQueueUncachedSwipe(directOrigin, directTarget, directEpoch);
-#endif
       }
       portENTER_CRITICAL(&s_mux);
       s_lastTouch = now;

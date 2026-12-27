@@ -1,6 +1,6 @@
 # Countdown timer
 
-For multiple simultaneous named countdowns, see the optional [Advanced Timers extension](EXTENSIONS.md#advanced-timers). The built-in clock-tile countdown below remains independent.
+For multiple simultaneous named countdowns, global timer controls, custom completion sounds and MQTT control, see the optional [Advanced Timers extension](EXTENSIONS.md#advanced-timers) (Tactula 3.2.0+). The built-in clock-tile countdown below remains independent. From 3.3, Advanced Timers also supports shared timers and repeating completion notifications; see [Advanced Timers](EXTENSIONS.md#shared-room-and-global-timers). The **Audio > Home Assistant audio > Playback mode** option also applies to the built-in remote countdown alarm. Announcement playback is opt-in and remote repeat in Announcement mode needs a measured or configured duration; otherwise it plays once.
 
 
 ![timer-running on Tactula ESP32-P4](https://tactula.mrsleeps.uk/assets/images/screenshots/p4/timer-running-p4.jpg)

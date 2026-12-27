@@ -1,6 +1,6 @@
 # Getting started with Tactula V3
 
-> This guide covers Tactula 3.0.0 and newer compatible v3 releases. If you still run v2, use the [v2 guide](https://github.com/MrSleeps/tactula/blob/v2.0.0/GUIDE.md). Back up your configuration and SD card before upgrading.
+> This guide covers Tactula 3.0.0 through 3.3.0 and newer compatible v3 releases. If you still run v2, use the [v2 guide](https://github.com/MrSleeps/tactula/blob/v2.0.0/GUIDE.md). Back up your configuration and SD card before upgrading.
 
 Tactula is a local touchscreen dashboard for Home Assistant. You can use it to control lights, switches and scenes, keep an eye on sensors, show photos or build a dashboard for a particular room. The optional Companion app manages several screens from Home Assistant.
 
@@ -83,7 +83,11 @@ Examples of extensions in the [official catalogue](https://github.com/MrSleeps/t
 | Calendar | Calendar agenda widgets for Home Assistant calendar entities |
 | Music Assistant | Music Assistant player, presets, library search and queue controls |
 | Cameras (requires 3.1.0+) | Home Assistant camera snapshots, expanded views and automatic camera cycles |
+| Advanced Timers (requires 3.2.0+) | Six local countdowns, global timer controls, custom sounds, MQTT and optional HA timer widgets |
 | Voice Assist | Home Assistant voice control on supported microphone-equipped hardware |
+| [Assist Display](ASSIST_DISPLAY.md) (3.3+, P4) | Animated external Assist satellite feedback and optional captions |
+
+With compatible 3.3 modules, [shared room/global timers](EXTENSIONS.md#shared-room-and-global-timers) use the optional HA integration and [Announcement audio](NOTIFICATIONS.md) supports compatible Sonos/media players. Catalogue availability and hardware validation apply.
 
 The catalogue is the source of truth for released extensions. If an extension isn't listed or is marked incompatible, it may not be available for your board yet. Extension capacity and availability depend on your board; available memory may limit how many you can run together, particularly on the S3.
 
@@ -99,7 +103,7 @@ The **Developer** tab is for manually installing compatible ELF builds. Most use
 
 Open **Pages & tiles** to use the redesigned Dashboard editor. Select a page from the visual thumbnails, use the searchable Widget library to add a tile, and drag or resize it on the canvas. Select a widget to edit its entity, label, icon, colours and other options in Properties; select Page for grid, name and visibility settings. Choose Landscape or Portrait in the preview and use **Save to device** when finished. Extension widgets appear when their extension is running. From v3.1, compatible widgets can also show an ordered entity list in Properties instead of a single entity picker. For example, Camera cycle lets you add, remove and reorder the cameras separately for each widget. Save the page to store those choices. The device renderer may look different from the structural editor preview.
 
-On firmware with expanded page capacity, ESP32-S3 devices support up to **16 pages** and ESP32-P4 devices up to **32 pages** (including linked pages and any printer starter pages). The editor reads the limit from the device. Larger dashboards allocate animation and Glass backgrounds on demand, so a swipe to an uncached page may jump directly rather than animate. Widget complexity, artwork and running extensions still affect available memory. Existing layouts do not need migration. Back up the dashboard before downgrading: older firmware cannot load a layout above its own page limit, but does not erase it.
+From Tactula 3.2.0, ESP32-S3 devices support up to **16 pages** and ESP32-P4 devices up to **32 pages** (including linked pages and any printer starter pages). The editor reads the limit from the device. Larger dashboards allocate animation and Glass backgrounds on demand, so a swipe to an uncached page may jump directly rather than animate. Widget complexity, artwork and running extensions still affect available memory. Existing layouts do not need migration. Back up the dashboard before downgrading: older firmware cannot load a layout above its own page limit, but does not erase it.
 
 - Swipe left/right between page columns and up/down within a column.
 - Long press a control to open its detail card, where supported.

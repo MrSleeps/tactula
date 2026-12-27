@@ -1,6 +1,6 @@
 # Voice Assist
 
-Voice Assist is an optional V3 extension for the Waveshare ESP32-P4 7B. You can use it to talk to Home Assistant through the screen's microphone and hear replies through its speaker or a separate Home Assistant media player. Other boards should not be assumed to support it.
+Voice Assist is an optional V3 extension for the Waveshare ESP32-P4 7B. You can use it to talk to Home Assistant through the screen's microphone and hear replies through its speaker or a separate Home Assistant media player. Other boards should not be assumed to support it. For visual feedback from a separate voice satellite (including techo5), use [Assist Display](ASSIST_DISPLAY.md) on compatible P4 hardware; it does not require Voice Assist.
 
 ## Set it up
 

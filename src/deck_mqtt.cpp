@@ -40,6 +40,10 @@ TaskHandle_t s_task = nullptr;
 std::atomic<uint32_t> s_loopStackMinimum{0};
 std::vector<Command> s_commands;
 String s_voiceReply;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+std::vector<std::pair<String,String>> s_nativeStates;
+uint32_t s_nativeStatesAt=0;
+#endif
 uint32_t s_voiceReplyAt=0,s_voiceReplyGeneration=0;
 uint32_t s_generation = 1, s_snapshotVersion = 0;
 String s_state = "off", s_error;
@@ -366,6 +370,9 @@ void task(void* arg) {
   bool replay = true, configs = true, wasConnected = false;
   bool diagnosticConfigs = true, diagnosticPublished = false;
   uint32_t lastDiagnosticAt = 0;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  uint32_t lastNativeStateAt=0;
+#endif
   const String base = "tactula/" + s_id;
   const String clientId = "tactula-" + s_id;
   const String availability = base + "/status";
@@ -504,6 +511,18 @@ void task(void* arg) {
       return;
     }
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    if(incoming==base+"/extensions/advanced-timers/mirror"){
+      if(!length||length>MqttInput::capacity||memchr(input.bounded,0,length))return;
+      String body;if(!body.concat((const char*)input.bounded,length))return;
+      xSemaphoreTake(s_lock,portMAX_DELAY);
+      if(s_workerSettings.enabled&&generation==s_generation&&s_commands.size()<8){
+        // Keep only the latest projection; do not fill the command queue.
+        auto old=std::find_if(s_commands.begin(),s_commands.end(),[](const Command& c){return c.object==MQ_EXTENSION_COMMAND&&c.extension=="@mirror";});
+        if(old!=s_commands.end())old->payload=body;
+        else s_commands.push_back({MQ_EXTENSION_COMMAND,body,generation,"@mirror"});
+      }
+      xSemaphoreGive(s_lock);return;
+    }
     const String extensionPrefix=base+"/extensions/";
     if(incoming.startsWith(extensionPrefix)&&incoming.endsWith("/set")){
       const String id=incoming.substring(extensionPrefix.length(),incoming.length()-4);
@@ -629,6 +648,7 @@ void task(void* arg) {
       if (ok) ok = mqtt.subscribe((base+"/voice/speak").c_str());
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
       if (ok) ok = mqtt.subscribe((base+"/extensions/+/set").c_str());
+      if (ok) ok = mqtt.subscribe((base+"/extensions/advanced-timers/mirror").c_str());
 #endif
       if (ok) ok = mqtt.subscribe((cfg.prefix + "/status").c_str());
       for (int i = 0; i < MQ_COUNT && ok; i++)
@@ -766,6 +786,24 @@ void task(void* arg) {
         if (ok) ok = mqtt.write((const uint8_t*)value.c_str(), value.length()) == value.length() && mqtt.endPublish();
       }
     }
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    // Non-retained heartbeat. A stopped module/OTA cannot leave stale state
+    // looking live; clients expire records if heartbeats cease.
+    if(ok&&(replay||millis()-lastNativeStateAt>=2000)){
+      std::vector<std::pair<String,String>> states;
+      xSemaphoreTake(s_lock,portMAX_DELAY);
+      if(millis()-s_nativeStatesAt<1500)states=s_nativeStates;
+      xSemaphoreGive(s_lock);
+      for(const auto& state:states){
+        const String topic=base+"/extensions/"+state.first+"/state";
+        const String& body=state.second;
+        ok=mqtt.beginPublish(topic.c_str(),body.length(),false)&&
+          mqtt.write((const uint8_t*)body.c_str(),body.length())==body.length()&&mqtt.endPublish();
+        if(!ok)break;
+      }
+      lastNativeStateAt=millis();
+    }
+#endif
     if (ok && (!diagnosticPublished || millis() - lastDiagnosticAt >= DIAGNOSTIC_INTERVAL_MS)) {
       ok = publishDiagnostics(mqtt, base);
       if (ok) { lastDiagnosticAt = millis(); diagnosticPublished = true; }
@@ -1090,6 +1128,13 @@ void mqttTick() {
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
     } else if(cmd.object==MQ_EXTENSION_COMMAND){
       JsonDocument doc(psramJson());const time_t now=time(nullptr);
+      if(cmd.extension=="@mirror"){
+        if(!deserializeJson(doc,cmd.payload)&&doc["sent_at"].is<uint32_t>()&&now>=1700000000){
+          const int64_t age=int64_t(now)-int64_t(doc["sent_at"].as<uint32_t>());
+          if(age>=-5&&age<6)deck::nativeSetTimerMirrors(cmd.payload);
+        }
+        continue;
+      }
       if(deserializeJson(doc,cmd.payload)||!doc.is<JsonObject>()||!doc["action"].is<const char*>()||
          !doc["sent_at"].is<uint32_t>()||now<1700000000)continue;
       const int64_t age=int64_t(now)-int64_t(doc["sent_at"].as<uint32_t>());
@@ -1163,7 +1208,14 @@ void mqttTick() {
   }
   snap.state[MQ_RSSI] = rssi;
   snap.rssiSeq = rssiSeq;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  std::vector<std::pair<String,String>> nativeStates;
+  deck::nativeMqttStates(nativeStates);
+#endif
   xSemaphoreTake(s_lock, portMAX_DELAY);
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  s_nativeStates=std::move(nativeStates);s_nativeStatesAt=millis();
+#endif
   s_displayWidth = displayWidth;
   s_displayHeight = displayHeight;
   s_displayRotation = displayRotation;

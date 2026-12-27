@@ -59,6 +59,7 @@ struct Entry {
   HaEntity e;
   uint32_t requestedAt=0;
   bool received=false;
+  bool fresh=false; // initial full state seen on this connection
 };
 std::vector<Entry> s_store;
 uint32_t s_linkChangedAt=0;
@@ -555,6 +556,7 @@ void setLink(HaLink l, const String& err = String()) {
   historyLive(time(nullptr));
   if(s_link!=l)s_linkChangedAt=millis();
   s_link = l;
+  if(l!=HA_CONNECTED)for(auto& entry:s_store)entry.fresh=false;
   if(connected)for(auto& entry:s_store)if(!entry.received)entry.requestedAt=millis();
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
   if(l!=HA_CONNECTED)for(size_t i=0;i<s_attributeCount;++i){attributeClear(s_attributes[i]);s_attributes[i].projected=false;s_attributes[i].received=false;}
@@ -815,7 +817,7 @@ void applyEvent(JsonObjectConst ev) {
   for (JsonPairConst kv : ev["a"].as<JsonObjectConst>()) {
     Entry* en = findEntry(kv.key().c_str());
     if (!en) continue;
-    en->received=true;
+    en->received=true;en->fresh=true;
     HaEntity& e = en->e;
     e.known = true;
     e.state = (const char*)(kv.value()["s"] | "");
@@ -949,7 +951,7 @@ void applyEvent(JsonObjectConst ev) {
   for (JsonVariantConst r : ev["r"].as<JsonArrayConst>()) {
     Entry* en = findEntry(r | "");
     if (!en) continue;
-    en->received=true;en->e.known = false;
+    en->received=true;en->fresh=false;en->e.known = false;
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
     newsClear(r|"");attributeRemove(r|"");
 #endif
@@ -1768,6 +1770,15 @@ bool haGetEntity(const String& id, HaEntity& out) {
   if (!en) return false;
   out = en->e;
   return true;
+}
+
+bool haGetFreshEntity(const String& id, HaEntity& out) {
+  if(!s_lock)return false;
+  Lock g;
+  if(s_link!=HA_CONNECTED)return false;
+  const Entry* en=findEntry(id.c_str());
+  if(!en||!en->fresh||!en->e.known)return false;
+  out=en->e;return true;
 }
 
 bool haEntityStateMatches(const String& id, const String& states) {

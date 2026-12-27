@@ -127,6 +127,7 @@ constexpr uint8_t HAPTIC_MAX_MS = 200;
 constexpr size_t AUDIO_FILE_LEN = 40;
 struct AudioSettings {
   bool remoteEnabled = true; // legacy configurations keep remote playback enabled
+  bool remoteAnnounce = false; // opt-in; compatible HA players duck/resume
   String defaultPlayer;
   bool ttsEnabled = false, ttsCache = true;
   String ttsProvider, ttsPlayer, ttsLanguage, ttsVoice;

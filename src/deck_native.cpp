@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <new>
 #include <esp_system.h>
+#include <esp_random.h>
 #include "esp_memory_utils.h"
 #include "debug_log.h"
 #include "runtime_diagnostics.h"
@@ -26,6 +27,7 @@
 #include "deck_wall.h"
 #include "deck_sd.h"
 #include "agent.h"
+#include "voice_orb_state.h"
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <PubSubClient.h>
@@ -367,6 +369,18 @@ struct Instance {
   JsonDocument connections;
   bool webActionDone=false;
   bool mqttCommandsEnabled=false;
+  bool voiceOrbEnabled=false;
+  std::unique_ptr<voice_orb::Remote> voiceOrb;
+  voice_orb::CaptionBaseline orbHeard,orbReply;
+  uint32_t orbHaPoll=0;
+  uint8_t orbPairStatus=0;
+  bool mqttStateEnabled=false, mqttStateBuilding=false;
+  JsonDocument mqttStateDraft, timerMirrors;
+  uint32_t timerMirrorsAt=0, mirrorRequestAt=0, mirrorRequestId=0;
+  String mirrorRequestKey, mirrorRequestAction;
+  uint32_t mirrorRequestNumber=0;
+  String mqttState;
+  uint32_t mqttStateAt=0,mqttStateInstance=0;
   struct MqttCommand { String action,text; uint32_t number,received; };
   std::vector<MqttCommand> mqttCommands;
   JsonDocument fieldValues;
@@ -480,7 +494,7 @@ bool validFieldValue(const NativeField& f,const String& value){
     for(size_t i=1;i<7;++i){char ch=value[i];if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f')||(ch>='A'&&ch<='F')))return false;}
     return true;
   }
-  if(f.kind=="ha_entity")return !value.length()||(value.length()<64&&value.startsWith(f.options+".")&&validEntity(value.c_str()));
+  if(f.kind=="ha_entity")return !value.length()||(value.length()<(f.options=="assist_satellite"?HA_RAW_ID:64)&&value.startsWith(f.options+".")&&validEntity(value.c_str()));
   if(f.kind=="weather_entity")return !value.length()||(value.length()<64&&value.startsWith("weather.")&&validEntity(value.c_str()));
   if(f.kind=="camera")return !value.length()||(value.startsWith("camera.")&&validEntity(value.c_str()));
   if(f.kind=="number"){
@@ -1425,7 +1439,7 @@ int Instance::exchangeCall(uint32_t op) {
       x.width=TACTULA_CAP_HA|TACTULA_CAP_CAMERA|TACTULA_CAP_HTTP|
         TACTULA_CAP_MQTT|TACTULA_CAP_TLS|TACTULA_CAP_JPEG|
         TACTULA_CAP_WEB_PAGE|TACTULA_CAP_NOTIFICATION|TACTULA_CAP_TOGGLE|
-        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR|TACTULA_CAP_WIDGET_ENTITY_LIST|TACTULA_CAP_NOTIFICATION_SOUND|TACTULA_CAP_MQTT_COMMAND|TACTULA_CAP_NOTIFICATION_OUTPUT|TACTULA_CAP_GLOBAL_STATUS;
+        TACTULA_CAP_THEME|TACTULA_CAP_WIDGET_OPTIONS|TACTULA_CAP_TIME|TACTULA_CAP_VECTOR|TACTULA_CAP_CALENDAR|TACTULA_CAP_WIDGET_ENTITY_LIST|TACTULA_CAP_NOTIFICATION_SOUND|TACTULA_CAP_MQTT_COMMAND|TACTULA_CAP_NOTIFICATION_OUTPUT|TACTULA_CAP_GLOBAL_STATUS|TACTULA_CAP_VOICE_ORB|TACTULA_CAP_ASSIST_PAIRING|TACTULA_CAP_MQTT_STATE|TACTULA_CAP_NOTIFICATION_REPEAT;
 #if !defined(BOARD_IS_JC8012P4A1C) || defined(BOARD_IS_WAVESHARE_7B)
       x.width|=TACTULA_CAP_LOCAL_SOUND_OUTPUT;
 #endif
@@ -1463,6 +1477,94 @@ int Instance::exchangeCall(uint32_t op) {
        (x.width&&!x.value[0]))return -1;
     globalCount=x.width;strlcpy(globalText,x.value,sizeof(globalText));return 0;
   }
+  // The initial Assist Display candidate accidentally used Calendar's opcode 64.
+  // Accept that legacy ELF only for this module; Calendar keeps its original opcode.
+  if(op==TACTULA_X_VOICE_ORB||(op==TACTULA_X_HA_CALENDAR_EVENTS&&installedId=="assist-display")){
+    if(installedId!="assist-display")return -1;
+    if(activeEvent==TACTULA_NATIVE_START){voiceOrb.reset(new(std::nothrow) voice_orb::Remote);voiceOrbEnabled=bool(voiceOrb);return voiceOrbEnabled?0:-1;}
+    if(activeEvent!=TACTULA_NATIVE_TICK||!voiceOrbEnabled||!terminated(x.widget)||!terminated(x.value))return -1;
+    JsonObjectConst prefs=fieldValues["_"].as<JsonObjectConst>();
+    if(!strcmp(prefs["orb_enabled"]|"1","0"))voiceOrb->clear();
+    if(!strcmp(x.widget,"orb-status")){
+      voiceOrb->expire(millis());x.width=voiceOrb->phase;x.height=orbPairStatus;return 0;
+    }
+    if((prefs["orb_satellite"]|"")[0]||!strcmp(prefs["orb_enabled"]|"1","0"))return -1;
+    if(!strcmp(prefs["orb_captions"]|"0","0")&&
+       (!strcmp(x.widget,"orb-heard")||!strcmp(x.widget,"orb-reply")))return -1;
+    return voiceOrb->command(x.widget,x.value,millis())?0:-1;
+  }
+  if(op==TACTULA_X_MQTT_STATE){
+    if(activeEvent==TACTULA_NATIVE_START){mqttStateEnabled=true;mqttStateInstance=esp_random()|1u;x.width=mqttStateInstance;return 0;}
+    if(!mqttStateEnabled)return -1;
+    const bool timerModule=installedId=="advanced-timers";
+    if(timerModule&&activeEvent==TACTULA_NATIVE_ACTION&&!strcmp(x.widget,"mirror-action")){
+      if(!mqttCommandsEnabled||millis()-timerMirrorsAt>=6500||strlen(x.value)>32||
+         (mirrorRequestId&&millis()-mirrorRequestAt<1500))return -1;
+      if(strcmp(x.secondary,"pause_id")&&strcmp(x.secondary,"resume_id")&&
+         strcmp(x.secondary,"cancel_id")&&strcmp(x.secondary,"restart_id")&&
+         strcmp(x.secondary,"add_seconds_id"))return -1;
+      bool found=false;for(JsonObjectConst row:timerMirrors.as<JsonArray>())
+        if(!strcmp(row["key"]|"",x.value)){found=true;break;}
+      if(!found||(!strcmp(x.secondary,"add_seconds_id")?x.width!=60:x.width!=0))return -1;
+      mirrorRequestKey=x.value;mirrorRequestAction=x.secondary;mirrorRequestNumber=x.width;
+      if(!++mirrorRequestId)++mirrorRequestId;mirrorRequestAt=millis();return 0;
+    }
+    if(activeEvent!=TACTULA_NATIVE_TICK)return -1;
+    if(timerModule&&!strcmp(x.widget,"mirror")){
+      if(millis()-timerMirrorsAt>=6500)return 0;
+      auto rows=timerMirrors.as<JsonArrayConst>();
+      if(x.selection_index>=rows.size())return 0;
+      auto row=rows[x.selection_index].as<JsonObjectConst>();
+      strlcpy(x.title,row["key"]|"",sizeof(x.title));
+      strlcpy(x.value,row["name"]|"",sizeof(x.value));
+      strlcpy(x.secondary,row["state"]|"",sizeof(x.secondary));
+      strlcpy(x.unit,row["scope"]|"local",sizeof(x.unit));
+      x.width=row["value"].as<uint32_t>();
+      if(!strcmp(x.secondary,"running")){const uint32_t elapsed=(millis()-timerMirrorsAt)/1000;x.width=x.width>elapsed?x.width-elapsed:0;}
+      x.height=row["total"].as<uint32_t>();
+      x.progress=row["original"].as<uint32_t>();return 1;
+    }
+    if(!strcmp(x.widget,"begin")){
+      mqttStateDraft.clear();mqttStateDraft["version"]=1;mqttStateDraft["instance"]=mqttStateInstance;
+      mqttStateDraft["enabled"]=x.width!=0&&mqttCommandsEnabled;
+      if(timerModule&&(!strcmp(x.unit,"local")||!strcmp(x.unit,"room")||!strcmp(x.unit,"global"))){
+        mqttStateDraft["default_scope"]=x.unit; mqttStateDraft["primary"]=!strcmp(x.secondary,"1");
+        mqttStateDraft["mirrors"]=x.selection_index!=0;
+        if(mirrorRequestId&&millis()-mirrorRequestAt<8000){
+          auto request=mqttStateDraft["request"].to<JsonObject>();
+          request["id"]=mirrorRequestId;request["key"]=mirrorRequestKey;
+          request["action"]=mirrorRequestAction;request["number"]=mirrorRequestNumber;
+        }
+      }
+      if(x.value[0]&&strlen(x.value)<=32&&slug(x.value)){
+        mqttStateDraft["ack"]=x.value;mqttStateDraft["ack_ok"]=x.has_progress!=0;
+        mqttStateDraft["ack_id"]=x.height;
+      }
+      mqttStateDraft["records"].to<JsonArray>();mqttStateBuilding=true;return 0;
+    }
+    if(!mqttStateBuilding)return -1;
+    if(!strcmp(x.widget,"row")){
+      auto rows=mqttStateDraft["records"].as<JsonArray>();
+      if(rows.size()>=8||strlen(x.value)>48||!slug(x.secondary)||strlen(x.secondary)>24){
+        mqttStateBuilding=false;return -1;
+      }
+      for(JsonObjectConst row:rows)if(row["id"].as<uint32_t>()==x.selection_index){
+        mqttStateBuilding=false;return -1;
+      }
+      auto row=rows.add<JsonObject>();row["id"]=x.selection_index;
+      row["name"]=x.value;row["state"]=x.secondary;row["value"]=x.width;row["total"]=x.height;row["original"]=x.progress;
+      if(timerModule&&(!strcmp(x.unit,"local")||!strcmp(x.unit,"room")||!strcmp(x.unit,"global")))row["scope"]=x.unit;
+      if(mqttStateDraft.overflowed()){mqttStateBuilding=false;return -1;}return 0;
+    }
+    if(!strcmp(x.widget,"commit")){
+      mqttStateBuilding=false;
+      if(mqttStateDraft.overflowed()||measureJson(mqttStateDraft)>4096)return -1;
+      String next;const size_t length=measureJson(mqttStateDraft);
+      if(serializeJson(mqttStateDraft,next)!=length||next.length()!=length)return -1;
+      mqttState=std::move(next);mqttStateAt=millis();return 0;
+    }
+    mqttStateBuilding=false;return -1;
+  }
   if(op==TACTULA_X_MQTT_COMMAND){
     if(activeEvent==TACTULA_NATIVE_START){mqttCommandsEnabled=true;return 0;}
     if(activeEvent!=TACTULA_NATIVE_TICK||!mqttCommandsEnabled)return -1;
@@ -1474,7 +1576,7 @@ int Instance::exchangeCall(uint32_t op) {
     }
     return 0;
   }
-  if(op==TACTULA_X_NOTIFICATION||op==TACTULA_X_NOTIFICATION_SOUND||op==TACTULA_X_NOTIFICATION_OUTPUT){
+  if(op==TACTULA_X_NOTIFICATION||op==TACTULA_X_NOTIFICATION_SOUND||op==TACTULA_X_NOTIFICATION_OUTPUT||op==TACTULA_X_NOTIFICATION_REPEAT){
     if(activeEvent!=TACTULA_NATIVE_TICK&&activeEvent!=TACTULA_NATIVE_ACTION)return -1;
     if(!slug(x.widget)||!x.title[0]||!x.value[0])return -1;
     String severity=x.entity;
@@ -1484,7 +1586,12 @@ int Instance::exchangeCall(uint32_t op) {
       for(const char* p=x.secondary;*p;++p)if(static_cast<unsigned char>(*p)<32)return -1;
       doc["sound"]=x.secondary;doc["chime"]=true;
     }
-    if(op==TACTULA_X_NOTIFICATION_OUTPUT){
+    const bool repeat=op==TACTULA_X_NOTIFICATION_REPEAT;
+    if(repeat){
+      if(!x.has_progress||x.width>600)return -1;
+      doc["repeat_chime"]=true;doc["repeat_duration_ms"]=x.width*1000u;doc["tts"]=false;
+    }
+    if(op==TACTULA_X_NOTIFICATION_OUTPUT||(repeat&&x.unit[0])){
       const String output=x.unit;
       if(output!="local"&&output!="remote"&&output!="both"&&output!="silent")return -1;
       if(!terminated(x.selection))return -1;
@@ -1574,7 +1681,7 @@ int Instance::exchangeCall(uint32_t op) {
     webActionDone=x.progress==1;return 0;
   }
   if(op==TACTULA_X_FIELD){
-    if(activeEvent!=TACTULA_NATIVE_START||!slug(x.widget)||!x.title[0]||fields.size()>=16)return -1;
+    if(activeEvent!=TACTULA_NATIVE_START||!slug(x.widget)||!x.title[0]||fields.size()>=(installedId=="advanced-timers"?18u:16u))return -1;
     for(const auto& f:fields)if(f.key==x.widget)return -1;
     NativeField f;f.key=x.widget;f.label=x.title;f.kind=x.entity;f.initial=x.value;f.options=x.secondary;
     f.minimum=x.width;f.maximum=x.height;f.perDevice=x.has_progress!=0;f.card=activeCard;
@@ -2361,7 +2468,18 @@ bool nativeFieldSave(const String& id,const String& scope,const String& payload,
   if(!file){error="Cannot save module settings";return false;}
   size_t written=serializeJson(next,file);file.close();
   if(written!=measureJson(next)||!LittleFS.rename(tmp,path)){LittleFS.remove(tmp);error="Cannot commit module settings";return false;}
-  m->fieldValues.set(next);m->clearSurfaces();++rev;++entityRevision;++menuRevision;return true;
+  bool pairChanged=false;
+  if(m->voiceOrbEnabled){
+    for(const char* key:{"orb_satellite","orb_heard_entity","orb_reply_entity","orb_captions","orb_enabled"})
+      if(strcmp(m->fieldValues["_"][key]|"",next["_"][key]|""))pairChanged=true;
+  }
+  m->fieldValues.set(next);
+  if(m->voiceOrbEnabled){
+    if(pairChanged){m->voiceOrb->clear();m->orbHeard={};m->orbReply={};m->orbPairStatus=0;m->mqttCommands.clear();}
+    if(!strcmp(m->fieldValues["_"]["orb_enabled"]|"1","0"))m->voiceOrb->clear();
+    if(!strcmp(m->fieldValues["_"]["orb_captions"]|"0","0"))m->voiceOrb->heard[0]=m->voiceOrb->reply[0]=0;
+  }
+  m->clearSurfaces();++rev;++entityRevision;++menuRevision;return true;
 }
 // Optional packed web assets precede the existing 48-byte identity footer.
  // Directory trailer: TACTWEB1 + three little-endian uint32 lengths (HTML/CSS/JS).
@@ -2513,7 +2631,70 @@ bool nativeQueueMqttCommand(const String& id,const String& action,const String& 
   if(id.length()>31||action.length()>31||text.length()>128||!slug(id.c_str())||!slug(action.c_str()))return false;
   auto* m=find(id);
   if(!m||!m->running||!m->mqttCommandsEnabled||m->mqttCommands.size()>=4)return false;
+  if(m->voiceOrbEnabled&&(m->fieldValues["_"]["orb_satellite"]|"")[0])return false;
   m->mqttCommands.push_back({action,text,number,millis()});return true;
+}
+// Read the existing HA websocket cache, not the network. No second connection,
+// token, microphone, automation or MQTT forwarding is needed.
+static void tickPairedOrb(Instance& m,uint32_t now){
+  if(!m.voiceOrbEnabled||now-m.orbHaPoll<100)return;
+  m.orbHaPoll=now;
+  JsonObjectConst prefs=m.fieldValues["_"].as<JsonObjectConst>();
+  const char* satellite=prefs["orb_satellite"]|"";
+  if(!*satellite){m.orbPairStatus=0;return;}
+  if(haLink()!=HA_CONNECTED){
+    m.orbPairStatus=3;m.voiceOrb->clear();m.orbHeard={};m.orbReply={};return;
+  }
+  HaEntity state;
+  const char* action=nullptr;
+  if(haGetFreshEntity(satellite,state)&&state.known)action=voice_orb::haAction(state.state.c_str());
+  m.orbPairStatus=action?2:1;
+  if(!action){m.voiceOrb->clear();m.orbHeard={};m.orbReply={};return;}
+  const bool enabled=strcmp(prefs["orb_enabled"]|"1","0")!=0;
+  const bool captions=enabled&&!strcmp(prefs["orb_captions"]|"0","1");
+  if(enabled)m.voiceOrb->command(action,"",now);else m.voiceOrb->clear();
+  if(!captions){m.orbHeard={};m.orbReply={};return;}
+  auto caption=[&](const char* key,const char* command,voice_orb::CaptionBaseline& baseline){
+    const char* id=prefs[key]|"";
+    HaEntity captionState;
+    if(!*id||!haGetFreshEntity(id,captionState)||!captionState.known){baseline={};return;}
+    const char* value=captionState.state.c_str();
+    const bool fresh=baseline.update(value);
+    if(fresh&&m.voiceOrb->phase!=voice_orb::Idle&&strlen(value)<=128)
+      m.voiceOrb->command(command,value,now);
+  };
+  caption("orb_heard_entity","orb-heard",m.orbHeard);
+  caption("orb_reply_entity","orb-reply",m.orbReply);
+}
+// Called on the owner loop. Validate and replace the whole projection atomically.
+bool nativeSetTimerMirrors(const String& body){
+  auto* m=find("advanced-timers");
+  if(!m||!m->running||!m->mqttStateEnabled||body.length()>2048)return false;
+  JsonDocument doc;
+  if(deserializeJson(doc,body)||!doc.is<JsonObject>()||!doc["instance"].is<uint32_t>()||
+     doc["instance"].as<uint32_t>()!=m->mqttStateInstance||!doc["version"].is<int>()||
+     doc["version"].as<int>()!=1||!doc["records"].is<JsonArray>())return false;
+  auto rows=doc["records"].as<JsonArrayConst>();
+  if(rows.size()>6)return false;
+  for(JsonObjectConst row:rows){
+    const char* key=row["key"]|"",*name=row["name"]|"",*state=row["state"]|"",*scope=row["scope"]|"";
+    if(strlen(key)<9||strlen(key)>28||strlen(name)==0||strlen(name)>48||
+       (strcmp(state,"running")&&strcmp(state,"paused")&&strcmp(state,"finished"))||
+       (strcmp(scope,"room")&&strcmp(scope,"global")))return false;
+    for(const char* p=key;*p;++p)if(!((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||*p==':'))return false;
+    if(!row["value"].is<uint32_t>()||!row["total"].is<uint32_t>()||!row["original"].is<uint32_t>())return false;
+    auto value=row["value"].as<uint32_t>(),total=row["total"].as<uint32_t>(),original=row["original"].as<uint32_t>();
+    if(!original||original>total||total>86399||value>total||(!strcmp(state,"finished")&&value))return false;
+    unsigned seen=0;for(JsonObjectConst other:rows)if(!strcmp(other["key"]|"",key))++seen;
+    if(seen!=1)return false;
+  }
+  JsonDocument next;if(!next.set(rows)||next.overflowed())return false;
+  m->timerMirrors=std::move(next);m->timerMirrorsAt=millis();return true;
+}
+void nativeMqttStates(std::vector<std::pair<String,String>>& out){
+  for(auto* m:slots)if(m&&m->running&&m->mqttStateEnabled&&m->mqttState.length()&&
+      millis()-m->mqttStateAt<3500&&slug(m->id.c_str()))
+    out.emplace_back(m->id,m->mqttState);
 }
 void nativeTick() {
   nativeAutostartTick();
@@ -2523,10 +2704,33 @@ void nativeTick() {
     setStartError(m->installedId,"Voice inference worker failed");
     auto* old=m;m=nullptr;unload(old);
   }
-  for(auto*& m:slots) if(m && millis()-m->lastTick>=1000) {
+  for(auto* m:slots)if(m&&m->running)tickPairedOrb(*m,millis());
+  for(auto*& m:slots) if(m && (millis()-m->lastTick>=1000 || (m->voiceOrbEnabled&&!m->mqttCommands.empty()))) {
     m->lastTick=millis();
     if(m->invoke(TACTULA_NATIVE_TICK) || m->runtime.overflow) {setStartError(m->installedId,"Module stopped after runtime error");auto* old=m;m=nullptr;unload(old);}
   }
+}
+bool nativeVoiceOrbSnapshot(VoiceOrbSnapshot& out){
+  // The UI calls this on every loop pass; avoid a temporary Arduino String
+  // or heap allocation on devices that do not run Assist Display.
+  Instance* m=nullptr;
+  for(auto* candidate:slots)if(candidate&&candidate->running&&candidate->voiceOrbEnabled){m=candidate;break;}
+  if(!m)return false;
+  JsonObjectConst fields=m->fieldValues["_"].as<JsonObjectConst>();
+  if(!strcmp(fields["orb_enabled"]|"1","0")){m->voiceOrb->clear();return false;}
+  m->voiceOrb->expire(millis());
+  out.captions=!strcmp(fields["orb_captions"]|"0","1");
+  if(!out.captions)m->voiceOrb->heard[0]=m->voiceOrb->reply[0]=0;
+  out.phase=m->voiceOrb->phase;
+  if(out.phase==voice_orb::Listening&&!strcmp(fields["orb_listening"]|"1","0"))out.phase=0;
+  if(out.captions&&out.phase){strlcpy(out.heard,m->voiceOrb->heard,sizeof(out.heard));strlcpy(out.reply,m->voiceOrb->reply,sizeof(out.reply));}
+  const char* key=out.phase==voice_orb::Listening?"orb_blue":out.phase==voice_orb::Thinking?"orb_violet":"orb_gold";
+  const uint32_t defaults[]={0,0x32b9ff,0xbd72ff,0xffd64a};
+  const uint32_t accents[]={0,0x7667ff,0x7956ec,0xff9e32};
+  out.colour=defaults[out.phase];out.accent=accents[out.phase];
+  const char* colour=fields[key]|"auto";
+  if(colour[0]=='#'&&strlen(colour)==7){out.colour=strtoul(colour+1,nullptr,16)&0xffffff;if(out.colour!=defaults[out.phase])out.accent=out.colour;}
+  return true;
 }
 void nativeEntities(std::vector<String>& out) {
   std::vector<HaAttributeRequest> requests;
@@ -2534,6 +2738,17 @@ void nativeEntities(std::vector<String>& out) {
   for(auto* m:slots) if(m) {
     if(m->entity.length()) out.push_back(m->entity);
     for(const auto& e:m->entities) out.push_back(e);
+    if(m->voiceOrbEnabled){
+      JsonObjectConst prefs=m->fieldValues["_"].as<JsonObjectConst>();
+      const char* satellite=prefs["orb_satellite"]|"";
+      if(*satellite&&strlen(satellite)<HA_RAW_ID&&validEntity(satellite)&&String(satellite).startsWith("assist_satellite.")){
+        out.push_back(satellite);
+        if(!strcmp(prefs["orb_captions"]|"0","1"))for(const char* key:{"orb_heard_entity","orb_reply_entity"}){
+          const char* id=prefs[key]|"";
+          if(*id&&strlen(id)<HA_RAW_ID&&validEntity(id)&&String(id).startsWith("sensor."))out.push_back(id);
+        }
+      }
+    }
     if(m->settingIsEntity){
       for(const auto& e:m->selections){
         out.push_back(e);
@@ -2771,6 +2986,48 @@ bool nativeRender(const String& key,const String& selection,bool selected,lv_obj
 }
 bool nativeSelectionOptions(const String& module,String& json,String& error) {
   auto* m=find(module);
+  if(m&&m->running&&m->installedId=="assist-display"&&m->voiceOrbEnabled){
+    // Query the live Assist domain, not the dashboard entity catalogue. Use
+    // device registry identity to associate transcript sensors with a satellite.
+    // Fixed template: no browser-supplied expression or entity IDs.
+    const String tmpl=R"JINJA({% set ns = namespace(options=[]) %}
+{% for e in (states.assist_satellite | sort(attribute='name'))[:64] %}
+{% set ns.options = ns.options + [{'value': e.entity_id, 'label': e.name, 'role': 'satellite'}] %}
+{% set device = device_id(e.entity_id) %}
+{% if device %}
+{% for id in device_entities(device) | select('match','^sensor[.]') %}
+{% set name = state_attr(id, 'friendly_name') or id %}
+{% if id.endswith('_last_heard') or name.lower().endswith('last heard') %}
+{% set ns.options = ns.options + [{'value': id, 'label': name, 'role': 'heard', 'satellite': e.entity_id}] %}
+{% elif id.endswith('_last_reply') or name.lower().endswith('last reply') %}
+{% set ns.options = ns.options + [{'value': id, 'label': name, 'role': 'reply', 'satellite': e.entity_id}] %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{{ {'options': ns.options} | to_json }})JINJA";
+    String raw;if(!haRenderTemplate(tmpl,raw,error))return false;
+    JsonDocument source;
+    if(deserializeJson(source,raw)||!source["options"].is<JsonArray>()){
+      error="Invalid Assist satellite discovery response";return false;
+    }
+    JsonDocument doc;JsonArray options=doc["options"].to<JsonArray>();
+    for(JsonObjectConst item:source["options"].as<JsonArrayConst>()){
+      const String value=item["value"]|"",role=item["role"]|"",satellite=item["satellite"]|"";
+      if(!validEntity(value.c_str()))continue;
+      if(role=="satellite"){
+        if(!value.startsWith("assist_satellite.")||value.length()>=HA_RAW_ID)continue;
+      }else if(role=="heard"||role=="reply"){
+        if(!value.startsWith("sensor.")||value.length()>=64||
+           !satellite.startsWith("assist_satellite.")||satellite.length()>=HA_RAW_ID||!validEntity(satellite.c_str()))continue;
+      }else continue;
+      JsonObject row=options.add<JsonObject>();
+      row["value"]=value;row["label"]=String(item["label"]|value.c_str());row["role"]=role;
+      if(role!="satellite")row["satellite"]=satellite;
+    }
+    if(doc.overflowed()){error="Not enough memory for Assist satellites";return false;}
+    serializeJson(doc,json);return true;
+  }
   if(!m||!m->selectionLimit){error="Module device selector unavailable";return false;}
   // Integration identifier is validated when registered, never supplied by the web client.
   String tmpl;

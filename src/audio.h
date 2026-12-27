@@ -34,6 +34,8 @@ void audioCompanionJson(JsonArray out);
 // Short-lived, file-specific capability URLs for unauthenticated media players.
 // All calls run on the portal/UI loop, not the audio worker.
 String audioRemoteUrl(const String& sound);
+// Shared play_media service payload for remote alerts and portal previews.
+String audioHaPlaybackData(const String& url, bool announce);
 bool audioRemoteAuthorized(const String& name, const String& token);
 // Opens a WAV and checks its header; ms = duration.
 bool audioProbe(const String& name, uint32_t& rate, uint8_t& channels, uint32_t& ms, String& err);

@@ -4,6 +4,8 @@
 #include "deck_daily.h"
 #include "deck_mqtt.h"
 #include "deck_countdown.h"
+#include "audio_announcement_policy.h"
+#include "notification_chime_cadence.h"
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 #include "deck_native.h"
 #endif
@@ -60,6 +62,17 @@ struct DeckNotification {
 static constexpr size_t NOTIFY_LIMIT = 8, NOTIFY_HISTORY_LIMIT = 8;
 static std::vector<DeckNotification> s_notifications, s_notificationHistory;
 static uint32_t s_notifySeq = 0, s_notifyVisibleSeq = 0, s_notifyOpened = 0;
+struct NotificationRepeatJob {
+  uint32_t seq=0, call=0, callAt=0;
+  String localFile, media, player;
+  bool announce=false;
+  NotificationChimeCadence local, remote;
+};
+static NotificationRepeatJob s_notificationRepeat;
+static void notificationRepeatStop() {
+  if(s_notificationRepeat.call) haForgetCallResult(s_notificationRepeat.call);
+  s_notificationRepeat=NotificationRepeatJob{};
+}
 static bool s_notificationCard = false, s_notificationHistoryCard = false, s_notifyHistoryRequested = false;
 // Temporary interruption only; do not change the saved photo frame settings.
 enum class NotificationFrame : uint8_t { None, Automatic, Manual };
@@ -78,6 +91,7 @@ static uint32_t s_timerCall = 0;
 static uint64_t s_timerCallStarted = 0;
 static TimerReplay s_remoteReplay;
 static String s_timerTarget, s_timerSound;
+static bool s_timerAnnounce = false;
 static uint32_t s_timerPlayerVersion = 0;
 static bool s_timerPlayerKnown = false;
 static lv_obj_t* s_timerStatus = nullptr;
@@ -807,6 +821,7 @@ bool notificationHoldsFrame() {
 void notificationRequestHistory() { s_notifyHistoryRequested = true; }
 
 static void archiveNotification(const DeckNotification& n) {
+  if(s_notificationRepeat.seq==n.seq) notificationRepeatStop();
   if (s_notificationHistory.size() >= NOTIFY_HISTORY_LIMIT)
     s_notificationHistory.erase(s_notificationHistory.begin());
   s_notificationHistory.push_back(n);
@@ -821,6 +836,7 @@ bool notificationReceive(const String& id, const String& title, const String& me
   if (!id.isEmpty()) {
     for (auto& old : s_notifications) {
       if (old.id != id) continue;
+      if(s_notificationRepeat.seq==old.seq) notificationRepeatStop();
       old = n; debugSerial.println("Notification: updated pending message"); return true;
     }
   }
@@ -859,7 +875,7 @@ static void dismissNotification(lv_event_t*) {
 struct NotificationSpeechJob {
   String text, provider, player, chimePlayer, url, localFile;
   String language, voice;
-  bool cache = true, local = false;
+  bool cache = true, local = false, announce = false;
   uint32_t duration = 0, localDuration = 0;
 };
 static std::vector<NotificationSpeechJob> s_speechJobs;
@@ -925,8 +941,7 @@ static void notificationSpeechTick() {
       HaEntity e;
       s_speechVersion = haGetEntity(job.chimePlayer,e) && e.known ? e.version : 0;
       s_speechSawPlaying = false;
-      JsonDocument doc; doc["media_content_id"] = job.url; doc["media_content_type"] = "music";
-      String data; serializeJson(doc,data);
+      const String data = audioHaPlaybackData(job.url, job.announce);
       s_speechCall = haCallServiceTracked("media_player","play_media",job.chimePlayer,data);
       s_speechAt = now; s_speechPhase = SpeechPhase::ChimeRequest;
       if (s_speechCall) return;
@@ -959,9 +974,12 @@ static void notificationSpeechTick() {
   if (known && e.version != s_speechVersion && busy) s_speechSawPlaying = true;
   if (s_speechPhase == SpeechPhase::ChimeWait) {
     const bool localDone = now-s_speechStarted >= job.localDuration;
-    const bool remoteDone = !job.url.length() ||
-      (s_speechSawPlaying && idle) ||
-      (!s_speechSawPlaying && !busy && job.duration && now-s_speechAt >= job.duration+2500);
+    // An announcement may leave the underlying music player state unchanged.
+    // Do not treat unrelated playing/idle transitions as clip completion.
+    const bool remoteDone = !job.url.length() || (job.announce ?
+      audioAnnouncementChimeDone(job.duration, now-s_speechAt) :
+      ((s_speechSawPlaying && idle) ||
+       (!s_speechSawPlaying && !busy && job.duration && now-s_speechAt >= job.duration+2500)));
     if (localDone && remoteDone) { speechSend(job); return; }
     if (now-s_speechAt >= 30000) {
       debugSerial.println("Notification TTS: chime completion not confirmed; speech skipped");
@@ -970,6 +988,51 @@ static void notificationSpeechTick() {
   } else if (s_speechPhase == SpeechPhase::SpeechWait) {
     if ((s_speechSawPlaying && idle) || now-s_speechAt >= 45000) speechNext();
   }
+}
+
+// Only the already-presented front notification can own repeating audio.
+// Other queued timers remain independent and sound when presented in turn.
+static void notificationRepeatTick() {
+  auto& job=s_notificationRepeat;
+  if(!job.seq)return;
+  if(s_notifications.empty() || s_notifications.front().seq!=job.seq ||
+     !presenceSettings.notifyEnabled || (presenceSettings.notifyQuiet && nightBrightnessActive())) {
+    notificationRepeatStop(); return;
+  }
+  const uint32_t now=millis();
+  if(!audioSettings.enabled || !audioSettings.volume ||
+     (audioSettings.nightMute && nightBrightnessActive())) job.local.stop();
+  if(!audioSettings.remoteEnabled) {
+    if(job.call) haForgetCallResult(job.call);
+    job.call=0;job.remote.stop();
+  }
+  if(job.call) {
+    HaCallResult result;
+    if(haTakeCallResult(job.call,result)){
+      job.call=0;
+      if(result.ok)job.remote.played(now);
+      else {job.remote.stop();debugSerial.println("Notification repeat: HA sound rejected");}
+    } else if(now-job.callAt>=15000u) {
+      haForgetCallResult(job.call);job.call=0;job.remote.stop();
+      debugSerial.println("Notification repeat: HA sound request timed out");
+    }
+  }
+  // Do not start new clips over a built-in countdown alarm or queued speech.
+  if(s_countdown.state==Countdown::Finished || !s_speechJobs.empty())return;
+  if(job.local.due(now)) {
+    audioTimerDing(job.localFile);
+    job.local.played(now);
+  }
+  if(!job.call && job.remote.due(now)){
+    const String url=audioRemoteUrl(job.media); // refresh a local WAV's short-lived URL
+    if(url.length()){
+      const String data=audioHaPlaybackData(url,job.announce);
+      job.call=haCallServiceTracked("media_player","play_media",job.player,data);
+      job.callAt=now;
+    }
+    if(!job.call){job.remote.stop();debugSerial.println("Notification repeat: HA sound unavailable");}
+  }
+  if(!job.call && !job.local.enabled() && !job.remote.enabled())notificationRepeatStop();
 }
 
 static void notificationSound(DeckNotification& n) {
@@ -985,6 +1048,7 @@ static void notificationSound(DeckNotification& n) {
   const bool custom = n.options.sound.length() != 0;
   const bool remote = n.options.sound.startsWith("media-source://") || n.options.sound.startsWith("http://") || n.options.sound.startsWith("https://");
   NotificationSpeechJob job;
+  job.announce = audioSettings.remoteAnnounce;
   job.chimePlayer = n.options.player.length() ? n.options.player :
       !explicitOutput&&presenceSettings.notifyPlayer.length() ? presenceSettings.notifyPlayer : audioSettings.defaultPlayer;
   job.player = n.options.player.length() ? n.options.player :
@@ -1023,11 +1087,23 @@ static void notificationSound(DeckNotification& n) {
     else debugSerial.println("Notification TTS: audio queue full");
     return;
   }
+  if(n.persistent && n.options.repeatChime) {
+    notificationRepeatStop();
+    auto& repeat=s_notificationRepeat;
+    repeat.seq=n.seq;repeat.announce=job.announce;repeat.localFile=job.localFile;
+    repeat.media=media;repeat.player=job.chimePlayer;
+    repeat.local.begin(job.local,notificationChimeInterval(job.localDuration,1000));
+    const uint32_t duration=job.duration?job.duration:n.options.repeatSoundMs;
+    repeat.remote.begin(job.url.length()!=0,notificationChimeInterval(duration,
+        job.announce?AUDIO_ANNOUNCEMENT_GUARD_MS:1000));
+    if(job.url.length()&&!duration)debugSerial.println("Notification repeat: unknown remote duration; playing once");
+    notificationRepeatTick();
+    return;
+  }
   // Preserve beta.7 sound-only behaviour.
   if (job.local) audioTimerDing(job.localFile);
   if (job.url.length()) {
-    JsonDocument doc; doc["media_content_id"] = job.url; doc["media_content_type"] = "music";
-    String data; serializeJson(doc,data);
+    const String data = audioHaPlaybackData(job.url, job.announce);
     if (!haCallService("media_player","play_media",job.chimePlayer,data))
       debugSerial.println("Notification: Home Assistant sound unavailable");
   }
@@ -1176,6 +1252,7 @@ static void openNotificationCard(bool history) {
 
 void notificationTick(bool canShow) {
   notificationSpeechTick();
+  notificationRepeatTick();
   if (!presenceSettings.notifyEnabled) {
     s_notifications.clear(); s_notifyHistoryRequested = false;
     if (s_notificationCard && canShow) closeModal();
@@ -1818,12 +1895,9 @@ static void sendTimerAlarm(uint64_t now) {
   s_timerPlayerKnown = s_remoteReplay.watching() && haGetEntity(s_timerTarget, player) && player.known;
   s_timerPlayerVersion = s_timerPlayerKnown ? player.version : 0;
   s_remoteReplay.requested(s_timerPlayerKnown && timerPlayerIdle(player));
-  JsonDocument d;
   const String url = audioRemoteUrl(s_timerSound);
   if (!url.length()) { s_timerAudio = TimerAudio::Failed; s_remoteReplay.stop(); return; }
-  d["media_content_id"] = url;
-  d["media_content_type"] = "music";
-  String data; serializeJson(d,data);
+  const String data = audioHaPlaybackData(url, s_timerAnnounce);
   s_timerCallStarted = now;
   s_timerCall = haCallServiceTracked("media_player","play_media",s_timerTarget,data);
   s_timerAudio = s_timerCall ? TimerAudio::Pending : TimerAudio::Failed;
@@ -1861,6 +1935,7 @@ void countdownTick(bool canShow) {
     if (audioSettings.remoteEnabled && presenceSettings.timerRemote && !quiet) {
       s_timerTarget = presenceSettings.timerPlayer.length() ? presenceSettings.timerPlayer : audioSettings.defaultPlayer;
       s_timerSound = presenceSettings.timerMedia;
+      s_timerAnnounce = audioSettings.remoteAnnounce;
       debugSerial.printf("Timer: repeat=%d duration=%lu ms\n", (int)presenceSettings.timerRepeat,
                          (unsigned long)presenceSettings.timerDurationMs);
       uint32_t duration = presenceSettings.timerDurationMs;
@@ -1869,7 +1944,11 @@ void countdownTick(bool canShow) {
         uint32_t rate; uint8_t channels; String err;
         audioProbe(s_timerSound, rate, channels, duration, err);
       }
-      s_remoteReplay.begin(duration, presenceSettings.timerRepeat);
+      // Announcement clips may not report playback state; repeat only with a known duration.
+      const bool repeat = audioRemoteRepeatAllowed(presenceSettings.timerRepeat, s_timerAnnounce, duration);
+      if (presenceSettings.timerRepeat && !repeat)
+        debugSerial.println("Timer: announcement duration unavailable; playing once");
+      s_remoteReplay.begin(audioRemoteReplayDuration(s_timerAnnounce, duration), repeat);
       sendTimerAlarm(now);
     }
   }
@@ -1903,8 +1982,9 @@ void countdownTick(bool canShow) {
     } else if (player.version != s_timerPlayerVersion) {
       s_timerPlayerVersion = player.version;
       debugSerial.printf("Timer: player state %s\n", player.state.c_str());
-      s_remoteReplay.observe(player.state == "playing" || player.state == "buffering" ||
-                             player.state == "paused", timerPlayerIdle(player));
+      if (!s_timerAnnounce)
+        s_remoteReplay.observe(player.state == "playing" || player.state == "buffering" ||
+                               player.state == "paused", timerPlayerIdle(player));
     }
   }
   if (!s_timerCall && s_remoteReplay.noFeedback(now)) {

@@ -8,7 +8,7 @@ extern "C" {
 enum { TACTULA_NATIVE_START=1, TACTULA_NATIVE_TICK=2, TACTULA_NATIVE_STOP=3, TACTULA_NATIVE_RENDER=4, TACTULA_NATIVE_ACTION=5, TACTULA_NATIVE_WEB_STATUS=6, TACTULA_NATIVE_WEB_ACTION=7, TACTULA_NATIVE_AUDIO=8, TACTULA_NATIVE_MODEL_VALIDATE=9 };
 // ABI 1 append-only extension. Exchange is host-owned and valid only during
 // app_main. No module literal/data pointers cross this interface.
-enum { TACTULA_X_REGISTER=1, TACTULA_X_SUBSCRIBE=2, TACTULA_X_READ=3, TACTULA_X_PUBLISH=4, TACTULA_X_SETTING=5, TACTULA_X_SELECTION=6, TACTULA_X_PUBLISH_SELECTED=7, TACTULA_X_RENDER_REGISTER=10, TACTULA_X_RENDER_DONE=11, TACTULA_X_RENDER_PERSISTENT=12, TACTULA_X_RENDER_INTERVAL=13, TACTULA_X_HA_SERVICE=14, TACTULA_X_MENU=15, TACTULA_X_FIELD=16, TACTULA_X_FIELD_READ=17, TACTULA_X_CARD=18, TACTULA_X_LIVE=19, TACTULA_X_WEB_ACTION=20, TACTULA_X_CONNECTION=21, TACTULA_X_WIDGET_OPTION=22, TACTULA_X_WIDGET_OPTION_READ=23, TACTULA_X_NOTIFICATION=24, TACTULA_X_TOGGLE_RENDER=25, TACTULA_X_DEVICE_INFO=26, TACTULA_X_TIME=27, TACTULA_X_DRAW_BEGIN=28, TACTULA_X_DRAW_ADD=29, TACTULA_X_DRAW_END=30, TACTULA_X_SETTING_ENTITY=31, TACTULA_X_HA_STATE=32, TACTULA_X_BIND_ARC=33, TACTULA_X_ARC_DRAG=34, TACTULA_X_DETAIL_REGISTER=35, TACTULA_X_DETAIL_CONTEXT=36, TACTULA_X_HA_SERVICE_DEFERRED=37, TACTULA_X_HA_SERVICE_SUPERSEDE=38, TACTULA_X_HA_SERVICE_REFRESH=39, TACTULA_X_HA_MEDIA_ATTRIBUTE=40, TACTULA_X_HA_MEDIA_ARTWORK=41, TACTULA_X_HA_WEATHER_ATTRIBUTE=42, TACTULA_X_HA_WEATHER_FORECAST=43, TACTULA_X_WEATHER_ARTWORK=44, TACTULA_X_MEDIA_OUTPUT_AT=45, TACTULA_X_MEDIA_OUTPUT_SELECT=46, TACTULA_X_HA_NEWS_ENTRY=47, TACTULA_X_ENTITY_POLICY=48, TACTULA_X_HA_ATTRIBUTE_REGISTER=49, TACTULA_X_HA_ATTRIBUTE_READ=50, TACTULA_X_HA_ATTRIBUTE_READ_CHUNK=51, TACTULA_X_HA_MUSIC_REQUEST=52, TACTULA_X_HA_MUSIC_ROW=53, TACTULA_X_HA_MUSIC_PLAYER=54, TACTULA_X_DETAIL_OPEN=55, TACTULA_X_HA_MUSIC_BROWSE=56, TACTULA_X_HA_MUSIC_THUMBNAIL=57, TACTULA_X_WIDGET_ENTITY_LIST=58, TACTULA_X_WIDGET_ENTITY_AT=59, TACTULA_X_NOTIFICATION_SOUND=60, TACTULA_X_MQTT_COMMAND=61, TACTULA_X_NOTIFICATION_OUTPUT=62, TACTULA_X_GLOBAL_STATUS=63 };
+enum { TACTULA_X_REGISTER=1, TACTULA_X_SUBSCRIBE=2, TACTULA_X_READ=3, TACTULA_X_PUBLISH=4, TACTULA_X_SETTING=5, TACTULA_X_SELECTION=6, TACTULA_X_PUBLISH_SELECTED=7, TACTULA_X_RENDER_REGISTER=10, TACTULA_X_RENDER_DONE=11, TACTULA_X_RENDER_PERSISTENT=12, TACTULA_X_RENDER_INTERVAL=13, TACTULA_X_HA_SERVICE=14, TACTULA_X_MENU=15, TACTULA_X_FIELD=16, TACTULA_X_FIELD_READ=17, TACTULA_X_CARD=18, TACTULA_X_LIVE=19, TACTULA_X_WEB_ACTION=20, TACTULA_X_CONNECTION=21, TACTULA_X_WIDGET_OPTION=22, TACTULA_X_WIDGET_OPTION_READ=23, TACTULA_X_NOTIFICATION=24, TACTULA_X_TOGGLE_RENDER=25, TACTULA_X_DEVICE_INFO=26, TACTULA_X_TIME=27, TACTULA_X_DRAW_BEGIN=28, TACTULA_X_DRAW_ADD=29, TACTULA_X_DRAW_END=30, TACTULA_X_SETTING_ENTITY=31, TACTULA_X_HA_STATE=32, TACTULA_X_BIND_ARC=33, TACTULA_X_ARC_DRAG=34, TACTULA_X_DETAIL_REGISTER=35, TACTULA_X_DETAIL_CONTEXT=36, TACTULA_X_HA_SERVICE_DEFERRED=37, TACTULA_X_HA_SERVICE_SUPERSEDE=38, TACTULA_X_HA_SERVICE_REFRESH=39, TACTULA_X_HA_MEDIA_ATTRIBUTE=40, TACTULA_X_HA_MEDIA_ARTWORK=41, TACTULA_X_HA_WEATHER_ATTRIBUTE=42, TACTULA_X_HA_WEATHER_FORECAST=43, TACTULA_X_WEATHER_ARTWORK=44, TACTULA_X_MEDIA_OUTPUT_AT=45, TACTULA_X_MEDIA_OUTPUT_SELECT=46, TACTULA_X_HA_NEWS_ENTRY=47, TACTULA_X_ENTITY_POLICY=48, TACTULA_X_HA_ATTRIBUTE_REGISTER=49, TACTULA_X_HA_ATTRIBUTE_READ=50, TACTULA_X_HA_ATTRIBUTE_READ_CHUNK=51, TACTULA_X_HA_MUSIC_REQUEST=52, TACTULA_X_HA_MUSIC_ROW=53, TACTULA_X_HA_MUSIC_PLAYER=54, TACTULA_X_DETAIL_OPEN=55, TACTULA_X_HA_MUSIC_BROWSE=56, TACTULA_X_HA_MUSIC_THUMBNAIL=57, TACTULA_X_WIDGET_ENTITY_LIST=58, TACTULA_X_WIDGET_ENTITY_AT=59, TACTULA_X_NOTIFICATION_SOUND=60, TACTULA_X_MQTT_COMMAND=61, TACTULA_X_NOTIFICATION_OUTPUT=62, TACTULA_X_GLOBAL_STATUS=63, TACTULA_X_VOICE_ORB=65, TACTULA_X_MQTT_STATE=66, TACTULA_X_NOTIFICATION_REPEAT=67 };
 enum { TACTULA_RENDER_REPAINT=0, TACTULA_RENDER_CREATE=1, TACTULA_RENDER_UPDATE=2, TACTULA_RENDER_RESIZE=3, TACTULA_RENDER_FRAME=4 };
 typedef struct {
   char config[64];                 // user-supplied entity prefix (read-only)
@@ -40,13 +40,22 @@ enum {
  TACTULA_CAP_TLS=1u<<4, TACTULA_CAP_JPEG=1u<<5,
  TACTULA_CAP_WEB_PAGE=1u<<6, TACTULA_CAP_NOTIFICATION=1u<<7,
  TACTULA_CAP_TOGGLE=1u<<8, TACTULA_CAP_PSRAM=1u<<9,
- TACTULA_CAP_THEME=1u<<10, TACTULA_CAP_WIDGET_OPTIONS=1u<<11, TACTULA_CAP_TIME=1u<<12, TACTULA_CAP_VECTOR=1u<<13, TACTULA_CAP_CALENDAR=1u<<20, TACTULA_CAP_WIDGET_ENTITY_LIST=1u<<21, TACTULA_CAP_NOTIFICATION_SOUND=1u<<22, TACTULA_CAP_MQTT_COMMAND=1u<<23, TACTULA_CAP_NOTIFICATION_OUTPUT=1u<<24, TACTULA_CAP_LOCAL_SOUND_OUTPUT=1u<<25, TACTULA_CAP_GLOBAL_STATUS=1u<<26
+ TACTULA_CAP_THEME=1u<<10, TACTULA_CAP_WIDGET_OPTIONS=1u<<11, TACTULA_CAP_TIME=1u<<12, TACTULA_CAP_VECTOR=1u<<13, TACTULA_CAP_CALENDAR=1u<<20, TACTULA_CAP_WIDGET_ENTITY_LIST=1u<<21, TACTULA_CAP_NOTIFICATION_SOUND=1u<<22, TACTULA_CAP_MQTT_COMMAND=1u<<23, TACTULA_CAP_NOTIFICATION_OUTPUT=1u<<24, TACTULA_CAP_LOCAL_SOUND_OUTPUT=1u<<25, TACTULA_CAP_GLOBAL_STATUS=1u<<26, TACTULA_CAP_VOICE_ORB=1u<<27, TACTULA_CAP_ASSIST_PAIRING=1u<<28, TACTULA_CAP_MQTT_STATE=1u<<29, TACTULA_CAP_NOTIFICATION_REPEAT=1u<<30
 };
 // NOTIFICATION_SOUND (TICK/ACTION): same as NOTIFICATION, except secondary
 // is an optional sound (WAV filename, Companion alias or media URI, <=128
 // bytes), not message suffix. Nonempty sound requests a chime; host notification
 // outputs, global audio and night policy still apply. FIELD kind "sound"
 // accepts the same text and offers the host audio catalogue in the portal.
+// VOICE_ORB: optional Assist Display visual-only bridge. START opts in;
+// TICK forwards widget=orb-idle|orb-listening|orb-thinking|orb-speaking|
+// orb-heard|orb-reply, value=optional bounded UTF-8 caption. Host copies all
+// data, expires remote state after 20 seconds, and never starts audio.
+// TICK widget=orb-status returns width=phase (0 idle, 1 listen, 2 think, 3 speak).
+// With ASSIST_PAIRING, height=0 MQTT, 1 awaiting satellite, 2 paired, 3 disconnected.
+// Assist Display global ha_entity fields orb_satellite, orb_heard_entity,
+// orb_reply_entity opt into host-owned state subscriptions; MQTT is ignored
+// while a satellite is selected. No credentials or entity IDs cross the ABI.
 // GLOBAL_STATUS: START registers one already registered persistent widget
 // (widget=key). TICK/ACTION publishes value=compact status text (<=24 bytes),
 // width=active item count (0 hides indicator). Host shows a bounded header
@@ -59,6 +68,21 @@ enum {
 // not change notification defaults. LOCAL_SOUND_OUTPUT capability indicates
 // a supported local audio driver (not necessarily enabled). FIELD kind "media_player" offers the
 // host entity cache plus manual entry, independent of module entity policy.
+// NOTIFICATION_REPEAT (TICK/ACTION): same fields, unit may be blank to inherit.
+// Requires has_progress=1 (persistent); width=estimated remote sound length
+// in seconds (0-600, 0 means no estimate). Chime repeats until dismissed;
+// silent/night settings win. Probe NOTIFICATION_REPEAT capability first.
+// MQTT_STATE: START opts in, returns instance nonce in width; TICK uses widget=begin (width=command enabled, value=optional ack token, has_progress=accepted, height=ack record id),
+// row (value=label, secondary=state, width=value, height=total,
+// selection_index=record id, progress=original value), commit. Up to eight rows; atomic snapshot.
+// Host publishes non-retained heartbeats under the module's own topic.
+// Advanced Timers: begin unit=default scope, secondary=primary (1/0),
+// selection_index=mirror enabled. Row unit=scope (local/room/global).
+// TICK widget=mirror, selection_index=row index: returns 1 for row, 0 end,
+// value=name, title=owner:instance:run, secondary=state, unit=scope,
+// width=remaining, height=total, progress=original. Read-only, expires.
+// ACTION widget=mirror-action, value=owner key, secondary=action, width=number:
+// queues a correlated request in the next state heartbeat, not local playback.
 // MQTT_COMMAND: START opts in to the configured device broker; TICK polls
 // one command (1 = command, 0 = empty, -1 = unavailable). Returns widget=action,
 // value=text, width=unsigned number. No broker credentials or network calls

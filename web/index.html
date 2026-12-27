@@ -1497,6 +1497,7 @@
                 </div>
 <div class="card"><h2 class="card-title">Home Assistant audio</h2>
                   <label class="check-row standalone"><input type="checkbox" id="audioRemoteEnabled" name="audioRemoteEnabled" /><span class="check-box"></span><span class="check-text"><strong>Enable remote audio</strong><span class="ct-hint">Allow notifications and countdown alarms to play through Home Assistant.</span></span></label>
+                  <div class="field"><label class="field-label" for="audioRemotePlayback">Playback mode</label><select id="audioRemotePlayback" name="audioRemotePlayback"><option value="normal">Normal playback</option><option value="announce">Announcement</option></select><p class="field-hint">Announcement mode requests temporary music ducking and resumption on supported players (such as Sonos). Applies to remote alerts and sound previews.</p></div>
                   <div class="field"><label class="field-label" for="audioDefaultPlayer">Default media player</label><input id="audioDefaultPlayer" name="audioDefaultPlayer" list="timerPlayerList" maxlength="80" placeholder="media_player.office" autocomplete="off" /><p class="field-hint">Used by Notifications and Time unless a different media player is specified. Available on S3 and P4.</p></div>
                 </div>
 <div class="card"><h2 class="card-title">Text-to-speech</h2>

@@ -72,7 +72,7 @@ bool deckReceiveNotification(const String& payload, String& error) {
     if (action == "dismiss" && id.length()) { notificationDismiss(id); return true; }
     if (action.length() && action != "show") { error = "Invalid action"; return false; }
     if (!doc["message"].is<const char*>()) { error = "Message required"; return false; }
-    for (const char* key : {"persistent", "silent", "wake"}) {
+    for (const char* key : {"persistent", "silent", "wake", "repeat_chime"}) {
       if (!doc[key].isNull() && !doc[key].is<bool>()) { error = String("Invalid ") + key; return false; }
     }
     title = messageText(String(doc["title"] | "Notification").substring(0, 64));
@@ -122,6 +122,17 @@ bool deckReceiveNotification(const String& payload, String& error) {
       // An explicit sound routing is chime-only; silent/night still win.
       opts.speechOverride=0;
       if(opts.chimeOverride<0)opts.chimeOverride=opts.soundOutput?1:0;
+    }
+    opts.repeatChime = doc["repeat_chime"] | false;
+    if (opts.repeatChime) {
+      if (!persistent) { error = "Repeating chime requires a persistent notification"; return false; }
+      opts.speechOverride = 0;
+    }
+    if (!doc["repeat_duration_ms"].isNull()) {
+      if (!doc["repeat_duration_ms"].is<uint32_t>() || doc["repeat_duration_ms"].as<uint32_t>() > 600000) {
+        error = "Invalid repeat sound duration"; return false;
+      }
+      opts.repeatSoundMs = doc["repeat_duration_ms"].as<uint32_t>();
     }
     opts.sound = doc["sound"] | "";
     opts.player = doc["player"] | "";

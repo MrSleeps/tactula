@@ -292,6 +292,7 @@ static void audioSettingsJson(JsonObject o) {
   o["nightMute"] = audioSettings.nightMute;
   o["click"] = audioSettings.click;
   o["remoteEnabled"] = audioSettings.remoteEnabled;
+  o["remoteAnnounce"] = audioSettings.remoteAnnounce;
   o["defaultPlayer"] = audioSettings.defaultPlayer;
   o["ttsEnabled"] = audioSettings.ttsEnabled;
   o["ttsCache"] = audioSettings.ttsCache;
@@ -946,6 +947,7 @@ static void handleConfigImport() {
     READ_BOOL(audio, "nightMute", nextAudio.nightMute);
     READ_BOOL(audio, "click", nextAudio.click);
     if (!audio["remoteEnabled"].isNull()) READ_BOOL(audio, "remoteEnabled", nextAudio.remoteEnabled);
+    if (!audio["remoteAnnounce"].isNull()) READ_BOOL(audio, "remoteAnnounce", nextAudio.remoteAnnounce);
     if (!audio["ttsEnabled"].isNull()) READ_BOOL(audio, "ttsEnabled", nextAudio.ttsEnabled);
     if (!audio["ttsCache"].isNull()) READ_BOOL(audio, "ttsCache", nextAudio.ttsCache);
     for (const char* key : {"ttsProvider", "ttsPlayer", "ttsLanguage", "ttsVoice"}) {
@@ -1340,6 +1342,13 @@ static void handleSaveSounds() {
   next.click = server.hasArg("audioClick");
 #endif
   next.remoteEnabled = server.hasArg("audioRemoteEnabled");
+  if (server.hasArg("audioRemotePlayback")) {
+    const String mode = server.arg("audioRemotePlayback");
+    if (mode != "normal" && mode != "announce") {
+      sendJsonMessage(400, false, "Invalid remote audio playback mode."); return;
+    }
+    next.remoteAnnounce = mode == "announce";
+  }
   next.defaultPlayer = server.arg("audioDefaultPlayer"); next.defaultPlayer.trim();
   next.ttsEnabled = server.hasArg("audioTtsEnabled"); next.ttsCache = server.hasArg("audioTtsCache");
   next.ttsProvider = server.arg("audioTtsProvider"); next.ttsProvider.trim();
@@ -1530,8 +1539,7 @@ static void handleAudioTest() {
     }
     const String url = audioRemoteUrl(name);
     if (!url.length()) { sendJsonMessage(404, false, "Sound unavailable"); return; }
-    JsonDocument doc; doc["media_content_id"] = url; doc["media_content_type"] = "music";
-    String data; serializeJson(doc, data);
+    const String data = audioHaPlaybackData(url, audioSettings.remoteAnnounce);
     if (!deck::haCallService("media_player", "play_media", player, data)) {
       sendJsonMessage(503, false, "Home Assistant audio request unavailable"); return;
     }

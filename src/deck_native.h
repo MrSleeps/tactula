@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <vector>
+#include <utility>
 #include <lvgl.h>
 #include "deck_modules.h"
 #include "deck_native_capacity.h"
@@ -29,6 +30,17 @@ bool nativeAutostartRecovery();
 // Loop owner only; opt-in extensions drain at most four bounded commands.
 bool nativeQueueMqttCommand(const String& id,const String& action,const String& text,uint32_t number);
 void nativeTick();
+struct VoiceOrbSnapshot {
+  uint8_t phase=0;
+  bool captions=false;
+  uint32_t colour=0, accent=0;
+  char heard[129]{},reply[129]{};
+};
+// Owner-loop only. False means Assist Display stopped or overlay disabled.
+bool nativeVoiceOrbSnapshot(VoiceOrbSnapshot& out);
+// Owner-loop copies only, no module memory crosses into the worker.
+bool nativeSetTimerMirrors(const String& body);
+void nativeMqttStates(std::vector<std::pair<String,String>>& out);
 enum class NativeWidgetState : uint8_t { Starting, Missing, Stopped, Failed, Recovery, WidgetUnavailable };
 NativeWidgetState nativeWidgetState(const String& key);
 bool nativeStarting(const String& key);

@@ -779,6 +779,8 @@ void loadSettings() {
   audioSettings.nightMute = portableBool("audnight", true);
   audioSettings.click = portableBool("audclk", false);
   audioSettings.remoteEnabled = portableBool("audremote", true);
+  // Keep this new option in NVS: older firmware rejects unknown overlay keys.
+  audioSettings.remoteAnnounce = prefs.getBool("audannounce", false);
   audioSettings.ttsEnabled = portableBool("tts_on", false);
   audioSettings.ttsCache = portableBool("tts_cache", true);
   audioSettings.ttsProvider = prefs.getString("tts_provider", "");
@@ -945,6 +947,7 @@ void saveSettings() {
   putPortable("audnight", audioSettings.nightMute, 8);
   putPortable("audclk", audioSettings.click, 8);
   putPortable("audremote", audioSettings.remoteEnabled, 8);
+  prefs.putBool("audannounce", audioSettings.remoteAnnounce);
   putPortable("tts_on", audioSettings.ttsEnabled, 8);
   putPortable("tts_cache", audioSettings.ttsCache, 8);
   prefs.putString("tts_provider", audioSettings.ttsProvider);

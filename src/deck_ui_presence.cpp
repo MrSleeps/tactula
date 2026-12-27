@@ -1,5 +1,6 @@
 // Deck UI: screen sleep and wake from presence (presenceSettings, Screen page).
 #include "deck_ui_int.h"
+#include "voice_orb_policy.h"
 
 namespace deckui {
 
@@ -25,7 +26,11 @@ void presenceWake() {
   wakeDisplay();
 }
 
-void presenceTick() {
+void presenceTick(bool ignoreTouch) {
+  static orb_policy::TouchWatermark activity;
+  const uint32_t touch=touchLastActivity();
+  // Record even on a throttled tick, including the contact release timestamp.
+  const bool touchCounts=activity.accepts(touch,ignoreTouch);
   const uint32_t now = millis();
   if (!s_activeMs) s_activeMs = now | 1;
   if (now - s_presenceEval < 250) return;
@@ -41,8 +46,7 @@ void presenceTick() {
   }
   // Night wake holds for the sleep timer after presence ends.
   setNightWakePresence(present || (s_presentMs && p.sleepMin && now - s_presentMs < p.sleepMin * 60000UL));
-  const uint32_t touch = touchLastActivity();
-  if (touch && (int32_t)(touch - s_activeMs) > 0) s_activeMs = touch;
+  if (touchCounts && (int32_t)(touch - s_activeMs) > 0) s_activeMs = touch;
   // An open media details card can act as a now-playing display. Only
   // suspend the idle timer, not manual off or scheduled night brightness.
   if (p.mediaKeepAwake && mediaCardOpen() && !manualDisplayOff() && !nightScreenOff())

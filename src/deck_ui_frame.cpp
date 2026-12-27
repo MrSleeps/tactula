@@ -870,6 +870,7 @@ bool enter() {
 }  // namespace
 
 bool frameActive() { return s_state != FRAME_OFF; }
+bool frameVoiceOverlayReady() { return s_root && s_state==FRAME_IDLE; }
 bool frameManualActive() { return frameActive() && s_bench; }
 
 bool frameResumeAfterNotification(bool manual) {
@@ -942,7 +943,7 @@ bool frameSleep(bool sleep) {
   return true;
 }
 
-void frameTick() {
+void frameTick(bool holdRotation) {
   pollPicture();
   if (!frameActive()) return;
   const bool galleryChanged = s_usageEpoch != wallCompanionRoleEpoch(s_width < s_height) ||
@@ -1094,6 +1095,8 @@ void frameTick() {
   }
   if (s_state != FRAME_IDLE) return;
   if (!idleSleepActive()) { wake(); return; }
+  // Keep the current photograph behind the orb; defer rotation only.
+  if (holdRotation) return;
   updateClock(false);
   animateFrameWeather();
   clockMoveTick();

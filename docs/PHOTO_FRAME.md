@@ -1,5 +1,7 @@
 # Photo frame
 
+On compatible Tactula 3.3 P4 builds, [Assist Display](ASSIST_DISPLAY.md) can overlay the active photo frame during a conversation. Photo rotation resumes when the orb closes; screen-off and night settings still apply.
+
 Photo frame mode turns the idle touchscreen into a photograph display with an optional clock and weather. Touch the screen to return to the dashboard.
 
 ## Setup

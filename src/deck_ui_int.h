@@ -343,13 +343,14 @@ void stopGestures();
 const lv_font_t* clockFont72();
 const lv_font_t* clockFont56();
 bool frameActive();
+bool frameVoiceOverlayReady(); // stable, visible LVGL photo frame; no compositor transition
 bool frameManualActive();
 bool frameResumeAfterNotification(bool manual);
 void frameAbort();
 bool frameSleep(bool sleep);
-void frameTick();
+void frameTick(bool holdRotation=false);
 void frameCatchUp();
-void presenceTick();
+void presenceTick(bool ignoreTouch=false);
 void presenceWake();
 void presenceRestart();
 void runAction(TileRt& r, const TileAction& a);
@@ -405,7 +406,8 @@ void countdownTick(bool canShow);
 struct NotificationOptions {
   uint8_t style = 0;
   uint16_t seconds = 6;
-  bool silent = false, wake = true;
+  bool silent = false, wake = true, repeatChime = false;
+  uint32_t repeatSoundMs = 0; // estimated duration, used only when media metadata is unavailable
   String icon, sound, player, speech;
   int8_t speechOverride = -1; // inherit, off, on
   int8_t chimeOverride = -1;

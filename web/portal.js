@@ -1343,6 +1343,7 @@
     setCheck("audioNight", au.nightMute !== false);
     setCheck("audioClick", au.click);
     setCheck("audioRemoteEnabled", au.remoteEnabled !== false);
+    setVal("audioRemotePlayback", au.remoteAnnounce === true ? "announce" : "normal");
     setVal("audioDefaultPlayer", au.defaultPlayer || "");
     setCheck("audioTtsEnabled", au.ttsEnabled === true);
     setCheck("audioTtsCache", au.ttsCache !== false);
@@ -3643,6 +3644,20 @@
     nativeOptionRequests.set(id,pending);
     try{return await pending;}finally{if(nativeOptionRequests.get(id)===pending)nativeOptionRequests.delete(id);}
   }
+  // Assist-specific choices: transcript options are device-associated by HA.
+  // Never carry a prior satellite's sensor into a new pairing.
+  function fillAssistPairSelect(input,options,role,satellite,saved,autoSelect){
+    const matches=options.filter(o=>o.role===role&&(role==="satellite"||o.satellite===satellite));
+    input.replaceChildren(new Option("Not configured",""));
+    for(const o of matches)input.add(new Option(o.label,o.value));
+    const satelliteKnown=options.some(o=>o.role==="satellite"&&o.value===satellite);
+    if(saved&&!matches.some(o=>o.value===saved)&&(role==="satellite"||(satellite&&!satelliteKnown)))
+      input.add(new Option(saved+" (saved, not discovered)",saved));
+    if(saved&&[...input.options].some(o=>o.value===saved))input.value=saved;
+    else if(autoSelect&&role!=="satellite"&&satellite&&matches.length===1)input.value=matches[0].value;
+    else input.value="";
+    if(role!=="satellite")input.disabled=!satellite;
+  }
   window.tactulaModuleOptions=getNativeOptions;
   window.tactulaModuleWidgets=async(force=false)=>{
     if(!force&&widgetSnapshot&&Date.now()-widgetSnapshotAt<NATIVE_CACHE_MS)return widgetSnapshot;
@@ -3818,7 +3833,14 @@
     }
     let scope="";
     let entityChoices=[];
-    if((menu.fields||[]).some(f=>f.kind==="weather_entity"||f.kind==="ha_entity")){
+    const directAssistPairing=id==="assist-display"&&(menu.fields||[]).some(f=>f.key==="orb_satellite");
+    async function loadAssistChoices(){
+      const d=await getNativeOptions(id,true);
+      entityChoices=d.options;
+    }
+    if(directAssistPairing){
+      try{await loadAssistChoices();}catch(e){showToast(e.message,true);}
+    }else if((menu.fields||[]).some(f=>f.kind==="weather_entity"||f.kind==="ha_entity")){
       try{entityChoices=(await getNativeOptions(id)).options||[];}catch(e){showToast(e.message,true);}
     }
     let playerChoices=[];
@@ -3866,7 +3888,8 @@
           const input=document.createElement(f.kind==="select"||f.kind==="weather_entity"||f.kind==="ha_entity"?"select":"input");input.id="module-field-"+f.key;label.htmlFor=input.id;
           if(f.kind==="weather_entity"||f.kind==="ha_entity"){
             const add=(v,t)=>{const o=document.createElement("option");o.value=v;o.textContent=t;input.append(o);};
-            add("",f.kind==="weather_entity"?"Use widget weather entity":"Not configured");for(const o of entityChoices)if(o.value.startsWith((f.kind==="weather_entity"?"weather":f.options)+"."))add(o.value,o.label);
+            add("",f.kind==="weather_entity"?"Use widget weather entity":"Not configured");
+            if(!directAssistPairing)for(const o of entityChoices)if(o.value.startsWith((f.kind==="weather_entity"?"weather":f.options)+"."))add(o.value,o.label);
             if(value&&![...input.options].some(o=>o.value===value))add(value,value+" (saved)");
           }else if(f.kind==="select"){for(const v of (f.options||"").split("|")){const o=document.createElement("option");o.value=v;o.textContent=v;input.append(o);}}
           else {input.type=f.kind==="number"?"number":f.kind==="checkbox"?"checkbox":f.kind==="password"?"password":"text";input.maxLength=128;if(f.kind==="number"){input.min=f.min;input.max=f.max;input.step=1;}if(f.kind==="camera")input.placeholder="camera.example";if(f.kind==="password"){input.placeholder="Leave blank to keep saved value";input.autocomplete="new-password";}}
@@ -3902,8 +3925,35 @@
           inputs.push([f,input]);
         }
       }
+      if(directAssistPairing){
+        const satellite=inputs.find(([f])=>f.key==="orb_satellite")?.[1];
+        const heard=inputs.find(([f])=>f.key==="orb_heard_entity")?.[1];
+        const reply=inputs.find(([f])=>f.key==="orb_reply_entity")?.[1];
+        if(satellite&&heard&&reply){
+          const updateCaptions=(changed=false)=>{
+            fillAssistPairSelect(heard,entityChoices,"heard",satellite.value,changed?"":heard.value,changed);
+            fillAssistPairSelect(reply,entityChoices,"reply",satellite.value,changed?"":reply.value,changed);
+          };
+          const updateSatellite=()=>{
+            fillAssistPairSelect(satellite,entityChoices,"satellite","",satellite.value,false);
+            updateCaptions();
+          };
+          updateSatellite();
+          satellite.addEventListener("change",()=>updateCaptions(true));
+          const refresh=nativeButton("Refresh Home Assistant entities",async()=>{
+            refresh.disabled=true;
+            try{
+              await loadAssistChoices();
+              if(gen!==generation)return;
+              updateSatellite();
+              showToast("Assist satellites refreshed");
+            }catch(e){showToast(e.message,true);}finally{refresh.disabled=false;}
+          });
+          pageActions.append(refresh);
+        }
+      }
       async function refreshLive(){
-        if(gen!==generation||activePage()!==key||!scope)return;
+        if(gen!==generation||activePage()!==key||(!scope&&!directAssistPairing))return;
         try{
           const rows=await getJson(nativeUrl("page",id)+"&"+new URLSearchParams({scope}),{cache:"no-store"});
           if(gen!==generation||activePage()!==key)return;

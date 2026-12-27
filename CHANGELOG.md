@@ -1,5 +1,38 @@
 # Changelog
 
+## v3.3.0 (release preparation)
+
+- Assist Display: direct web pairing with an external Home Assistant satellite, locally animated listening/thinking/speaking orb, optional captions, configurable colours and photo frame support. Initially P4 only; see [setup](docs/ASSIST_DISPLAY.md).
+- Advanced Timers: local, room and global scopes, mirrored countdowns and forwarded controls via the optional Tactula Home Assistant integration 0.2.0. External satellites can opt into room-primary routing. Only the owning display issues completion notifications.
+- Audio: optional Announcement playback for Home Assistant sounds on compatible players such as native Sonos. Normal playback remains the default.
+- Advanced Timers completion chimes can repeat until the persistent notification is dismissed. Night/silent settings remain authoritative, and ordinary notifications are one-shot.
+- Capability-gated SDK additions for Assist Display, shared timer state and repeating chimes; matching module builds are required.
+
+See [extensions](docs/EXTENSIONS.md), [notifications](docs/NOTIFICATIONS.md) and [the upgrade guide](docs/V3_GUIDE.md). The Waveshare 7B Echo Dot routing, Sonos announcement and repeating-alert paths have been tested; S3 and broader multi-device/hardware acceptance remain pending. Signed firmware and module availability is determined by the release catalogue.
+
+## v3.2.0
+
+### Dashboard capacity
+
+- Build up to 16 pages on ESP32-S3 and 32 pages on ESP32-P4, including linked and starter pages. The dashboard editor reads the supported limit from the device.
+- Larger layouts load swipe snapshots and Glass backgrounds on demand to help manage memory. Existing layouts are preserved; an uncached page may open without a swipe animation.
+- Improved MQTT page selection for layouts with up to 32 pages. Back up your dashboard before downgrading or copying it to a device with a smaller page limit.
+
+### Advanced Timers
+
+- Added support for the separately installable Advanced Timers 1.0.0 extension on all three supported boards. It provides up to six independent named local countdowns, quick presets, custom durations, pause/resume, restart, cancel and add one minute.
+- A compact stopwatch indicator in the dashboard header opens the timer manager from any dashboard page when the header is visible. Optional compact summary and Home Assistant Timer widgets are also available.
+- Completion notifications can use a custom sound and independent local, Home Assistant, combined or silent output, subject to board capabilities and global audio/night settings.
+- Home Assistant and other MQTT clients can start and manage local timers using non-retained commands with fresh timestamps. The built-in clock-tile countdown is unchanged.
+
+### Firmware reliability and compatibility
+
+- Explicit Home Assistant/MQTT firmware updates use the on-device OTA progress screen. Improved coordination of Waveshare live display DMA and firmware flash operations, including bounded framebuffer-copy retries.
+- Fixed an ESP32-S3 native extension relocation boundary case that could prevent Advanced Timers from loading.
+- Extended the native extension SDK for notification sounds, output routing, MQTT commands and global status widgets without changing the native ABI version.
+
+Advanced Timers 1.0.0 requires Tactula 3.2.0 or newer in the official catalogue. Install it separately from Extensions > Discover. See [Advanced Timers setup](docs/EXTENSIONS.md#advanced-timers) and the [v3 upgrade guide](docs/V3_GUIDE.md).
+
 ## v3.1.0
 
 - Added ordered Home Assistant entity lists to the Dashboard editor. Compatible extension widgets can select multiple entities directly in their Properties panel, add or remove entries and change their display order.

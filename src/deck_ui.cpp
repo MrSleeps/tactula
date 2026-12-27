@@ -12,6 +12,8 @@
 #if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
 #include "tactula_module_sdk.h"
 #include "deck_native.h"
+#include "voice_orb_raster.h"
+#include "voice_orb_policy.h"
 #endif
 #endif
 #include "deck_auth.h"
@@ -19,6 +21,7 @@
 #include "p4_board.h"
 #endif
 #include <utility>
+#include <cmath>
 #include "deck_mqtt.h"
 #if defined(BOARD_IS_WAVESHARE_7B)
 #include "agent.h"
@@ -2295,6 +2298,10 @@ void uiMemoryBreakdown(MemoryBreakdown& out) {
   add(MemoryQuickPanel, s_qp.glass);
 }
 
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+#include "voice_orb_ui.inc"
+static bool orbFrameContact=false; // consumed photo-frame touch until release
+#endif
 }  // namespace deckui
 
 using namespace deckui;
@@ -2671,7 +2678,20 @@ void deckTick() {
     portEXIT_CRITICAL(&s_mux);
   }
 
-  if (touchTakeActivity() && (displaySleepingForTouch() || frameActive())) {
+  const bool touchActivity=touchTakeActivity();
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  if(touchActivity&&orbRoot&&frameVoiceOverlayReady()&&!manualDisplayOff()&&!nightScreenOff()){
+    // The photo frame normally consumes raw touch to wake the dashboard.
+    // A touch on the orb instead dismisses only the overlay and leaves the
+    // current photo and idle timer intact.
+    orbFrameContact=true;orbDismiss(nullptr);
+    if(touchIsDown())touchSuppressUntilRelease();
+  }else
+#endif
+  if (touchActivity && (displaySleepingForTouch() || frameActive())) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    orbFrameContact=false;
+#endif
     wakeDisplayFromTouch();
     touchSuppressUntilRelease();
   }
@@ -2680,9 +2700,16 @@ void deckTick() {
   renderOnly = s_displayTest == DeckDisplayTest::RenderOnly;
 #endif
   if (!renderOnly) {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+    presenceTick(orbFrameContact);
+    if(orbFrameContact&&!touchIsDown())orbFrameContact=false;
+    const bool holdPhoto=orbRoot!=nullptr;
+#else
     presenceTick();
-    if (frameActive()) p4Trace::run(p4Trace::Stage::PhotoFrame, [&] { frameTick(); });
-    else frameTick();
+    const bool holdPhoto=false;
+#endif
+    if (frameActive()) p4Trace::run(p4Trace::Stage::PhotoFrame, [&] { frameTick(holdPhoto); });
+    else frameTick(holdPhoto);
   }
   const bool screenLocked = displaySleepingForTouch() || manualDisplayOff() ||
       frameActive() || getScreenState() != SCREEN_DECK;
@@ -2763,7 +2790,11 @@ void deckTick() {
     edClose();
   }
   portENTER_CRITICAL(&s_mux);
-  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm && !s_dashboardLocked && !s_buttonCleanup;
+  sh.swipeEnabled = !systemScreen && !frameActive() && !renderOnly && !s_firmwareConfirm && !s_dashboardLocked && !s_buttonCleanup
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      && !orbRoot
+#endif
+      ;
   portEXIT_CRITICAL(&s_mux);
   p4Trace::run(p4Trace::Stage::SystemScreen, [&] { sysScreenSync(sc); });
   // Once per boot, when the deck is first visible.
@@ -2777,6 +2808,13 @@ void deckTick() {
       !touchIsDown() && !compOwnsScreen() && compMode() == COMP_NONE &&
       !manualDisplayOff() && !nightScreenOff());
   if (compOwnsScreen()) return;  // LVGL stays frozen during a drag or slide
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  orbTick(!systemScreen && !renderOnly && !s_dashboardLocked &&
+      !s_firmwareConfirm && !s_ed.root && !s_qp.open && !s_modalCard &&
+      !sh.owned && (orbRoot || !touchIsDown()) && compMode()==COMP_NONE &&
+      orb_policy::displayAllowed(frameActive(),frameVoiceOverlayReady(),displaySleepingForTouch(),
+        manualDisplayOff(),nightScreenOff(),currentBacklightLevel()!=0));
+#endif
 
   p4Trace::run(p4Trace::Stage::Mqtt, [&] { mqttTick(); });
   if (firmwareUpdate::foregroundActive() || compOwnsScreen()) return;
@@ -2784,7 +2822,13 @@ void deckTick() {
       !touchIsDown() && compMode() == COMP_NONE && !sh.owned);
 
   if (frameActive()) {
-    p4Trace::run(p4Trace::Stage::PhotoFrame, [&] { frameTick(); });
+    p4Trace::run(p4Trace::Stage::PhotoFrame, [&] {
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      frameTick(orbRoot!=nullptr);
+#else
+      frameTick();
+#endif
+    });
     if (!compOwnsScreen()) {
       dailyBarSync();
       p4Trace::run(p4Trace::Stage::Render, [&] { lv_timer_handler(); });
@@ -2832,7 +2876,13 @@ void deckTick() {
     syncSwipeZones();
   });
   p4Trace::run(p4Trace::Stage::Render, [&] { lv_timer_handler(); });
-  if (!systemScreen) p4Trace::run(p4Trace::Stage::Snapshots, [&] { refreshOneSnapshot(); });
+  // An opaque voice overlay hides the dashboard. Defer opportunistic
+  // navigation snapshots until it closes; keep all HA and UI state updates live.
+  if (!systemScreen
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+      && !orbRoot
+#endif
+      ) p4Trace::run(p4Trace::Stage::Snapshots, [&] { refreshOneSnapshot(); });
   logStats();
 }
 
@@ -2852,6 +2902,9 @@ void deckRefreshNow() {
 
 void deckBeginForegroundOta() {
   if (!s_disp) return;
+#if defined(TACTULA_NATIVE_EXPERIMENT) && TACTULA_NATIVE_EXPERIMENT
+  orbDestroy();
+#endif
   // Stop touch gestures/compositor before constructing the opaque system layer.
   portENTER_CRITICAL(&s_mux);
   sh.swipeEnabled = false;

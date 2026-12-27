@@ -803,6 +803,16 @@ void audioCompanionJson(JsonArray out) {
   }
 }
 
+String audioHaPlaybackData(const String& url, bool announce) {
+  JsonDocument doc;
+  doc["media_content_id"] = url;
+  doc["media_content_type"] = "music";
+  // Omit the field in normal mode, preserving existing integrations and payloads.
+  if (announce) doc["announce"] = true;
+  String data; serializeJson(doc, data);
+  return data;
+}
+
 String audioRemoteUrl(const String& sound) {
   if (!sound.length()) return "";
   if (const auto* item = companionFind(sound)) return item->url;

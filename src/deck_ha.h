@@ -135,6 +135,8 @@ bool haCameraSnapshot(const String& entity, uint8_t*& bytes, size_t& length);
 bool haRenderTemplate(const String& tmpl, String& out, String& err);
 // Copy of one entity. False when the id is not in the subscribed set.
 bool haGetEntity(const String& id, HaEntity& out);
+// Only a full state from the current authenticated connection is accepted.
+bool haGetFreshEntity(const String& id, HaEntity& out);
 constexpr unsigned HA_MUSIC_ROWS=12;
 struct HaMusicRow { char uri[129], name[129], artist[49], image[257]; };
 struct HaMusicPage { unsigned count=0,offset=0; uint32_t credentials=0,linkStamp=0; HaMusicRow rows[HA_MUSIC_ROWS]{}; };

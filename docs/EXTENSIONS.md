@@ -58,13 +58,98 @@ Pictures preserve a 16:9 aspect ratio; wider or taller sources may be centre-cro
 
 If you tested the earlier development build with a shared camera list, reselect the cameras in each cycle widget. Normal Camera selections are unchanged. The signed catalogue indicates availability for your board and firmware.
 
+## Assist Display
+
+For Tactula 3.3+ on ESP32-P4, Assist Display mirrors an external Home Assistant Assist satellite without microphone or audio playback. Direct web pairing, configurable phase colours, optional captions and photo frame overlays are supported. See the [Assist Display setup guide](ASSIST_DISPLAY.md). This module is P4-only initially; check the signed catalogue for availability.
+
 ## Advanced Timers
 
-When Advanced Timers is available in the catalogue, install it and add **Advanced Timers** (a large tile) and **Next Timer** (a compact summary) in Pages & tiles. The extension supports six independent local countdowns, configurable names and preset durations, custom durations, pause/resume, restart, cancel and add one minute. Local timers continue when you switch pages and do not need Home Assistant. They are cleared on reboot or extension stop. The manager displays occupied timer cards and centres creation controls when no timers exist.
+**Advanced Timers 1.0.0 requires Tactula 3.2.0 or newer.** Shared timers and repeating completion sounds require Tactula 3.3 and the matching updated module. It supports the Guition ESP32-S3, Guition ESP32-P4 and Waveshare 7B. Install and start it from **Extensions > Discover**; enable autostart if desired.
 
-Configure completion alerts and optional one-shot audio under **Notifications**. For a shared timer, add the optional **Home Assistant Timer** widget and select an existing `timer.*` helper. HA manages its state and completion automations. In the web portal under **Personalise & connect > Advanced Timers**, the optional **Select Home Assistant timer** field sets a default for HA timer widgets. Local widgets do not require selecting an entity. For development builds in Firmware Builder, select the module ID `advanced-timers`.
+### Set up your timers
 
-The original [clock-tile countdown](COUNTDOWN_TIMER.md) and its repeating alarm settings remain unchanged.
+In **Pages & tiles**, add:
+
+- **Advanced Timers** (4 × 4): the local timer manager. Give it a large tile, particularly on S3.
+- **Next Timer** (2 × 1): a read-only summary of the soonest running countdown and timer counts.
+- **Home Assistant Timer** (2 × 2 or larger): optional controls for an existing Home Assistant `timer.*` helper; choose its entity in Properties.
+
+Open **Personalise & connect > Advanced Timers** in the web portal to configure preset names and durations (defaults: 1, 5, 10 and 30 minutes). The optional **Select Home Assistant timer** field sets a default for HA timer widgets only. Local widgets need no Home Assistant entity.
+
+Tap a preset or select **Custom** to choose hours, minutes and seconds and enter a name using the touchscreen keyboard. Durations range from one second to 23:59:59. Up to six local timers can occupy slots, including completed timers awaiting clearance. Pause/resume, add one minute, restart at the original duration or cancel/clear a slot. Timers keep running while you switch pages or the screen is off, without needing Wi-Fi or Home Assistant; rebooting or stopping/uninstalling the extension clears local timers. Preset settings survive.
+
+### Global timer controls
+
+**Show active timers in top bar** is enabled by default. With the dashboard header visible, a stopwatch indicator shows the soonest running timer and the number of additional running or paused timers (a pause marker if all are paused). Tap it from any dashboard page to open the full timer manager, even without a timer widget. The indicator hides when no timers remain running or paused. Dashboard lock, other system screens and night screen-off settings still apply.
+
+### Completion sound and output
+
+Local timers send a persistent notification at completion. Configure wake behaviour, visual alerts and night settings under **Notifications**. Choose a custom completion sound in **Advanced Timers** or leave it blank to inherit the notification sound. Upload a WAV from **Audio**, choose a paired Companion sound or use a Home Assistant media URI or HTTP(S) audio URL.
+
+- **Timer sound output:** inherit Notifications, Tactula speaker, Home Assistant player, Both, or Silent (visual only).
+- The local speaker option is available on S3 and Waveshare 7B, not Guition P4. Home Assistant and Companion media URLs are remote-only; a local WAV is needed for local playback.
+- For remote playback select a Home Assistant media player or leave the selection blank to inherit the Audio default player. For Both, use an uploaded WAV that can also be served to Home Assistant.
+- In compatible 3.3 builds, **Repeat sound until dismissed** defaults to on. Disable it for a one-shot chime. Measured sound duration takes priority over **Sound length if unknown (seconds)** (default 10; set 0 for one-shot when duration is unknown). An already-playing clip can finish after dismissal.
+- Under **Audio > Home Assistant audio**, select **Announcement** for compatible remote players such as native Sonos, or leave the default **Normal playback**. Announcement requests ducking/resumption from the player.
+- Global Audio, Silent output and Notifications quiet-at-night settings still apply. Dismiss the notification separately from clearing the timer.
+
+Home Assistant Timer widgets remain independent: HA owns their state, and `timer.finished` automations can provide their completion alerts. The extension does not infer HA completion from idle state. Local-scope timers remain independent; room and global scopes use the optional Home Assistant integration. The original [clock-tile countdown](COUNTDOWN_TIMER.md) and its repeating alarm settings are unchanged. Do not rely on timers for safety-critical reminders.
+
+### Shared room and global timers
+
+Requires Tactula 3.3, the matching Advanced Timers module, Home Assistant Core 2026.12.2 or later, the [Tactula integration v0.2.0](https://github.com/MrSleeps/tactula-home-assistant-integration) and the existing MQTT broker. No Companion required.
+
+1. Assign each Tactula and external voice satellite to its Home Assistant area. If multiple displays are in one area, mark exactly one **Primary display for Home Assistant room** in Advanced Timers.
+2. Enable **Allow MQTT timer control** and **Display shared room and global timers** on participating displays.
+3. Set **Default timer scope** (local, room or global). Presets and native Assist starts use the default; override in the custom timer editor or with the integration's `tactula.start_timer` action.
+4. To route external Assist voice starts, open the Tactula integration's Configure options in Home Assistant and select the satellite. If it has an enabled native timer list (e.g. techo5 Echo Dot), clear its active timers and disable only that native timer-list entity, not its satellite or device. Confirm the Room timers alias is available.
+
+Local timers remain on their owner, room timers mirror within the area, and global timers mirror on participating displays. Only the owner plays its completion sound. Mirrors forward controls through the integration, expire on disconnect, and never issue alerts. Native Assist does not add a special global-timer phrase; use the owner's default scope or explicit scope via UI/action. S3 and multi-display acceptance still need verification.
+
+### Control local timers with MQTT
+
+Enable MQTT, keep Advanced Timers running and enable **Allow MQTT timer control**. The device uses a six-character lowercase hexadecimal transport ID, not its friendly name. Listen to `tactula/+/status` in Home Assistant's MQTT integration and read the middle segment of the topic, or find the `tactula_a1b2c3` MQTT device identifier and remove the prefix.
+
+In Home Assistant **Developer tools > Actions**, switch to YAML mode and run the following example to start a ten-minute Pasta timer. Replace `a1b2c3` with your device ID. Duration is in **seconds**.
+
+```yaml
+action: mqtt.publish
+data:
+  topic: "tactula/a1b2c3/extensions/advanced-timers/set"
+  retain: false
+  payload: >-
+    {{ {"action":"start","text":"Pasta","number":600,
+        "sent_at":as_timestamp(now()) | int} | to_json }}
+```
+
+To extend the same timer by one minute:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: "tactula/a1b2c3/extensions/advanced-timers/set"
+  retain: false
+  payload: >-
+    {{ {"action":"add_minute","text":"Pasta",
+        "sent_at":as_timestamp(now()) | int} | to_json }}
+```
+
+| Action | Fields besides action and sent_at |
+| --- | --- |
+| start | number (1–86399 seconds), optional text (name) |
+| pause | text (exact timer name) |
+| resume | text (exact timer name) |
+| add_minute | text (exact timer name) |
+| restart | text (exact timer name) |
+| cancel | text (exact timer name) |
+
+Use unique, case-sensitive names (up to 48 UTF-8 bytes). A named start never overwrites an existing timer. Each command must be non-retained with a fresh Unix timestamp in seconds. The device's clock must be synchronised; timestamps 15 seconds old or more than five seconds ahead are rejected. The prefix is always `tactula/` regardless of the HA discovery prefix. Legacy name-based MQTT commands have no acknowledgement; the compatible integration uses separate live non-retained state and scoped acknowledged commands. Verify the result on the device.
+
+### Troubleshooting
+
+If Advanced Timers does not appear, refresh the catalogue and check the firmware version. If S3 reports `Unmapped relative relocation` / `ret=-22`, upgrade to Tactula 3.2.0 or newer, which contains the loader fix. For audio problems check master Audio, Notifications night settings, selected sound and the remote player. For MQTT, check the transport ID, exact timer name, module status, MQTT connection and timestamp.
+
+Read the [current Advanced Timers user guide](https://github.com/MrSleeps/tactula-Modules/blob/main/modules/advanced-timers/USER_GUIDE.md) for more examples and troubleshooting.
 
 ## Updates, removal and recovery
 
